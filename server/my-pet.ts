@@ -221,6 +221,7 @@ export type MyPetEligibleCandidate = {
   punchline: string;
   artworkPath: string;
   poseNote: string;
+  keepElements: string;
   petMask: PetMask | null;
   panelId: string;
   selectedColors: Array<{ name: string; hex: string }>;
@@ -278,6 +279,7 @@ export async function getEligibleCandidateForMyPet(shop: string, candidateId: st
     punchline: row.punchline || "",
     artworkPath: row.artworkPath,
     poseNote: row.poseNote || "",
+    keepElements: row.keepElements || "",
     petMask: parsePetMask(row.petMask),
     panelId: row.panelId,
     selectedColors: colors,
@@ -544,6 +546,7 @@ export async function generateMyPetRender(args: {
   }, {
     petDescription,
     poseNote: args.candidate.poseNote,
+    keepElements: args.candidate.keepElements,
   });
   // Issue 5 (post-staging-93) — prompt diagnostic. getMyPetSettings has no
   // in-memory cache (fresh DB SELECT every call via rowToSettings), so a
@@ -617,7 +620,7 @@ export async function generateMyPetRender(args: {
     };
     let qa: Awaited<ReturnType<typeof checkMyPetEdit>> | null = null;
     try {
-      qa = await checkMyPetEdit(originalArt, editedBuf, args.candidate.poseNote || "");
+      qa = await checkMyPetEdit(originalArt, editedBuf, args.candidate.poseNote || "", args.candidate.keepElements || "");
       visionCostUsd += qa.costUsd;
       visionMs += qa.durationMs;
       logCheck(qa);
@@ -637,7 +640,7 @@ export async function generateMyPetRender(args: {
       editedBuf = Buffer.from(retry.data, "base64");
       console.log("[my-pet] quality retry used.");
       try {
-        qa = await checkMyPetEdit(originalArt, editedBuf, args.candidate.poseNote || "");
+        qa = await checkMyPetEdit(originalArt, editedBuf, args.candidate.poseNote || "", args.candidate.keepElements || "");
         visionCostUsd += qa.costUsd;
         visionMs += qa.durationMs;
         logCheck(qa);

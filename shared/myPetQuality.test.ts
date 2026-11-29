@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   compositePetRegion,
   edgeEnergy,
+  myPetElementsCheckPass,
   myPetPawCheckPass,
   myPetQualityRetryAllowed,
   parsePetMask,
@@ -43,6 +44,20 @@ describe("pet mask composite", () => {
     expect(myPetQualityRetryAllowed(true, false)).toBe(true);
     expect(myPetQualityRetryAllowed(true, true)).toBe(false);
     expect(myPetQualityRetryAllowed(false, false)).toBe(false);
+  });
+
+  it("fails the keep-elements check only when a listed element is missing or changed", () => {
+    expect(myPetElementsCheckPass({ note: "", elementsMatch: false })).toEqual({ pass: true, reason: "" });
+    expect(myPetElementsCheckPass({
+      note: "Keep the thin black rectangular frame.",
+      elementsMatch: true,
+    }).pass).toBe(true);
+    const missed = myPetElementsCheckPass({
+      note: "Keep the thin black rectangular frame.",
+      elementsMatch: false,
+    });
+    expect(missed.pass).toBe(false);
+    expect(missed.reason).toContain("missing or changed");
   });
 });
 

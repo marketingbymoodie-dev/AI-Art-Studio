@@ -87,6 +87,7 @@ type PendingCandidate = {
     deviceText: string;
     punchline: string;
     poseNote?: string;
+    keepElements?: string;
     petMask?: {
       x: number;
       y: number;
@@ -322,6 +323,7 @@ export default function CatalogueStudioPage() {
   const [wording, setWording] = useState("Bed Etiquette");
   const [wordingNote, setWordingNote] = useState("");
   const [poseNote, setPoseNote] = useState("");
+  const [keepElements, setKeepElements] = useState("");
   const [poseStatus, setPoseStatus] = useState("");
   const [nudgeX, setNudgeX] = useState("0");
   const [nudgeY, setNudgeY] = useState("0");
@@ -416,6 +418,7 @@ export default function CatalogueStudioPage() {
     if (poseCandidate.current !== candidate.data.id) {
       poseCandidate.current = candidate.data.id;
       setPoseNote(recipe.poseNote || "");
+      setKeepElements(recipe.keepElements || "");
       setPoseStatus("");
       const mask = recipe.petMask;
       setNudgeX(String(mask?.nudgeX ?? 0));
@@ -767,6 +770,7 @@ export default function CatalogueStudioPage() {
       body: JSON.stringify({
         candidateId: id,
         poseNote,
+        keepElements,
         nudgeX: Number(nudgeX),
         nudgeY: Number(nudgeY),
         nudgeW: Number(nudgeW),
@@ -1220,6 +1224,15 @@ export default function CatalogueStudioPage() {
                   </p>
                 ) : null}
                 {poseStatus ? <p className="text-xs text-muted-foreground">{poseStatus}</p> : null}
+              </Field>
+              <Field label="Keep elements">
+                <Textarea
+                  value={keepElements}
+                  data-testid="catalogue-studio-keep-elements"
+                  onChange={(e) => setKeepElements(e.target.value)}
+                  onBlur={() => void savePose()}
+                  placeholder="Frames, borders, badges, or other graphics to keep"
+                />
               </Field>
               <Field label="Pet area nudge">
                 <div className="grid grid-cols-4 gap-2">

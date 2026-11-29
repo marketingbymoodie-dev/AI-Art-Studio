@@ -120,6 +120,16 @@ export function edgeEnergy(rgba: Uint8Array, width: number, height: number): num
   return peak;
 }
 
+/**
+ * A listed frame, border, badge, or other graphic must still match Image 1.
+ * An empty note has nothing to check.
+ */
+export function myPetElementsCheckPass(args: { note: string; elementsMatch: boolean }): { pass: boolean; reason: string } {
+  if (!String(args.note || "").trim()) return { pass: true, reason: "" };
+  if (args.elementsMatch) return { pass: true, reason: "" };
+  return { pass: false, reason: "A listed element is missing or changed." };
+}
+
 /** A shopper generate records one render. The quality retry stays inside that one row. */
 export function myPetQualityRetryAllowed(qaFailed: boolean, alreadyRetried: boolean): boolean {
   return qaFailed && !alreadyRetried;

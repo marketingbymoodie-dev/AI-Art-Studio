@@ -1460,6 +1460,8 @@ export const designCandidates = pgTable("design_candidates", {
   generation: jsonb("generation").$type<CatalogueConceptGeneration>(),
   /** Which body parts the original design shows. Empty until publish or backfill. */
   poseNote: text("pose_note").notNull().default(""),
+  /** Frames, borders, badges, and other non-pet graphics this design must keep. Empty until set. */
+  keepElements: text("keep_elements").notNull().default(""),
   /** Animal box in artwork space, plus the operator nudge. Null until detected. */
   petMask: jsonb("pet_mask").$type<{
     x: number;
