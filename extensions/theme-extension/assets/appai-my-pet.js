@@ -2125,6 +2125,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (!img || !img.isConnected) return;
         assignImgSrc(img, res.previewUrl);
         if (zoomImg) assignImgSrc(zoomImg, res.previewUrl);
+        rememberListedThumb(renderId, res.colorName || colour, res.previewUrl);
         if (state.renderId === renderId) {
           state.previewUrlByColor = state.previewUrlByColor || {};
           var name = res.colorName || colour;
@@ -2135,6 +2136,32 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           }
         }
       }).catch(function () {});
+    }
+
+    function listedThumbKey(renderId, colour) {
+      return String(renderId || '') + '|' + colourNameKey(colour);
+    }
+
+    function rememberListedThumb(renderId, colour, url) {
+      if (!renderId || !colour || !url) return;
+      state.listedThumbs = state.listedThumbs || {};
+      state.listedThumbs[listedThumbKey(renderId, colour)] = url;
+      preloadUrl(url);
+    }
+
+    function listedThumbUrl(renderId, colour) {
+      if (!renderId || !colour) return '';
+      var hit = state.listedThumbs && state.listedThumbs[listedThumbKey(renderId, colour)];
+      if (hit) return hit;
+      if (state.renderId === renderId) return urlForColourMap(state.previewUrlByColor, colour) || '';
+      var resolved = readResolveCache(renderId);
+      var map = resolved && resolved.previewUrlsByColor;
+      return map ? (urlForColourMap(map, colour) || '') : '';
+    }
+
+    function finishListedThumb(img, spin) {
+      if (img) img.style.opacity = '1';
+      if (spin && spin.parentNode) spin.parentNode.removeChild(spin);
     }
 
     function fillDesigns(list) {
@@ -2148,9 +2175,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var name = 'Design ' + (i + 1);
         var pair = designLabelPair(item);
         var savedChoice = storedChoiceFor(shopifyProductId, item.renderId);
-        var labelColour = active
-          ? (currentColourName() || savedChoice.colorName || item.colorName || '')
-          : (savedChoice.colorName || item.colorName || '');
+        var labelColour = currentColourName() || savedChoice.colorName || item.colorName || '';
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'appai-my-pet-designs__thumb';
@@ -2160,15 +2185,25 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         frame.className = 'appai-my-pet-designs__frame';
         var shirt = shirtHex(labelColour);
         frame.style.backgroundColor = shirt;
-        var colourMatchesFile = !savedChoice.colorName || !item.colorName || namesMatch(savedChoice.colorName, item.colorName);
-        var savedMock = (active && labelColour)
-          ? (urlForColourMap(state.previewUrlByColor, labelColour) || '')
-          : '';
-        var thumbSrc = savedMock || (colourMatchesFile ? (item.thumbnailUrl || '') : '');
+        frame.style.position = 'relative';
+        var thumbSrc = listedThumbUrl(item.renderId, labelColour);
         var img = document.createElement('img');
         img.alt = '';
-        assignImgSrc(img, thumbSrc);
+        img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+        var spin = document.createElement('span');
+        spin.setAttribute('aria-hidden', 'true');
+        spin.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;';
+        spin.innerHTML = '<span style="width:18px;height:18px;border:2px solid rgba(0,0,0,.18);border-top-color:#1a1a1a;border-radius:50%;animation:appai-my-pet-restore-spin .8s linear infinite;"></span>';
+        function thumbReady() {
+          img.style.opacity = '1';
+          if (spin.parentNode) spin.parentNode.removeChild(spin);
+        }
+        img.style.opacity = thumbSrc ? '1' : '0';
+        if (thumbSrc) assignImgSrc(img, thumbSrc);
+        img.addEventListener('load', function () { finishListedThumb(img, spin); });
         frame.appendChild(img);
+        frame.appendChild(spin);
+        if (thumbSrc && img.complete && img.naturalWidth > 0) finishListedThumb(img, spin);
         var zoom = document.createElement('span');
         zoom.className = 'appai-my-pet-designs__zoom';
         zoom.style.backgroundColor = shirt;
@@ -2302,6 +2337,30 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (!url) continue;
         urls[item.renderId] = url;
         preloadUrl(url);
+      }
+      var colour = currentColourName();
+      if (colour) {
+        for (var c = 0; c < list.length; c++) {
+          (function (item) {
+            if (!item || !item.renderId) return;
+            var known = listedThumbUrl(item.renderId, colour);
+            if (known) {
+              rememberListedThumb(item.renderId, colour, known);
+              return;
+            }
+            postJson('my-pet/recomposite', { renderId: item.renderId, colorName: colour }).then(function (res) {
+              if (!res || !res.ok || !res.previewUrl) return;
+              rememberListedThumb(item.renderId, res.colorName || colour, res.previewUrl);
+              if (state.renderId === item.renderId) {
+                state.previewUrlByColor = state.previewUrlByColor || {};
+                if (!urlForColourMap(state.previewUrlByColor, res.colorName || colour)) {
+                  state.previewUrlByColor[res.colorName || colour] = res.previewUrl;
+                }
+              }
+              if (designsPop && !designsPop.hidden) fillDesigns(state.designs || []);
+            }).catch(function () {});
+          })(list[c]);
+        }
       }
       try {
         var keep = {};
@@ -2558,7 +2617,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       writeResolveCache(res);
       state.renderId = res.renderId;
       state.jobId = res.jobId;
-      state.previewUrl = res.previewUrl;
       probeCartForRender(res.renderId);
       state.previewUrlByColor = (res.previewUrlsByColor && typeof res.previewUrlsByColor === 'object')
         ? Object.assign({}, res.previewUrlsByColor)
@@ -2567,11 +2625,14 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       preloadPreviewUrls(state.previewUrlByColor);
       writeStoredRender(shopifyProductId, res.renderId, res.jobId);
       if (previewMode !== 'inline') return res.previewUrl;
-      var colour = colourOverride || currentInlineColour();
-      var key = colour ? canonicalPreviewColor(colour) : '';
-      var mapped = (key && state.previewUrlByColor[key]) || (colour && state.previewUrlByColor[colour]) || '';
-      var sameFile = !colour || !res.colorName || namesMatch(res.colorName, colour);
-      var activationUrl = mapped || (sameFile ? res.previewUrl : '');
+      // The generation file belongs to res.colorName only. Using it while
+      // another swatch is selected painted the white shirt under a grey label.
+      var colour = colourOverride || currentColourName() || currentInlineColour() || '';
+      if (colour && res.colorName && namesMatch(res.colorName, colour) && res.previewUrl && !previewUrlForColour(colour)) {
+        state.previewUrlByColor[colour] = res.previewUrl;
+      }
+      var activationUrl = colour ? (previewUrlForColour(colour) || '') : '';
+      state.previewUrl = activationUrl || '';
       if (designTransitionActive()) {
         state.previewUrl = activationUrl;
         state.designTransition.url = activationUrl;
@@ -2581,13 +2642,21 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (heroNow) state.inlineHero = heroNow;
         installInlineATCIntercept();
         fillMissingColours(res.renderId, state.renderGeneration || 0);
-        if (!activationUrl && colour) swapInlineColor(colour);
-        else scheduleTransitionSwap(state.designTransition.token);
+        if (!activationUrl && colour) {
+          setHeroWaiting(true);
+          swapInlineColor(colour);
+        } else scheduleTransitionSwap(state.designTransition.token);
         return activationUrl;
       }
       if (activationUrl) activateInlinePreviewWithRetry(activationUrl);
+      else if (colour) {
+        state.inlineApplied = true;
+        var heroPlain = findVisibleHeroImg() || findProductHeroImg();
+        if (heroPlain) state.inlineHero = heroPlain;
+        setHeroWaiting(true);
+        swapInlineColor(colour);
+      }
       fillMissingColours(res.renderId, state.renderGeneration || 0);
-      if ((recompositeMissing || !activationUrl) && !mapped && colour) swapInlineColor(colour);
       return activationUrl;
     }
 
@@ -2667,17 +2736,22 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (state.previewUrlByColor) swapVariantSlides(state.previewUrlByColor);
         var sameUrl = previewUrlForColour(colorName);
         if (sameUrl) paintColourNow(colorName, sameUrl);
+        else if (colorName) {
+          setHeroWaiting(true);
+          swapInlineColor(colorName);
+        }
         fillMissingColours(state.renderId, gen);
         return;
       }
       state.renderId = item.renderId;
       var cachedNow = readResolveCache(item.renderId);
       if (cachedNow && cachedNow.previewUrl) {
-        state.previewUrl = cachedNow.previewUrl;
         state.previewUrlByColor = (cachedNow.previewUrlsByColor && typeof cachedNow.previewUrlsByColor === 'object')
           ? Object.assign({}, cachedNow.previewUrlsByColor)
           : {};
+        state.previewUrl = (colorName && previewUrlForColour(colorName)) || '';
         state.inlineApplied = true;
+        if (!state.previewUrl && colorName) setHeroWaiting(true);
       } else {
         state.previewUrlByColor = {};
         state.previewUrl = '';
@@ -4350,7 +4424,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         cover.style.alignItems = 'center';
         cover.style.justifyContent = 'center';
         cover.style.gap = '8px';
-        cover.style.pointerEvents = 'auto';
+        cover.style.pointerEvents = 'none';
         stableCoverHost().appendChild(cover);
         state.openingCover = cover;
         if (!state.openingCoverBound) {
@@ -4514,9 +4588,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (t.colour) {
         noteColourSelection(t.colour, false);
         if (!customGalleryLocked()) showColourSlide(t.colour);
-        var lockedUrl = previewUrlForColour(t.colour) || t.url;
+        var lockedUrl = previewUrlForColour(t.colour) || '';
         lockProductGallery();
         if (lockedUrl) paintColourNow(t.colour, lockedUrl);
+        else if (t.colour) {
+          setHeroWaiting(true);
+          swapInlineColor(t.colour);
+        }
       }
       watchOpeningCover(token);
     }
@@ -4617,7 +4695,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       state.designSwitchSize = null;
       myPetLog(TAG, 'cover off reason=' + reason, 'elapsedMs=' + elapsed);
       if (switchColour) noteColourSelection(switchColour, false);
-      var activationUrl = t.url || (switchColour ? previewUrlForColour(switchColour) : '') || state.previewUrl || '';
+      var activationUrl = (switchColour && previewUrlForColour(switchColour)) || '';
       if (activationUrl && state.renderId && state.inlineApplied) {
         if (!activateInlinePreview(activationUrl)) {
           var hero = resolveActiveHero(switchColour);
@@ -4626,6 +4704,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             installHeroGuard(hero);
           }
         }
+      } else if (switchColour && state.renderId && state.inlineApplied && !state.reverted) {
+        setHeroWaiting(true);
+        swapInlineColor(switchColour);
       }
       scheduleShadowWarm('design');
     }
@@ -5712,11 +5793,43 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return String(url || '').split('?')[0].split('#')[0].split('/').pop();
     }
 
+    // The gallery hold paints the visible slide with the selected colour and
+    // leaves that slide's alt on the old colour. Zoom must show those pixels,
+    // not the white composite that belongs to the alt text.
+    function pinnedZoomHeroUrl(img) {
+      if (!state.inlineApplied || state.reverted) return '';
+      var li = img.closest ? img.closest('.dialog-zoomed-gallery > li') : null;
+      if (!li || !li.parentElement) return '';
+      var hero = findVisibleHeroImg() || state.inlineHero;
+      if (!hero || (hero.closest && hero.closest('dialog, zoom-dialog'))) return '';
+      var src = hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
+      if (!src || !urlIsCustomPreview(src)) return '';
+      var zoomSlides = li.parentElement.children;
+      var zoomIndex = -1;
+      for (var i = 0; i < zoomSlides.length; i++) if (zoomSlides[i] === li) zoomIndex = i;
+      var gallery = mainMediaGallery();
+      if (!gallery || !gallery.querySelectorAll) return '';
+      var pageSlides = gallery.querySelectorAll('slideshow-slide');
+      var visible = -1;
+      for (var p = 0; p < pageSlides.length; p++) {
+        if (pageSlides[p].contains(hero)) { visible = p; break; }
+        if (visible < 0 && pageSlides[p].getAttribute('aria-hidden') !== 'true') visible = p;
+      }
+      if (zoomIndex < 0 || visible < 0 || zoomIndex !== visible) return '';
+      return src;
+    }
+
     function applyOwnPreview(img) {
       if (!img || img.tagName !== 'IMG') return false;
       if (img.closest && img.closest('.appai-my-pet')) return false;
       if (isCoverImg(img)) return false;
       if (state.holdOldHero && img === state.holdOldHero) return false;
+      var pinned = pinnedZoomHeroUrl(img);
+      if (pinned) {
+        if (srcAlready(img, pinned) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) return false;
+        applyPreviewSrc(img, pinned);
+        return true;
+      }
       var colour = mediaColourForImg(img);
       if (!colour) {
         var btn = img.closest ? img.closest('button.slideshow-controls__thumbnail, button.dialog-thumbnails-list__thumbnail') : null;
@@ -9668,7 +9781,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       opts = opts || {};
       var force = !!opts.force;
       var trigger = opts.trigger || 'exit-intent';
-      if (!state.renderId || state.emailModalOpen) return;
+      if (!state.renderId || state.emailModalOpen) return false;
       if (!force && isDismissed(state.renderId)) return;
       state.emailModalOpen = true;
       var renderIdAtOpen = state.renderId;
@@ -9826,6 +9939,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           window.location.assign(leaveHref);
         });
       }
+      return true;
     }
 
     // Desktop exit-intent. The header sits on the top edge, so a move toward
@@ -9882,20 +9996,35 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var node = event.target;
       if (!node || !node.closest) return;
       var link = node.closest('a[href]');
-      if (!link) return;
+      if (!link || nodeInHeaderOrNav(link)) return;
       var href = leaveGuardDestination(link);
       if (!href) return;
+      if (!maybePromptEmailSave({ force: true, trigger: 'leave-guard', leaveHref: href })) return;
       event.preventDefault();
       event.stopPropagation();
       markLeaveGuardShown(renderId);
-      myPetLog(TAG, 'leave-guard shown');
-      maybePromptEmailSave({ force: true, trigger: 'leave-guard', leaveHref: href });
     }
     if (window.__appaiMyPetLeaveGuardClick) {
       document.removeEventListener('click', window.__appaiMyPetLeaveGuardClick, true);
     }
     window.__appaiMyPetLeaveGuardClick = onLeaveGuardClick;
     document.addEventListener('click', onLeaveGuardClick, true);
+
+    window.addEventListener('pageshow', function (event) {
+      if (!event.persisted) return;
+      if (!state.renderId || state.reverted || !state.inlineApplied) return;
+      var colour = checkedProductOption('colour') || state.selectedColour || '';
+      if (!colour) return;
+      noteColourSelection(colour, false);
+      var url = previewUrlForColour(colour);
+      if (url) {
+        setHeroWaiting(false);
+        reassertColourPreview('pageshow', colour, url);
+      } else {
+        setHeroWaiting(true);
+        swapInlineColor(colour);
+      }
+    });
 
     // Email-saved link resume: ?my_pet_token=... loads that render directly,
     // cross-device, no re-upload (valid 30 days).
