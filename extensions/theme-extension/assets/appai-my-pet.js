@@ -4127,12 +4127,23 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     function reassertColourPreview(reason, colorName, url) {
       var liveNow = liveColourChoice();
       if (customGalleryLocked()) {
-        colorName = liveNow.colour || colorName;
-        url = liveNow.url || url;
+        var swatchLocked = state.restorePending ? '' : (checkedProductOption('colour') || '');
+        if (swatchLocked && liveNow.colour && !namesMatch(swatchLocked, liveNow.colour)) {
+          noteColourSelection(swatchLocked, false);
+          liveNow = liveColourChoice();
+        }
+        if (liveNow.colour) colorName = liveNow.colour;
+        if (liveNow.url) url = liveNow.url;
         var pinned = (state.inlineHero && document.body.contains(state.inlineHero))
           ? state.inlineHero
           : findVisibleHeroImg();
-        if (!pinned || !url) return;
+        if (!pinned || !url) {
+          if (pinned && colorName && state.inlineApplied && !state.restorePending && !state.reverted) {
+            setHeroWaiting(true);
+            swapInlineColor(colorName);
+          }
+          return;
+        }
         if (srcAlready(pinned, url) && !pinned.getAttribute('srcset') && !pinned.getAttribute('sizes')) return;
         if (heroAssertGiveUp(pinned, colorName)) return;
         applyPreviewSrc(pinned, url);
@@ -5247,13 +5258,29 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
     function repinHeldGallery() {
       if (!customGalleryHeld()) return;
-      var colour = state.selectedColour || '';
-      var url = (colour && previewUrlForColour(colour)) || state.previewUrl || '';
-      if (!url) return;
+      var swatch = checkedProductOption('colour') || '';
+      var colour = state.selectedColour || state.holdColour || (state.restorePending ? '' : swatch);
+      // The shopper moved the swatch. Follow that colour. The previous
+      // preview must not be painted back on top of it.
+      if (swatch && state.inlineApplied && !state.restorePending && (!colour || !namesMatch(swatch, colour))) {
+        colour = swatch;
+        noteColourSelection(swatch, false);
+      }
+      var own = colour ? (previewUrlForColour(colour) || '') : '';
       var hero = findVisibleHeroImg() || findProductHeroImg() || state.inlineHero;
       if (!hero) return;
       state.inlineHero = hero;
-      applyPreviewSrc(hero, url);
+      if (own) {
+        if (srcAlready(hero, own) && !hero.getAttribute('srcset') && !hero.getAttribute('sizes')) return;
+        applyPreviewSrc(hero, own);
+        return;
+      }
+      if (colour && state.inlineApplied && !state.restorePending && state.renderId && !state.reverted) {
+        setHeroWaiting(true);
+        swapInlineColor(colour);
+        return;
+      }
+      if (state.previewUrl) applyPreviewSrc(hero, state.previewUrl);
     }
 
     function installMediaReplacementGuard() {
@@ -5429,7 +5456,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             return;
           }
         }
-        if (event.type === 'click' && intent.kind === 'color') noteColourSelection(colorName, true);
+        if (intent.kind === 'color') noteColourSelection(colorName, event.type === 'click' || !namesMatch(colorName, state.selectedColour || ''));
         else if (event.type === 'click' && intent.kind === 'size') noteColourSelection(state.selectedColour || colorName, true);
         // click then change is one gesture. Re-arming on change either
         // resets the wait or, if the replacement already landed, hides
@@ -5464,12 +5491,18 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             state.colourPaint = null;
             state.colourTimeline = null;
           }, 6000);
-        }         else if (intent.kind === 'color' && !url) {
+        } else if (intent.kind === 'color' && url && event.type === 'change') {
+          var heroNow = findVisibleHeroImg() || state.inlineHero;
+          if (heroNow && !srcAlready(heroNow, url)) {
+            setHeroWaiting(false);
+            state.colourPaint = { colour: colorName, url: url, started: Date.now(), seq: state.colourPaintSeq || 0 };
+            paintColourNow(colorName, url);
+          }
+          writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-change');
+        } else if (intent.kind === 'color' && !url) {
           setHeroWaiting(true);
           swapInlineColor(colorName);
-          if (event.type === 'click') {
-            writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-click');
-          }
+          writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), event.type === 'click' ? 'colour-click' : 'colour-change');
         } else if (event.type === 'click' && intent.kind === 'size') {
           writeStoredVariantChoice(shopifyProductId, state.selectedColour || colorName, intent.sizeName || '', 'size-click');
         }
@@ -6799,7 +6832,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (customGalleryLocked()) {
           var liveGuard = liveColourChoice();
           if (hero !== state.inlineHero && hero !== findVisibleHeroImg()) return;
-          if (!liveGuard.url) return;
+          if (!liveGuard.url) {
+            if (liveGuard.colour && state.inlineApplied && !state.restorePending && !state.reverted) {
+              setHeroWaiting(true);
+              swapInlineColor(liveGuard.colour);
+            }
+            return;
+          }
           if (srcAlready(hero, liveGuard.url) && !hero.getAttribute('srcset') && !hero.getAttribute('sizes')) return;
           reassertColourPreview('guard', liveGuard.colour, liveGuard.url);
           return;
@@ -6911,6 +6950,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           if (freshLocked && freshLocked !== pinnedNow) {
             state.inlineHero = freshLocked;
             if (livePollNow.url) paintColourNow(livePollNow.colour, livePollNow.url);
+            else if (livePollNow.colour && state.inlineApplied && !state.restorePending) {
+              setHeroWaiting(true);
+              swapInlineColor(livePollNow.colour);
+            }
             installHeroGuard(freshLocked);
             return;
           }
@@ -7267,10 +7310,18 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         }
         var previousColour = trackedColour;
         if (state.selectedColour && effectiveColor && !namesMatch(effectiveColor, state.selectedColour)) {
-          var livePoll = liveColourChoice();
-          logColourRace(state.sectionFetchSeq || 0, livePoll);
-          var keepUrl = livePoll.url || state.previewUrlByColor[state.selectedColour];
-          if (keepUrl && !designTransitionActive()) reassertColourPreview('form-poll', livePoll.colour, keepUrl);
+          noteColourSelection(effectiveColor, true);
+          trackedColour = effectiveColor;
+          if (!designTransitionActive()) {
+            var switched = liveColourChoice();
+            if (switched.url) {
+              setHeroWaiting(false);
+              reassertColourPreview('form-poll', switched.colour, switched.url);
+            } else {
+              setHeroWaiting(true);
+              swapInlineColor(effectiveColor);
+            }
+          }
           last = now;
           return;
         }
@@ -7308,6 +7359,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var cached = urlForColourMap(state.previewUrlByColor, colorName);
       if (cached) {
         state.previewUrl = cached;
+        setHeroWaiting(false);
         reassertColourPreview('swap-inline', colorName, cached);
         if (!(state.colourPaint && namesMatch(state.colourPaint.colour, colorName))) {
           scheduleGallerySync('colour');
@@ -7315,14 +7367,20 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         myPetLog(TAG, 'inline colour swap CLIENT CACHE HIT', colorName);
         return;
       }
+      if (state.colourComposeFlight && namesMatch(state.colourComposeFlight, colorName)) return;
+      state.colourComposeFlight = colorName;
       var composeGen = state.renderGeneration || 0;
       var composeRender = state.renderId;
       var composeSeq = state.colourSeq || 0;
       setHeroWaiting(true);
       postJson('my-pet/recomposite', { renderId: state.renderId, colorName: colorName })
         .then(function (res) {
+          if (namesMatch(state.colourComposeFlight, colorName)) state.colourComposeFlight = '';
           if (!generationCurrent(composeGen, composeRender)) return;
-          if (!(res && res.ok && res.previewUrl)) return;
+          if (!(res && res.ok && res.previewUrl)) {
+            if ((state.colourSeq || 0) === composeSeq) setHeroWaiting(false);
+            return;
+          }
           state.previewUrlByColor[colorName] = res.previewUrl;
           mergeColourMap(res.previewUrlsByColor);
           clearColourPending(res.colorName || colorName);
@@ -7343,7 +7401,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           scheduleGallerySync('recomposite');
           writeStoredRender(shopifyProductId, state.renderId, state.jobId);
         })
-        .catch(function () { if ((state.colourSeq || 0) === composeSeq) setHeroWaiting(false); });
+        .catch(function () {
+          if (namesMatch(state.colourComposeFlight, colorName)) state.colourComposeFlight = '';
+          if ((state.colourSeq || 0) === composeSeq) setHeroWaiting(false);
+        });
     }
 
     function inlineOn() {
