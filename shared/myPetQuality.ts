@@ -121,7 +121,23 @@ export function edgeEnergy(rgba: Uint8Array, width: number, height: number): num
 }
 
 /**
- * A listed frame, border, badge, or other graphic must still match Image 1.
+ * Sent with the two images. Listed lettering is a required element: missing
+ * words, different words, or the same words in another place all fail.
+ */
+export function myPetKeepElementsCheckText(note: string): string {
+  const kept = String(note || "").trim();
+  return [
+    `Keep elements: ${kept || "None."}`,
+    "elementsMatch is true when no keep-elements note is given, or when every listed element is still in Image 2 at the same position, size, and stroke weight as Image 1.",
+    "A missing or changed element makes elementsMatch false.",
+    "Lettering named in the keep-elements note is a required element. elementsMatch is false when that wording is missing, when any word is different, or when it is not in the stated position.",
+    "Breed, coat, markings, and ear shape may change.",
+    "A keep-elements note overrides any no-outline or no-stroke wording: a listed frame, border, badge, or card edge is part of the artwork.",
+  ].join(" ");
+}
+
+/**
+ * A listed frame, border, badge, lettering line, or other graphic must still match Image 1.
  * An empty note has nothing to check.
  */
 export function myPetElementsCheckPass(args: { note: string; elementsMatch: boolean }): { pass: boolean; reason: string } {

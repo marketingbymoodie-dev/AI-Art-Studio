@@ -214,7 +214,7 @@ export function buildMyPetPrompt(
   const kept = notes?.keepElements?.trim() || "";
   if (kept) {
     lines.push(
-      `KEEP ELEMENTS: ${kept} This design's keep-elements note overrides any instruction that says no outline, no stroke, or no border, including the print rules below. Each listed element is part of the artwork and stays exactly as in Image 1.`,
+      `KEEP ELEMENTS: ${kept} This design's keep-elements note overrides any instruction that says no outline, no stroke, or no border, including the print rules below. Each listed element is part of the artwork and stays exactly as in Image 1. Wording listed in this note stays exact, in the stated position. Missing or different lettering is not allowed.`,
     );
   }
   const tweak = isMyPetArtStyle(candidate.artStyle) ? settings.styleTweaks?.[candidate.artStyle] : undefined;
