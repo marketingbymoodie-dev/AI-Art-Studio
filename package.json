@@ -35,6 +35,7 @@
     "test:pricing-qa:service": "vitest run server/pricing-qa.integration.test.ts",
     "test:pricing-qa:ui": "playwright test e2e/pricing-modeller.spec.ts",
     "test:pricing-qa": "npm run test:pricing-qa:service && npm run test:pricing-qa:ui",
+    "test:mypet": "playwright test --config playwright.mypet.config.ts",
     "geoip:refresh": "tsx scripts/refresh-geolite2.ts"
   },
   "dependencies": {

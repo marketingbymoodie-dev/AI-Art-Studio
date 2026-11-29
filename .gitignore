@@ -21,4 +21,6 @@ tmp_dev_log*.txt
 /playwright-report/
 /blob-report/
 /playwright/.cache/
+tests/.mypet-session.json
+tests/.mypet-profile/
 
