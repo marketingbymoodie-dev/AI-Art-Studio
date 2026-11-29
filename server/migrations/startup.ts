@@ -3673,16 +3673,6 @@ export async function runStartupMigrations(): Promise<void> {
   }
 
   try {
-    const { backfillUnsetMyPetEnabled } = await import("../my-pet-metafields");
-    const n = await backfillUnsetMyPetEnabled();
-    applied++;
-    console.log(`${tag} my pet metafield backfill set=${n.set} skipped=${n.skipped} failed=${n.failed}`);
-  } catch (err: any) {
-    errors++;
-    console.error(`${tag} FAILED my pet metafield backfill: ${err.message ?? err}`);
-  }
-
-  try {
     const { ensureColourBlankTable } = await import("../colour-blanks");
     await ensureColourBlankTable();
     applied++;
@@ -3720,30 +3710,6 @@ export async function runStartupMigrations(): Promise<void> {
   } catch (err: any) {
     errors++;
     console.error(`${tag} FAILED listing title fix: ${err.message ?? err}`);
-  }
-
-  try {
-    const { backfillGarmentAccordionMetafields, ensureGarmentAccordionDefinitionsForAllShops } = await import("../garment-accordion-metafields");
-    const defs = await ensureGarmentAccordionDefinitionsForAllShops();
-    const n = await backfillGarmentAccordionMetafields();
-    applied++;
-    const failedDefs = defs.filter((row) => row.status === "failed");
-    console.log(`${tag} garment accordion definitions created=${defs.filter((row) => row.status === "created").length} present=${defs.filter((row) => row.status === "present").length} failed=${failedDefs.length}`);
-    for (const row of failedDefs) console.warn(`${tag} garment accordion definition ${row.shop} ${row.key}: ${row.error}`);
-    console.log(`${tag} garment accordion copy filled=${n.filled} metafields set=${n.set} skipped=${n.skipped} failed=${n.failed}`);
-  } catch (err: any) {
-    errors++;
-    console.error(`${tag} FAILED garment accordion metafields: ${err.message ?? err}`);
-  }
-
-  try {
-    const { backfillFindMySize } = await import("../find-my-size");
-    const n = await backfillFindMySize();
-    applied++;
-    console.log(`${tag} find my size charts=${n.charts} guarantee=${n.guarantee}`);
-  } catch (err: any) {
-    errors++;
-    console.error(`${tag} FAILED find my size backfill: ${err.message ?? err}`);
   }
 
   const total = TABLE_MIGRATIONS.length + INDEX_MIGRATIONS.length + COLUMN_MIGRATIONS.length + DATA_MIGRATIONS.length + 1;
