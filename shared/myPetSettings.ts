@@ -198,6 +198,8 @@ export type MyPetPromptNotes = {
   petDescription?: string;
   /** Stored pose of the original design. Empty when the design has no note yet. */
   poseNote?: string;
+  /** Frames, borders, badges, and other graphics this design must keep. */
+  keepElements?: string;
 };
 
 export function buildMyPetPrompt(
@@ -209,6 +211,12 @@ export function buildMyPetPrompt(
   lines.push("Image 1 is the finished design. Image 2 is the shopper's pet.");
   const base = (settings.basePrompt || "").trim() || MY_PET_DEFAULT_BASE_PROMPT;
   lines.push(base);
+  const kept = notes?.keepElements?.trim() || "";
+  if (kept) {
+    lines.push(
+      `KEEP ELEMENTS: ${kept} This design's keep-elements note overrides any instruction that says no outline, no stroke, or no border, including the print rules below. Each listed element is part of the artwork and stays exactly as in Image 1.`,
+    );
+  }
   const tweak = isMyPetArtStyle(candidate.artStyle) ? settings.styleTweaks?.[candidate.artStyle] : undefined;
   if (tweak && tweak.trim()) lines.push(tweak.trim());
   const details: string[] = [];

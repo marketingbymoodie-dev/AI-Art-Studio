@@ -84,6 +84,23 @@ describe("buildMyPetPrompt", () => {
     expect(prompt.endsWith(MY_PET_LOCKED_PRINT_RULES)).toBe(true);
   });
 
+  it("puts a keep-elements note after the base prompt and lets it override a no-outline rule", () => {
+    const settings = defaultMyPetSettings("shop.myshopify.com");
+    const note = "Keep the thin black rectangular frame around the animal exactly as in Image 1: same position, size and stroke weight. The frame is part of the artwork, not an outline.";
+    const prompt = buildMyPetPrompt(
+      settings,
+      { species: "dog", artStyle: "woodcut", punchline: "Nice Socks What Flavor?" },
+      { keepElements: note },
+    );
+    expect(prompt).toContain(`KEEP ELEMENTS: ${note}`);
+    expect(prompt).toContain("overrides any instruction that says no outline, no stroke, or no border");
+    expect(prompt.indexOf(settings.basePrompt)).toBeLessThan(prompt.indexOf("KEEP ELEMENTS:"));
+    expect(prompt.indexOf("KEEP ELEMENTS:")).toBeLessThan(prompt.lastIndexOf(MY_PET_LOCKED_PRINT_RULES));
+    expect(prompt.endsWith(MY_PET_LOCKED_PRINT_RULES)).toBe(true);
+    const without = buildMyPetPrompt(settings, { species: "dog", artStyle: "woodcut", punchline: "" });
+    expect(without).not.toContain("KEEP ELEMENTS:");
+  });
+
   it("falls back to the default base prompt when the stored one is blank", () => {
     const settings = defaultMyPetSettings("shop.myshopify.com");
     settings.basePrompt = "   ";

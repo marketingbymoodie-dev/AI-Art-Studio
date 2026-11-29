@@ -138,6 +138,7 @@ async function runOne(args: {
   }, {
     petDescription,
     poseNote: row.poseNote || "",
+    keepElements: row.keepElements || "",
   });
   const started = Date.now();
   let edited = "";
@@ -159,7 +160,7 @@ async function runOne(args: {
     let png = Buffer.from(result.data, "base64");
     let sunburstCalls = 1;
     const originalArt = await readLibraryObject(artworkPath);
-    let qa = await checkMyPetEdit(originalArt, png, row.poseNote || "");
+    let qa = await checkMyPetEdit(originalArt, png, row.poseNote || "", row.keepElements || "");
     visionCostUsd += qa.costUsd;
     if (myPetQualityRetryAllowed(qa.checked && !qa.pass, false)) {
       const retry = await runMyPetImageEdit({
@@ -170,7 +171,7 @@ async function runOne(args: {
       });
       sunburstCalls = 2;
       png = Buffer.from(retry.data, "base64");
-      qa = await checkMyPetEdit(originalArt, png, row.poseNote || "");
+      qa = await checkMyPetEdit(originalArt, png, row.poseNote || "", row.keepElements || "");
       visionCostUsd += qa.costUsd;
       if (qa.checked && !qa.pass) throw new MyPetPoseRejectedError();
     }

@@ -11,6 +11,7 @@ import {
   compositePetRegion,
   myPetPawCheckPass,
   parsePetMask,
+  myPetElementsCheckPass,
   poseNotePawCounts,
   resolvedPetMask,
   type PetMask,
@@ -167,8 +168,9 @@ function pawCount(value: unknown): number | null {
   return Number.isInteger(n) && n >= 0 && n <= 12 ? n : null;
 }
 
-export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote: string): Promise<EditCheck> {
+export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote: string, keepElements = ""): Promise<EditCheck> {
   const note = clipMyPetNote(poseNote, 500);
+  const kept = clipMyPetNote(keepElements, 500);
   const expected = poseNotePawCounts(note);
   const key = anthropicApiKey();
   if (!key) {
@@ -192,7 +194,7 @@ export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote:
         content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: left.toString("base64") } },
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: right.toString("base64") } },
-          { type: "text", text: `Pose note: ${note || "None."}\nReturn {"visibleFrontPaws": number, "visibleHindPaws": number, "frontMatch": boolean, "hindMatch": boolean, "reason": string}. Count every visible front paw and every visible hind paw in Image 2, including a second animal or bird. A flipper or wing counts as a front paw. A foot counts as a hind paw. frontMatch is true only when Image 2 has the note's front-paw count and each front paw is raised, planted, folded, or hidden as the note says, holding what the note says. hindMatch is the same for hind paws. reason states the counts and any paw that does not match.` },
+          { type: "text", text: `Pose note: ${note || "None."}\nKeep elements: ${kept || "None."}\nReturn {"visibleFrontPaws": number, "visibleHindPaws": number, "frontMatch": boolean, "hindMatch": boolean, "elementsMatch": boolean, "reason": string}. Count every visible front paw and every visible hind paw in Image 2, including a second animal or bird. A flipper or wing counts as a front paw. A foot counts as a hind paw. frontMatch is true only when Image 2 has the note's front-paw count and each front paw is raised, planted, folded, or hidden as the note says, holding what the note says. hindMatch is the same for hind paws. elementsMatch is true when no keep-elements note is given, or when every listed element is still in Image 2 at the same position, size, and stroke weight as Image 1. A missing or changed element makes elementsMatch false. Breed, coat, markings, and ear shape may change. A keep-elements note overrides any no-outline or no-stroke wording: a listed frame, border, badge, or card edge is part of the artwork. reason states the paw counts and any listed element that does not match.` },
         ],
       }],
     }),
@@ -224,11 +226,12 @@ export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote:
     frontMatch: json.frontMatch === true,
     hindMatch: json.hindMatch === true,
   });
+  const elements = myPetElementsCheckPass({ note: kept, elementsMatch: json.elementsMatch === true });
   const modelReason = String(json.reason || "").replace(/\s+/g, " ").trim();
   return {
-    pass: verdict.pass,
+    pass: verdict.pass && elements.pass,
     checked: true,
-    reason: [verdict.reason, modelReason].filter(Boolean).join(" "),
+    reason: [verdict.reason, elements.reason, modelReason].filter(Boolean).join(" "),
     visibleFrontPaws: pawCount(json.visibleFrontPaws),
     visibleHindPaws: pawCount(json.visibleHindPaws),
     noteFrontPaws: expected.front,
