@@ -7581,15 +7581,16 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         myPetLog(TAG, 'inline colour swap CLIENT CACHE HIT', colorName);
         return;
       }
-      if (state.colourComposeFlight && namesMatch(state.colourComposeFlight, colorName)) return;
-      state.colourComposeFlight = colorName;
+      var flightKey = String(state.renderId || '') + '|' + colourNameKey(colorName);
+      if (state.colourComposeFlight === flightKey) return;
+      state.colourComposeFlight = flightKey;
       var composeGen = state.renderGeneration || 0;
       var composeRender = state.renderId;
       var composeSeq = state.colourSeq || 0;
       setHeroWaiting(true);
       postJson('my-pet/recomposite', { renderId: state.renderId, colorName: colorName })
         .then(function (res) {
-          if (namesMatch(state.colourComposeFlight, colorName)) state.colourComposeFlight = '';
+          if (state.colourComposeFlight === flightKey) state.colourComposeFlight = '';
           if (!generationCurrent(composeGen, composeRender)) return;
           if (!(res && res.ok && res.previewUrl)) {
             if ((state.colourSeq || 0) === composeSeq) setHeroWaiting(false);
@@ -7616,7 +7617,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           writeStoredRender(shopifyProductId, state.renderId, state.jobId);
         })
         .catch(function () {
-          if (namesMatch(state.colourComposeFlight, colorName)) state.colourComposeFlight = '';
+          if (state.colourComposeFlight === flightKey) state.colourComposeFlight = '';
           if ((state.colourSeq || 0) === composeSeq) setHeroWaiting(false);
         });
     }
