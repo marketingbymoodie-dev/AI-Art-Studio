@@ -12,6 +12,7 @@ import {
   myPetPawCheckPass,
   parsePetMask,
   myPetElementsCheckPass,
+  myPetKeepElementsCheckText,
   poseNotePawCounts,
   resolvedPetMask,
   type PetMask,
@@ -170,7 +171,7 @@ function pawCount(value: unknown): number | null {
 
 export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote: string, keepElements = ""): Promise<EditCheck> {
   const note = clipMyPetNote(poseNote, 500);
-  const kept = clipMyPetNote(keepElements, 500);
+  const kept = clipMyPetNote(keepElements, 800);
   const expected = poseNotePawCounts(note);
   const key = anthropicApiKey();
   if (!key) {
@@ -188,13 +189,13 @@ export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote:
     body: JSON.stringify({
       model: MY_PET_VISION_MODEL,
       max_tokens: 800,
-      system: "You count paws on an edited shirt design. Return only JSON. Image 1 is the original design. Image 2 is the edit. The pose note is the required pose. Breed, coat, markings, and ear shape may change.",
+      system: "You check an edited shirt design. Return only JSON. Image 1 is the original design. Image 2 is the edit. The pose note is the required pose. Breed, coat, markings, and ear shape may change. Lettering listed in the keep-elements note must still be there, with the same words and in the stated position.",
       messages: [{
         role: "user",
         content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: left.toString("base64") } },
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: right.toString("base64") } },
-          { type: "text", text: `Pose note: ${note || "None."}\nKeep elements: ${kept || "None."}\nReturn {"visibleFrontPaws": number, "visibleHindPaws": number, "frontMatch": boolean, "hindMatch": boolean, "elementsMatch": boolean, "reason": string}. Count every visible front paw and every visible hind paw in Image 2, including a second animal or bird. A flipper or wing counts as a front paw. A foot counts as a hind paw. frontMatch is true only when Image 2 has the note's front-paw count and each front paw is raised, planted, folded, or hidden as the note says, holding what the note says. hindMatch is the same for hind paws. elementsMatch is true when no keep-elements note is given, or when every listed element is still in Image 2 at the same position, size, and stroke weight as Image 1. A missing or changed element makes elementsMatch false. Breed, coat, markings, and ear shape may change. A keep-elements note overrides any no-outline or no-stroke wording: a listed frame, border, badge, or card edge is part of the artwork. reason states the paw counts and any listed element that does not match.` },
+          { type: "text", text: `Pose note: ${note || "None."}\n${myPetKeepElementsCheckText(kept)}\nReturn {"visibleFrontPaws": number, "visibleHindPaws": number, "frontMatch": boolean, "hindMatch": boolean, "elementsMatch": boolean, "reason": string}. Count every visible front paw and every visible hind paw in Image 2, including a second animal or bird. A flipper or wing counts as a front paw. A foot counts as a hind paw. frontMatch is true only when Image 2 has the note's front-paw count and each front paw is raised, planted, folded, or hidden as the note says, holding what the note says. hindMatch is the same for hind paws. reason states the paw counts and any listed element, including lettering, that does not match.` },
         ],
       }],
     }),

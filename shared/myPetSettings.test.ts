@@ -94,6 +94,7 @@ describe("buildMyPetPrompt", () => {
     );
     expect(prompt).toContain(`KEEP ELEMENTS: ${note}`);
     expect(prompt).toContain("overrides any instruction that says no outline, no stroke, or no border");
+    expect(prompt).toContain("Missing or different lettering is not allowed.");
     expect(prompt.indexOf(settings.basePrompt)).toBeLessThan(prompt.indexOf("KEEP ELEMENTS:"));
     expect(prompt.indexOf("KEEP ELEMENTS:")).toBeLessThan(prompt.lastIndexOf(MY_PET_LOCKED_PRINT_RULES));
     expect(prompt.endsWith(MY_PET_LOCKED_PRINT_RULES)).toBe(true);

@@ -3,6 +3,7 @@ import {
   compositePetRegion,
   edgeEnergy,
   myPetElementsCheckPass,
+  myPetKeepElementsCheckText,
   myPetPawCheckPass,
   myPetQualityRetryAllowed,
   parsePetMask,
@@ -58,6 +59,20 @@ describe("pet mask composite", () => {
     });
     expect(missed.pass).toBe(false);
     expect(missed.reason).toContain("missing or changed");
+  });
+
+  it("tells the vision check to fail missing or different lettering", () => {
+    const text = myPetKeepElementsCheckText(
+      'Required lettering: "NICE SOCKS" in bold black capitals directly above the frame, and "TAKE THEM OFF" in bold black capitals directly below the frame.',
+    );
+    expect(text).toContain("elementsMatch is false when that wording is missing");
+    expect(text).toContain("when any word is different");
+    expect(text).toContain("not in the stated position");
+    const dropped = myPetElementsCheckPass({
+      note: 'Required lettering: "TAKE THEM OFF" directly below the frame.',
+      elementsMatch: false,
+    });
+    expect(dropped.pass).toBe(false);
   });
 });
 

@@ -1219,7 +1219,7 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
         return;
       }
       const poseNote = String(req.body?.poseNote ?? row.poseNote ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
-      const keepElements = String(req.body?.keepElements ?? row.keepElements ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+      const keepElements = String(req.body?.keepElements ?? row.keepElements ?? "").replace(/\s+/g, " ").trim().slice(0, 800);
       const { parsePetMask, withPetMaskNudge } = await import("@shared/myPetQuality");
       const current = parsePetMask(row.petMask);
       const petMask = current
