@@ -2691,6 +2691,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
       state.designSelectId = item.renderId;
       state.designSelectAt = Date.now();
+      state.holdVisibleToken = (state.holdVisibleToken || 0) + 1;
       myPetLog(TAG, 'design click', 'target=' + targetLabel, 'render=' + String(item.renderId).slice(0, 8), 'handled=true');
       clearTimeout(state.hoverTimer);
       cancelDesignHover(false);
