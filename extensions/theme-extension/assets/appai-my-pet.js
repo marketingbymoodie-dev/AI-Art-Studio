@@ -2747,9 +2747,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         state.previewUrlByColor = (cachedNow.previewUrlsByColor && typeof cachedNow.previewUrlsByColor === 'object')
           ? Object.assign({}, cachedNow.previewUrlsByColor)
           : {};
-        state.previewUrl = (colorName && previewUrlForColour(colorName)) || '';
+        state.previewUrl = (colorName && (previewUrlForColour(colorName) || listedThumbUrl(item.renderId, colorName))) || '';
+        if (state.previewUrl && colorName && !previewUrlForColour(colorName)) state.previewUrlByColor[colorName] = state.previewUrl;
         state.inlineApplied = true;
-        if (!state.previewUrl && colorName) setHeroWaiting(true);
+        if (state.previewUrl && colorName) {
+          setHeroWaiting(false);
+          paintColourNow(colorName, state.previewUrl);
+        } else if (colorName) setHeroWaiting(true);
       } else {
         state.previewUrlByColor = {};
         state.previewUrl = '';
@@ -5596,7 +5600,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             events: [],
           };
           colourMark('swatch click captured', 'colour=' + colorName);
-          if (!customGalleryLocked()) showColourSlide(colorName);
+          if (state.renderId && !state.reverted) lockProductGallery();
           paintColourNow(colorName, url);
           writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-click');
           watchColourVisible(swapStarted, colorName, url);
@@ -5608,7 +5612,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             state.colourTimeline = null;
           }, 6000);
         } else if (intent.kind === 'color' && url && event.type === 'change') {
-          if (!customGalleryLocked()) showColourSlide(colorName);
+          if (state.renderId && !state.reverted) lockProductGallery();
           var heroNow = shownGalleryImg() || findVisibleHeroImg() || state.inlineHero;
           if (heroNow && !srcAlready(heroNow, url)) {
             setHeroWaiting(false);
@@ -6068,6 +6072,34 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return tag || 'zoom-dialog';
     }
 
+    function forceOpenZoomToGallery(scope) {
+      if (!state.inlineApplied || state.reverted) return;
+      var hero = shownGalleryImg();
+      var src = hero ? (hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '') : '';
+      if (!src) return;
+      var root = scope && scope.querySelectorAll ? scope : (mainZoomDialog() || document);
+      var imgs = [];
+      try { imgs = root.querySelectorAll('.dialog-zoomed-gallery > li img'); } catch (e) { return; }
+      var colour = checkedProductOption('colour') || state.selectedColour || '';
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        if (img.closest && img.closest('.dialog-thumbnails-list, button.dialog-thumbnails-list__thumbnail')) continue;
+        try { img.removeAttribute('srcset'); img.removeAttribute('sizes'); } catch (e2) {}
+        var picture = img.closest ? img.closest('picture') : null;
+        if (picture && picture.querySelectorAll) {
+          var sources = picture.querySelectorAll('source');
+          for (var s = 0; s < sources.length; s++) sources[s].removeAttribute('srcset');
+        }
+        if (!srcAlready(img, src)) {
+          img.src = src;
+          img.setAttribute('src', src);
+        }
+        img.setAttribute('data-appai-my-pet-preview', 'true');
+        if (colour) rewriteOnColourAlt(img, colour);
+      }
+      if (hero && colour) rewriteOnColourAlt(hero, colour);
+    }
+
     function swapZoomDialog(target) {
       if (!target || !state.inlineApplied || !state.previewUrlByColor) return;
       var dialog = target.tagName === 'DIALOG' ? target : (target.querySelector ? target.querySelector('dialog') : null);
@@ -6075,6 +6107,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var imgs = scope.querySelectorAll ? scope.querySelectorAll('img') : [];
       for (var i = 0; i < imgs.length; i++) applyOwnPreview(imgs[i]);
       swapLooseThumbnails(scope);
+      forceOpenZoomToGallery(scope);
     }
 
     function syncZoom(reason) {
@@ -6111,6 +6144,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           state.zoomOpenLogged = true;
           myPetLog(TAG, 'zoom open', zoomSelector(live), 'mutation');
           if (!state.mediaWriting) swapZoomDialog(live);
+          setTimeout(function () { forceOpenZoomToGallery(live); }, 0);
+          setTimeout(function () { forceOpenZoomToGallery(live); }, 200);
           return;
         }
         if (!open && state.zoomWasOpen) {
