@@ -5799,24 +5799,22 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     // not the white composite that belongs to the alt text.
     function pinnedZoomHeroUrl(img) {
       if (!state.inlineApplied || state.reverted) return '';
-      var li = img.closest ? img.closest('.dialog-zoomed-gallery > li') : null;
-      if (!li || !li.parentElement) return '';
+      if (!img || !img.closest || !img.closest('.dialog-zoomed-gallery')) return '';
       var hero = findVisibleHeroImg() || state.inlineHero;
-      if (!hero || (hero.closest && hero.closest('dialog, zoom-dialog'))) return '';
+      if (!hero || hero === img || (hero.closest && hero.closest('dialog, zoom-dialog'))) return '';
       var src = hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
       if (!src) return '';
-      var zoomSlides = li.parentElement.children;
-      var zoomIndex = -1;
-      for (var i = 0; i < zoomSlides.length; i++) if (zoomSlides[i] === li) zoomIndex = i;
-      var gallery = mainMediaGallery();
-      if (!gallery || !gallery.querySelectorAll) return '';
-      var pageSlides = gallery.querySelectorAll('slideshow-slide');
-      var visible = -1;
-      for (var p = 0; p < pageSlides.length; p++) {
-        if (pageSlides[p].contains(hero)) { visible = p; break; }
-        if (visible < 0 && pageSlides[p].getAttribute('aria-hidden') !== 'true') visible = p;
+      var dialog = img.closest('dialog') || img.closest('zoom-dialog');
+      if (!dialog || !dialog.querySelectorAll) return '';
+      var imgs = dialog.querySelectorAll('.dialog-zoomed-gallery img');
+      var best = null;
+      var bestArea = 0;
+      for (var i = 0; i < imgs.length; i++) {
+        var box = imgs[i].getBoundingClientRect();
+        var area = box.width * box.height;
+        if (area > bestArea) { best = imgs[i]; bestArea = area; }
       }
-      if (zoomIndex < 0 || visible < 0 || zoomIndex !== visible) return '';
+      if (best && best !== img) return '';
       return src;
     }
 
