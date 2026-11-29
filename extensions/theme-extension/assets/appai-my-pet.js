@@ -1498,6 +1498,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       captionPainted: false,
       surchargeCents: 0,
     };
+    // Before the rest of init. The size script dispatches a variant change
+    // as soon as it runs, and Horizon's section HTML can arrive while this
+    // file is still starting. The guard has to be in place before that HTML
+    // replaces the gallery with the catalogue photo.
+    installMediaReplacementGuard();
     showCaptionNow();
 
     function markDismissed(renderId) {
@@ -2941,8 +2946,15 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (badgeTimer) clearTimeout(badgeTimer);
         var apply = function () {
           state.restorePending = false;
-          if (!ok && state.inlineApplied) revertToOriginalDesign();
-          else if (!ok && !state.inlineApplied && openBtn) openBtn.textContent = openBtnOriginalLabel;
+          // A missed hero used to call revertToOriginalDesign(), which saved
+          // the catalogue photo as the shopper's choice. The only revert is
+          // the "Buy the original design instead" control.
+          if (!ok && state.inlineApplied) {
+            myPetLog(TAG, 'restore hero missed — keeping saved design');
+            var keepColour = state.selectedColour || '';
+            var keepUrl = (keepColour && previewUrlForColour(keepColour)) || state.previewUrl;
+            if (keepUrl) activateInlinePreviewWithRetry(keepUrl);
+          } else if (!ok && !state.inlineApplied && openBtn) openBtn.textContent = openBtnOriginalLabel;
           clearRestoreChrome();
           if (state.capStatus) renderAttemptsCaption(state.capStatus);
         };
@@ -3104,33 +3116,33 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
 
       function waitForHero(url, fromCache) {
+        var askedFresh = !fromCache;
         function tick() {
           if (finished) return;
           showRestoreBadge();
           lockRestoreButtons();
-          var hero = state.inlineHero || findProductHeroImg() || findVisibleHeroImg();
+          var hero = findVisibleHeroImg() || findProductHeroImg();
+          if (state.inlineHero && document.body.contains(state.inlineHero)) {
+            var visibleNow = findVisibleHeroImg();
+            hero = visibleNow || state.inlineHero;
+          }
+          if (hero) state.inlineHero = hero;
           var src = hero ? String(hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '') : '';
-          var ready = hero && (urlsMatch(src, url) || urlsMatch(hero.__appaiAssertUrl, url));
-          if (!ready) {
-            setTimeout(tick, 100);
+          // The theme's variant HTML swaps this node for the catalogue photo
+          // after the first paint. Pin the saved preview again. A rejected
+          // decode used to mark the whole restore as failed.
+          if (hero && url && !urlsMatch(src, url)) applyPreviewSrc(hero, url);
+          src = hero ? String(hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '') : '';
+          if (hero && url && urlsMatch(src, url) && hero.complete && hero.naturalWidth > 0) {
+            finishRestore(true);
             return;
           }
-          var pass = function () { finishRestore(true); };
-          var miss = function () {
-            if (finished) return;
-            if (fromCache) fetchFresh();
-            else finishRestore(false);
-          };
-          if (hero.decode) {
-            hero.decode().then(pass).catch(function () {
-              if (hero.naturalWidth > 0) pass();
-              else miss();
-            });
-          } else if (hero.complete && hero.naturalWidth > 0) pass();
-          else {
-            hero.addEventListener('load', pass, { once: true });
-            hero.addEventListener('error', miss, { once: true });
+          if (!askedFresh && fromCache && hero && hero.complete && src && !urlsMatch(src, url)) {
+            askedFresh = true;
+            fetchFresh();
+            return;
           }
+          setTimeout(tick, 120);
         }
         tick();
       }
@@ -3959,7 +3971,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           // A brand-new preview often 404s for a moment. Putting the catalogue
           // src back is what made the shirt snap to the original design while
           // the new thumbnail was already Current.
-          var keepCustom = designTransitionActive() || (!!state.renderId && !!state.inlineApplied && !state.reverted);
+          var keepCustom = designTransitionActive() || state.restorePending || (!!state.renderId && !!state.inlineApplied && !state.reverted);
           if (keepCustom && img.__appaiResignTries < 4) {
             setTimeout(function () {
               if (!img || !img.isConnected) return;
@@ -5129,6 +5141,16 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return !!(state.renderId && state.inlineApplied && !state.reverted);
     }
 
+    // Restore starts before the preview is on the hero. Horizon's section
+    // response for the saved size arrives in that gap and would replace the
+    // gallery with the catalogue photo. Hold the gallery from the moment
+    // restore begins until the shopper asks for the original.
+    function customGalleryHeld() {
+      if (state.reverted) return false;
+      if (state.restorePending) return true;
+      return customDesignActive();
+    }
+
     function customGalleryLocked() {
       return !!(state.galleryLocked && state.renderId && !state.reverted);
     }
@@ -5212,18 +5234,45 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     // on every colour and size change. While a custom design is showing,
     // that HTML is the stock image. Price, variant id, and the form still
     // update from the same response. Stock pages are not patched.
+    function isMainGalleryNode(node) {
+      if (!node || node.nodeType !== 1) return false;
+      var main = null;
+      try { main = mainMediaGallery(); } catch (e) {}
+      if (main && node === main) return true;
+      var tag = String(node.tagName || '');
+      if (tag !== 'MEDIA-GALLERY' && tag !== 'PRODUCT-MEDIA-GALLERY') return false;
+      var section = mainProductSection();
+      return !!(section && section.contains && section.contains(node));
+    }
+
+    function repinHeldGallery() {
+      if (!customGalleryHeld()) return;
+      var colour = state.selectedColour || '';
+      var url = (colour && previewUrlForColour(colour)) || state.previewUrl || '';
+      if (!url) return;
+      var hero = findVisibleHeroImg() || findProductHeroImg() || state.inlineHero;
+      if (!hero) return;
+      state.inlineHero = hero;
+      applyPreviewSrc(hero, url);
+    }
+
     function installMediaReplacementGuard() {
       if (state.mediaReplaceGuard) return;
       state.mediaReplaceGuard = true;
       var orig = Element.prototype.replaceWith;
       Element.prototype.replaceWith = function () {
-        var main = null;
-        try { main = mainMediaGallery(); } catch (e) {}
-        if (customDesignActive() && main && this === main) {
+        var isMain = false;
+        try { isMain = isMainGalleryNode(this); } catch (e) {}
+        if (isMain && customGalleryHeld()) {
           myPetLog(TAG, 'media gallery replacement skipped');
+          setTimeout(repinHeldGallery, 0);
           return;
         }
-        return orig.apply(this, arguments);
+        var out = orig.apply(this, arguments);
+        if (isMain && !state.reverted && (state.restorePending || state.renderId)) {
+          setTimeout(repinHeldGallery, 0);
+        }
+        return out;
       };
     }
 
@@ -6411,6 +6460,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         return false;
       }
       state.inlineHero = hero;
+      // Set before the first src write. The image's error handler puts the
+      // catalogue photo back unless a custom design is already applied, and
+      // the variant section often errors the in-flight preview.
+      state.inlineApplied = true;
       // STAGING-98 — honour current colour selection even if caller passed
       // a "chosen colour" URL. On the restore path, previewUrl is whatever
       // was selected when the render was first saved; the shopper's current
