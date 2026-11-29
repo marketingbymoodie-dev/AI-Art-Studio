@@ -2089,9 +2089,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     function designLabelPair(item) {
       var saved = storedChoiceFor(shopifyProductId, item.renderId);
       var active = item.renderId === state.renderId;
-      var color = active
-        ? (currentColourName() || saved.colorName || item.colorName || '')
-        : (saved.colorName || item.colorName || '');
+      // The row follows the swatch on screen. A stored "Dark Heather" label
+      // from generate was still being read after the shopper moved to White.
+      var color = currentColourName() || saved.colorName || item.colorName || '';
       // The generate row used to store the form's default size (S) when the
       // shopper had not picked one. Only a size they picked is labelled.
       var size = active ? currentSizeName() : (saved.sizeName || '');
@@ -2636,7 +2636,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         state.designTransition.url = activationUrl;
         if (colour) state.designTransition.colour = colour;
         state.inlineApplied = true;
-        if (activationUrl && colour) holdVisibleCustom(colour, activationUrl);
+        if (activationUrl && colour) {
+          paintColourNow(colour, activationUrl);
+          holdVisibleCustom(colour, activationUrl);
+        }
         var heroNow = findVisibleHeroImg() || findProductHeroImg();
         if (heroNow) state.inlineHero = heroNow;
         installInlineATCIntercept();
@@ -5472,15 +5475,57 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return best;
     }
 
-    function paintColourNow(colorName, url) {
+    // The shopper's slide and the biggest layout box are not always the same
+    // node. Painting only the in-viewport one left the other node on the
+    // previous design, which is the image zoom and the colour check read.
+    function galleryHeroImgs() {
+      var out = [];
+      var seen = [];
+      function add(img) {
+        if (!img || !img.isConnected || seen.indexOf(img) !== -1) return;
+        if (img.closest && img.closest('dialog, zoom-dialog')) return;
+        seen.push(img);
+        out.push(img);
+      }
       var heroes = onScreenHeroImgs();
-      var hero = heroes[0] || shownGalleryImg() || findVisibleHeroImg() || findActiveSlideImg() || state.inlineHero;
-      colourMark('hero write', hero ? describeImg(hero) : 'no visible hero');
-      if (!hero) return;
+      for (var i = 0; i < heroes.length; i++) add(heroes[i]);
+      add(shownGalleryImg());
+      add(findVisibleHeroImg());
+      var scope = mainMediaGallery();
+      if (scope && scope.querySelectorAll) {
+        var imgs = [];
+        try { imgs = scope.querySelectorAll('.product-media img, slideshow-slide img'); } catch (e) {}
+        var best = null;
+        var bestArea = 0;
+        for (var k = 0; k < imgs.length; k++) {
+          var img = imgs[k];
+          if (!img || (img.closest && img.closest('dialog, zoom-dialog'))) continue;
+          var rect;
+          try { rect = img.getBoundingClientRect(); } catch (e2) { continue; }
+          var area = rect.width * rect.height;
+          if (rect.width >= 80 && rect.height >= 80 && area > bestArea) {
+            best = img;
+            bestArea = area;
+          }
+        }
+        add(best);
+      }
+      if (!out.length && state.inlineHero && state.inlineHero.isConnected) add(state.inlineHero);
+      return out;
+    }
+
+    function paintColourNow(colorName, url) {
+      var heroes = galleryHeroImgs();
+      colourMark('hero write', heroes.length ? describeImg(heroes[0]) : 'no visible hero');
+      if (!heroes.length) return;
       state.holdOldHero = null;
-      applyPreviewSrc(hero, url);
-      if (colorName) rewriteOnColourAlt(hero, colorName);
-      state.inlineHero = hero;
+      if (url) state.zoomGalleryUrl = url;
+      for (var i = 0; i < heroes.length; i++) {
+        applyPreviewSrc(heroes[i], url);
+        if (colorName) rewriteOnColourAlt(heroes[i], colorName);
+      }
+      state.inlineHero = heroes[0];
+      var hero = heroes[0];
       var shown = hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
       colourMark('hero wrote', 'onScreen=' + heroes.length + ' match=' + urlsMatch(shown, url) + ' complete=' + !!hero.complete + ' ' + describeImg(hero));
     }
@@ -5493,8 +5538,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (token !== state.holdVisibleToken || Date.now() > until || state.reverted) return;
         var live = checkedProductOption('colour') || state.selectedColour || '';
         if (live && !namesMatch(live, colour)) return;
-        var hero = shownGalleryImg() || findVisibleHeroImg();
-        if (hero && !srcAlready(hero, url)) paintColourNow(colour, url);
+        var heroes = galleryHeroImgs();
+        for (var h = 0; h < heroes.length; h++) {
+          if (!srcAlready(heroes[h], url)) paintColourNow(colour, url);
+        }
         setTimeout(tick, 400);
       };
       setTimeout(tick, 200);
@@ -5868,11 +5915,18 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     // The gallery hold paints the visible slide with the selected colour and
     // leaves that slide's alt on the old colour. Zoom must show those pixels,
     // not the white composite that belongs to the alt text.
+    function zoomSlideImg(img) {
+      return !!(img && img.closest && img.closest('.dialog-zoomed-gallery') && !img.closest('button, .dialog-thumbnails-list'));
+    }
+
+    // Last colour paint, not the slide media id. The visible shirt stays on
+    // the White media node, so reading that id or its old "on White" alt
+    // puts the white composite back on top of the Sport Grey pixels.
     function pinnedZoomHeroUrl(img) {
       if (!state.inlineApplied || state.reverted) return '';
-      if (!img || !img.closest || !img.closest('.dialog-zoomed-gallery')) return '';
-      if (img.closest('button, .dialog-thumbnails-list')) return '';
-      var hero = shownGalleryImg() || state.inlineHero;
+      if (!zoomSlideImg(img)) return '';
+      if (state.zoomGalleryUrl) return state.zoomGalleryUrl;
+      var hero = findVisibleHeroImg() || shownGalleryImg();
       if (!hero || hero === img || (hero.closest && hero.closest('dialog, zoom-dialog'))) return '';
       return hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
     }
@@ -5882,8 +5936,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (img.closest && img.closest('.appai-my-pet')) return false;
       if (isCoverImg(img)) return false;
       if (state.holdOldHero && img === state.holdOldHero) return false;
-      var pinned = pinnedZoomHeroUrl(img);
-      if (pinned) {
+      if (zoomSlideImg(img)) {
+        var pinned = pinnedZoomHeroUrl(img);
+        if (!pinned) return false;
         var pinColour = checkedProductOption('colour') || state.selectedColour || state.holdColour || '';
         if (srcAlready(img, pinned) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) {
           if (pinColour) rewriteOnColourAlt(img, pinColour);
@@ -5891,7 +5946,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         }
         applyPreviewSrc(img, pinned);
         if (pinColour) rewriteOnColourAlt(img, pinColour);
-        var galleryAlt = shownGalleryImg();
+        var galleryAlt = shownGalleryImg() || findVisibleHeroImg();
         if (galleryAlt && pinColour) rewriteOnColourAlt(galleryAlt, pinColour);
         return true;
       }
@@ -6106,8 +6161,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
     function forceOpenZoomToGallery(scope) {
       if (!state.inlineApplied || state.reverted) return;
-      var hero = shownGalleryImg();
-      var src = hero ? (hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '') : '';
+      var src = state.zoomGalleryUrl || '';
+      if (!src) {
+        var hero = findVisibleHeroImg() || shownGalleryImg();
+        src = hero && !(hero.closest && hero.closest('dialog, zoom-dialog'))
+          ? (hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '')
+          : '';
+      }
       if (!src) return;
       var root = scope && scope.querySelectorAll ? scope : (mainZoomDialog() || document);
       var imgs = [];
