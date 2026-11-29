@@ -69,12 +69,23 @@ class StickyAddToCartComponent extends Component {
   /** @type {boolean} */
   #hiddenByBottom = false;
 
+  /** @type {MutationObserver | null} */
+  #variantTitleObserver = null;
+
   connectedCallback() {
     super.connectedCallback();
 
     this.#setupIntersectionObserver();
+    this.#watchVariantTitle();
+    this.#scheduleSizeLabel();
 
+    // The size gate clears a server-checked size after the bar's first
+    // paint, and that clear does not change the label. Retry past it.
     const { signal } = this.#abortController;
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', this.#scheduleSizeLabel, { once: true, signal });
+    }
+
     const target = this.closest('.shopify-section');
     target?.addEventListener(StandardEvents.productSelect, this.#handleProductSelect, { signal });
 
@@ -98,6 +109,7 @@ class StickyAddToCartComponent extends Component {
     super.disconnectedCallback();
     this.#buyButtonsIntersectionObserver?.disconnect();
     this.#mainBottomObserver?.disconnect();
+    this.#variantTitleObserver?.disconnect();
     this.#abortController.abort();
     if (this.#animationTimeout) {
       clearTimeout(this.#animationTimeout);
@@ -261,6 +273,8 @@ class StickyAddToCartComponent extends Component {
         if (variant == null) {
           this.#handleVariantUnavailable();
         }
+        this.#scheduleSizeLabel();
+        this.#watchVariantTitle();
         // Restore the current quantity display if needed
         this.#updateButtonText();
       })
@@ -285,7 +299,83 @@ class StickyAddToCartComponent extends Component {
       .join(' / ');
     if (!selectedOptions) return;
     variantTitleElement.textContent = selectedOptions;
+    this.#syncUnselectedSizeLabel();
   };
+
+  /**
+   * The size gate leaves the size radios unchecked, but the sticky bar is
+   * rendered from the resolved variant, whose title still ends in the first
+   * size (usually S). Until a size is actually chosen, show the other
+   * selected options only. My Pet uses this same bar and the same gate.
+   */
+  #scheduleSizeLabel = () => {
+    this.#syncUnselectedSizeLabel();
+    const { signal } = this.#abortController;
+    for (const delay of [0, 50, 400]) {
+      const timer = setTimeout(() => this.#syncUnselectedSizeLabel(), delay);
+      signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    }
+  };
+
+  #syncUnselectedSizeLabel = () => {
+    const label = this.#unselectedSizeLabel();
+    if (label == null) return;
+    const variantTitleElement = this.querySelector('.sticky-add-to-cart__variant');
+    if (!variantTitleElement || variantTitleElement.textContent?.trim() === label) return;
+    variantTitleElement.textContent = label;
+  };
+
+  /**
+   * A section morph replaces the variant node. Watch the bar so a later
+   * rewrite, including a My Pet variant refresh, cannot put the size back
+   * while it is still unchosen.
+   */
+  #watchVariantTitle() {
+    this.#variantTitleObserver?.disconnect();
+    const bar = this.refs.stickyBar;
+    if (!bar) return;
+    this.#variantTitleObserver = new MutationObserver(() => this.#syncUnselectedSizeLabel());
+    this.#variantTitleObserver.observe(bar, { childList: true, characterData: true, subtree: true });
+  }
+
+  /**
+   * Null when the size is chosen or this product has no size gate, so the
+   * server title (colour and size) stays. Otherwise the colour, or a prompt.
+   * @returns {string | null}
+   */
+  #unselectedSizeLabel() {
+    const form = this.#sizeGateForm();
+    if (!form) return null;
+    const section = this.closest('.shopify-section') ?? document;
+    const field = section.querySelector('[data-bmp-size-fieldset]');
+    if (!(field instanceof HTMLElement)) return null;
+    const radios = field.querySelectorAll('input[type="radio"]');
+    if (radios.length < 2 || field.querySelector('input[type="radio"]:checked')) return null;
+
+    const sizeName = (form.getAttribute('data-bmp-size-option') || 'Size').trim().toLowerCase();
+    const picker = section.querySelector('variant-picker');
+    /** @type {string[]} */
+    const chosen = [];
+    picker?.querySelectorAll('input[type="radio"]:checked').forEach((input) => {
+      if (!(input instanceof HTMLInputElement) || input.closest('[data-bmp-size-fieldset]')) return;
+      const optionName = (input.getAttribute('data-option-name') || '').trim().toLowerCase();
+      if (optionName && optionName === sizeName) return;
+      const value = input.value.trim();
+      if (value) chosen.push(value);
+    });
+    return chosen.length ? chosen.join(' / ') : 'Select a size';
+  }
+
+  /** @returns {Element | null} */
+  #sizeGateForm() {
+    const section = this.closest('.shopify-section') ?? document;
+    const productId = this.dataset.productId;
+    const forms = section.querySelectorAll('product-form-component[data-bmp-size-required]');
+    for (const form of forms) {
+      if (!productId || form instanceof HTMLElement && form.dataset.productId === productId) return form;
+    }
+    return forms[0] ?? null;
+  }
 
   /**
    * Handles cart add complete (success or error) - resets puppet flag
