@@ -285,6 +285,11 @@ test.describe("My Pet on Pet Stage", () => {
     const order = await thumbs.count();
     for (let i = 0; i < order; i++) {
       const thumb = thumbs.nth(i);
+      const panel = page.locator(".appai-my-pet-designs-backdrop");
+      if (!(await panel.isVisible())) {
+        await page.getByRole("button", { name: /Your designs/ }).click();
+      }
+      await expect(thumb).toBeVisible();
       const wasCurrent = (await thumb.getAttribute("aria-pressed")) === "true";
       const before = renderIdFromSrc((await heroState(page)).src);
       await thumb.click({ force: true });
