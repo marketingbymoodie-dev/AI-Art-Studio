@@ -42,7 +42,7 @@ import {
   type MyPetRenderParams,
   type MyPetSettings,
 } from "@shared/myPetSettings";
-import { MyPetPoseRejectedError, myPetQualityRetryAllowed, parsePetMask, type PetMask } from "@shared/myPetQuality";
+import { MyPetPoseRejectedError, myPetQualityRetryAllowed, myPetShopperRejectionMessage, parsePetMask, type PetMask } from "@shared/myPetQuality";
 import { db } from "./db";
 import { chooseMyPetPanelId, myPetCompositeColours, resolveMyPetCompositeColor, type MyPetColour, type MyPetColourPalette } from "./my-pet-panel";
 import { lookupMyPetPrintifySubmission, type MyPetPrintifyCard } from "./my-pet-printify-retry";
@@ -660,7 +660,12 @@ export async function generateMyPetRender(args: {
           providerRequestId: result.providerRequestId,
           error: qa.reason,
         });
-        throw new MyPetPoseRejectedError();
+        throw new MyPetPoseRejectedError(myPetShopperRejectionMessage({
+          petDescription,
+          elementsPass: qa.elementsPass,
+          extraPaw: qa.extraPaw,
+          positionMiss: qa.positionMiss,
+        }));
       }
     }
   }

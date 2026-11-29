@@ -220,7 +220,7 @@ export function buildMyPetPrompt(
   const tweak = isMyPetArtStyle(candidate.artStyle) ? settings.styleTweaks?.[candidate.artStyle] : undefined;
   if (tweak && tweak.trim()) lines.push(tweak.trim());
   const details: string[] = [];
-  if (candidate.species?.trim()) details.push(`Species: ${candidate.species.trim()}.`);
+  details.push("Draw the shopper's pet from Image 2. Do not keep the breed or species shown in Image 1.");
   if (candidate.artStyle?.trim()) details.push(`Style: ${candidate.artStyle.trim()}.`);
   if (candidate.punchline?.trim()) details.push(`Wording stays exactly: "${candidate.punchline.trim()}".`);
   if (details.length) lines.push(details.join(" "));

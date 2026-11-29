@@ -9,7 +9,7 @@ import { randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 import { PETPOSTEROUS_CATALOGUE_SHOP } from "@shared/operatorCatalogue";
 import { MY_PET_SUNBURST_ESTIMATED_COST_USD, buildMyPetPrompt } from "@shared/myPetSettings";
-import { MyPetPoseRejectedError, myPetQualityRetryAllowed } from "@shared/myPetQuality";
+import { MyPetPoseRejectedError, myPetQualityRetryAllowed, myPetShopperRejectionMessage } from "@shared/myPetQuality";
 import { parseCatalogueConceptGeneration } from "@shared/catalogueConcept";
 import { designCandidates } from "@shared/schema";
 import { catalogueConceptShopAllowed } from "./catalogue-concept";
@@ -173,7 +173,14 @@ async function runOne(args: {
       png = Buffer.from(retry.data, "base64");
       qa = await checkMyPetEdit(originalArt, png, row.poseNote || "", row.keepElements || "");
       visionCostUsd += qa.costUsd;
-      if (qa.checked && !qa.pass) throw new MyPetPoseRejectedError();
+      if (qa.checked && !qa.pass) {
+        throw new MyPetPoseRejectedError(myPetShopperRejectionMessage({
+          petDescription,
+          elementsPass: qa.elementsPass,
+          extraPaw: qa.extraPaw,
+          positionMiss: qa.positionMiss,
+        }));
+      }
     }
     if (png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50) throw new Error("The model did not return a PNG.");
     edited = `catalogue-my-pet-test/${randomUUID()}.png`;

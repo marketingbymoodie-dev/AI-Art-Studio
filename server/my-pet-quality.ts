@@ -13,6 +13,7 @@ import {
   parsePetMask,
   myPetElementsCheckPass,
   myPetKeepElementsCheckText,
+  myPetPawMissKind,
   poseNotePawCounts,
   resolvedPetMask,
   type PetMask,
@@ -126,7 +127,7 @@ export async function readDesignPose(artwork: Buffer): Promise<DesignPoseRead> {
   const result = await askVision(
     artwork,
     "You read one finished shirt design. Return only JSON. The box is the animal only, not the lettering.",
-    'Return {"poseNote": string, "x": number, "y": number, "w": number, "h": number, "letteringOverlapsPet": boolean}. poseNote must start "Visible front paws: N. Visible hind paws: M." Then assign every limb as raised, planted, folded, or hidden, and say what each paw holds. Include a second animal or bird. Count flippers and wings as front paws and feet as hind paws. x, y, w, h are fractions from 0 to 1 of the image. letteringOverlapsPet is true only when lettering sits on the animal.',
+    'Return {"poseNote": string, "x": number, "y": number, "w": number, "h": number, "letteringOverlapsPet": boolean}. poseNote must start "Visible front paws: N. Visible hind paws: M." Then assign every limb as raised, planted, folded, or hidden, and say what each paw holds. A paw gets only one of those four words, never two at once such as raised and planted. Do not name a breed or species, and do not say the dog or the cat. Call each subject an animal. Include a second animal or bird. Count flippers and wings as front paws and feet as hind paws. x, y, w, h are fractions from 0 to 1 of the image. letteringOverlapsPet is true only when lettering sits on the animal.',
   );
   const poseNote = clipMyPetNote(result.json?.poseNote, 500);
   const mask = parsePetMask({
@@ -153,15 +154,21 @@ export type EditCheck = {
   visibleHindPaws: number | null;
   noteFrontPaws: number | null;
   noteHindPaws: number | null;
+  elementsPass: boolean;
+  extraPaw: boolean;
+  positionMiss: boolean;
   durationMs: number;
   costUsd: number;
 };
 
-const UNCHECKED: Pick<EditCheck, "visibleFrontPaws" | "visibleHindPaws" | "noteFrontPaws" | "noteHindPaws"> = {
+const UNCHECKED: Pick<EditCheck, "visibleFrontPaws" | "visibleHindPaws" | "noteFrontPaws" | "noteHindPaws" | "elementsPass" | "extraPaw" | "positionMiss"> = {
   visibleFrontPaws: null,
   visibleHindPaws: null,
   noteFrontPaws: null,
   noteHindPaws: null,
+  elementsPass: true,
+  extraPaw: false,
+  positionMiss: false,
 };
 
 function pawCount(value: unknown): number | null {
@@ -189,13 +196,13 @@ export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote:
     body: JSON.stringify({
       model: MY_PET_VISION_MODEL,
       max_tokens: 800,
-      system: "You check an edited shirt design. Return only JSON. Image 1 is the original design. Image 2 is the edit. The pose note is the required pose. Breed, coat, markings, and ear shape may change. Lettering listed in the keep-elements note must still be there, with the same words and in the stated position.",
+      system: "You check an edited shirt design. Return only JSON. Image 1 is the original design. Image 2 is the edit. The pose note is the required pose. Replacing the animal with a different breed or species is the goal, never a failure. Never set frontMatch or hindMatch false because Image 2 is a different breed or species from Image 1 or from any animal named in the note. Ignore breed and species names. frontMatch and hindMatch judge only the paw count, whether each paw is raised, planted, folded, or hidden, and what that paw holds. Lettering listed in the keep-elements note must still be there, with the same words and in the stated position.",
       messages: [{
         role: "user",
         content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: left.toString("base64") } },
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: right.toString("base64") } },
-          { type: "text", text: `Pose note: ${note || "None."}\n${myPetKeepElementsCheckText(kept)}\nReturn {"visibleFrontPaws": number, "visibleHindPaws": number, "frontMatch": boolean, "hindMatch": boolean, "elementsMatch": boolean, "reason": string}. Count every visible front paw and every visible hind paw in Image 2, including a second animal or bird. A flipper or wing counts as a front paw. A foot counts as a hind paw. frontMatch is true only when Image 2 has the note's front-paw count and each front paw is raised, planted, folded, or hidden as the note says, holding what the note says. hindMatch is the same for hind paws. reason states the paw counts and any listed element, including lettering, that does not match.` },
+          { type: "text", text: `Pose note: ${note || "None."}\n${myPetKeepElementsCheckText(kept)}\nReturn {"visibleFrontPaws": number, "visibleHindPaws": number, "frontMatch": boolean, "hindMatch": boolean, "elementsMatch": boolean, "reason": string}. Count every visible front paw and every visible hind paw in Image 2, including a second animal or bird. A flipper or wing counts as a front paw. A foot counts as a hind paw. frontMatch is true only when Image 2 has the note's front-paw count and each front paw is raised, planted, folded, or hidden as the note says, holding what the note says. hindMatch is the same for hind paws. A different breed or species does not make frontMatch or hindMatch false. Do not compare coat, markings, ear shape, or body size. reason states the paw counts and any listed element, including lettering, that does not match. Do not mention breed or species in reason.` },
         ],
       }],
     }),
@@ -220,23 +227,31 @@ export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote:
   if (!json) {
     return { pass: true, checked: false, reason: "The check could not be read.", ...UNCHECKED, noteFrontPaws: expected.front, noteHindPaws: expected.hind, durationMs, costUsd };
   }
+  const visibleFrontPaws = pawCount(json.visibleFrontPaws);
+  const visibleHindPaws = pawCount(json.visibleHindPaws);
+  const frontMatch = json.frontMatch === true;
+  const hindMatch = json.hindMatch === true;
   const verdict = myPetPawCheckPass({
     note,
-    visibleFrontPaws: pawCount(json.visibleFrontPaws),
-    visibleHindPaws: pawCount(json.visibleHindPaws),
-    frontMatch: json.frontMatch === true,
-    hindMatch: json.hindMatch === true,
+    visibleFrontPaws,
+    visibleHindPaws,
+    frontMatch,
+    hindMatch,
   });
+  const miss = myPetPawMissKind({ note, visibleFrontPaws, visibleHindPaws, frontMatch, hindMatch });
   const elements = myPetElementsCheckPass({ note: kept, elementsMatch: json.elementsMatch === true });
   const modelReason = String(json.reason || "").replace(/\s+/g, " ").trim();
   return {
     pass: verdict.pass && elements.pass,
     checked: true,
     reason: [verdict.reason, elements.reason, modelReason].filter(Boolean).join(" "),
-    visibleFrontPaws: pawCount(json.visibleFrontPaws),
-    visibleHindPaws: pawCount(json.visibleHindPaws),
+    visibleFrontPaws,
+    visibleHindPaws,
     noteFrontPaws: expected.front,
     noteHindPaws: expected.hind,
+    elementsPass: elements.pass,
+    extraPaw: miss.extraPaw,
+    positionMiss: miss.positionMiss,
     durationMs,
     costUsd,
   };

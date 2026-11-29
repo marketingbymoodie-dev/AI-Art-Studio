@@ -131,7 +131,7 @@ export function myPetKeepElementsCheckText(note: string): string {
     "elementsMatch is true when no keep-elements note is given, or when every listed element is still in Image 2 at the same position, size, and stroke weight as Image 1.",
     "A missing or changed element makes elementsMatch false.",
     "Lettering named in the keep-elements note is a required element. elementsMatch is false when that wording is missing, when any word is different, or when it is not in the stated position.",
-    "Breed, coat, markings, and ear shape may change.",
+    "Breed, species, coat, markings, and ear shape may change. A cat replacing a dog, or any other species swap, still matches.",
     "A keep-elements note overrides any no-outline or no-stroke wording: a listed frame, border, badge, or card edge is part of the artwork.",
   ].join(" ");
 }
@@ -154,11 +154,39 @@ export function myPetQualityRetryAllowed(qaFailed: boolean, alreadyRetried: bool
 /** Shown when both the first edit and the one retry miss the pose. The image is not saved. */
 export const MY_PET_POSE_REJECTED_MESSAGE = "We couldn't match this design's pose, so this one wasn't saved. Please try again.";
 
+/** Shown when the photo does not include the body and the retry still misses a paw position. */
+export const MY_PET_BODY_PHOTO_MESSAGE = "A photo showing more of your pet's body works best, so this one wasn't saved.";
+
 export class MyPetPoseRejectedError extends Error {
-  constructor() {
-    super(MY_PET_POSE_REJECTED_MESSAGE);
+  constructor(message: string = MY_PET_POSE_REJECTED_MESSAGE) {
+    super(message);
     this.name = "MyPetPoseRejectedError";
   }
+}
+
+const HIDDEN_BODY_PART = /\b(paws?|legs?|hindquarters?|haunches?|torso|lower body|body)\b/i;
+const HIDDEN_BODY_PHRASE = /not visible|aren'?t visible|isn'?t visible|are not visible|is not visible|outside the frame|out of (?:the )?frame|can(?:not|'t) see|no visible/i;
+
+/** True when the photo description says the paws or body are outside the frame. */
+export function petPhotoOmitsBody(description: string): boolean {
+  const text = String(description || "");
+  return HIDDEN_BODY_PART.test(text) && HIDDEN_BODY_PHRASE.test(text);
+}
+
+/**
+ * Extra paws, a missing knife, frame, lettering, or wrong wording keep the pose message.
+ * A paw-position miss after a face-only photo asks for more of the body.
+ */
+export function myPetShopperRejectionMessage(args: {
+  petDescription: string;
+  elementsPass: boolean;
+  extraPaw: boolean;
+  positionMiss: boolean;
+}): string {
+  if (args.elementsPass && !args.extraPaw && args.positionMiss && petPhotoOmitsBody(args.petDescription)) {
+    return MY_PET_BODY_PHOTO_MESSAGE;
+  }
+  return MY_PET_POSE_REJECTED_MESSAGE;
 }
 
 /** Reads the totals the pose note assigns. Null when that sentence is missing. */
@@ -170,6 +198,36 @@ export function poseNotePawCounts(note: string): { front: number | null; hind: n
     return Number.isInteger(n) && n >= 0 && n <= 12 ? n : null;
   };
   return { front: read("front"), hind: read("hind") };
+}
+
+/**
+ * Extra means Image 2 shows more paws than the note. A position miss is a paw
+ * that is raised, planted, folded, hidden, or holding the wrong thing, or a
+ * required paw that was not drawn. Breed and species are not a miss.
+ */
+export function myPetPawMissKind(args: {
+  note: string;
+  visibleFrontPaws: number | null;
+  visibleHindPaws: number | null;
+  frontMatch: boolean;
+  hindMatch: boolean;
+}): { extraPaw: boolean; positionMiss: boolean } {
+  const expected = poseNotePawCounts(args.note);
+  const extraPaw =
+    (expected.front != null && args.visibleFrontPaws != null && args.visibleFrontPaws > expected.front) ||
+    (expected.hind != null && args.visibleHindPaws != null && args.visibleHindPaws > expected.hind);
+  const fewerPaws =
+    (expected.front != null && args.visibleFrontPaws != null && args.visibleFrontPaws < expected.front) ||
+    (expected.hind != null && args.visibleHindPaws != null && args.visibleHindPaws < expected.hind);
+  const countsMatch =
+    expected.front != null &&
+    expected.hind != null &&
+    args.visibleFrontPaws === expected.front &&
+    args.visibleHindPaws === expected.hind;
+  return {
+    extraPaw,
+    positionMiss: fewerPaws || (countsMatch && (!args.frontMatch || !args.hindMatch)),
+  };
 }
 
 /**
