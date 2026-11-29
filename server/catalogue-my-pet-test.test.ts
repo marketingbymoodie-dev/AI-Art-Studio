@@ -19,7 +19,8 @@ describe("catalogue My Pet test", () => {
       { species: "husky", artStyle: "woodcut", punchline: "I LIVE HERE" },
     );
     expect(prompt).toContain("Image 1 is the finished design. Image 2 is the shopper's pet.");
-    expect(prompt).toContain("Species: husky.");
+    expect(prompt).not.toContain("Species:");
+    expect(prompt).toContain("Do not keep the breed or species shown in Image 1.");
     expect(prompt).toContain('Wording stays exactly: "I LIVE HERE".');
   });
 

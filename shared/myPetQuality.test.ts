@@ -2,10 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   compositePetRegion,
   edgeEnergy,
+  MY_PET_BODY_PHOTO_MESSAGE,
+  MY_PET_POSE_REJECTED_MESSAGE,
   myPetElementsCheckPass,
   myPetKeepElementsCheckText,
   myPetPawCheckPass,
+  myPetPawMissKind,
   myPetQualityRetryAllowed,
+  myPetShopperRejectionMessage,
+  petPhotoOmitsBody,
   parsePetMask,
   poseNotePawCounts,
   resolvedPetMask,
@@ -115,6 +120,68 @@ describe("pose paw counts", () => {
       frontMatch: true,
       hindMatch: true,
     }).pass).toBe(true);
+  });
+
+  it("treats a different species as neither an extra paw nor a position miss when the paws match", () => {
+    expect(myPetPawMissKind({
+      note,
+      visibleFrontPaws: 2,
+      visibleHindPaws: 0,
+      frontMatch: true,
+      hindMatch: true,
+    })).toEqual({ extraPaw: false, positionMiss: false });
+  });
+
+  it("marks an extra paw separately from a paw in the wrong place", () => {
+    expect(myPetPawMissKind({
+      note,
+      visibleFrontPaws: 3,
+      visibleHindPaws: 0,
+      frontMatch: false,
+      hindMatch: true,
+    }).extraPaw).toBe(true);
+    expect(myPetPawMissKind({
+      note,
+      visibleFrontPaws: 2,
+      visibleHindPaws: 0,
+      frontMatch: false,
+      hindMatch: true,
+    })).toEqual({ extraPaw: false, positionMiss: true });
+  });
+});
+
+describe("shopper rejection message", () => {
+  const faceOnly = "A cat. Not visible: hindquarters, back legs, tail, and any lower body beyond the chest.";
+
+  it("asks for more of the body when the photo hides it and a paw position is missed", () => {
+    expect(petPhotoOmitsBody(faceOnly)).toBe(true);
+    expect(myPetShopperRejectionMessage({
+      petDescription: faceOnly,
+      elementsPass: true,
+      extraPaw: false,
+      positionMiss: true,
+    })).toBe(MY_PET_BODY_PHOTO_MESSAGE);
+  });
+
+  it("keeps the pose message for an extra paw, a missing element, or a full-body photo", () => {
+    expect(myPetShopperRejectionMessage({
+      petDescription: faceOnly,
+      elementsPass: true,
+      extraPaw: true,
+      positionMiss: true,
+    })).toBe(MY_PET_POSE_REJECTED_MESSAGE);
+    expect(myPetShopperRejectionMessage({
+      petDescription: faceOnly,
+      elementsPass: false,
+      extraPaw: false,
+      positionMiss: true,
+    })).toBe(MY_PET_POSE_REJECTED_MESSAGE);
+    expect(myPetShopperRejectionMessage({
+      petDescription: "A dog standing, all four paws visible.",
+      elementsPass: true,
+      extraPaw: false,
+      positionMiss: true,
+    })).toBe(MY_PET_POSE_REJECTED_MESSAGE);
   });
 });
 

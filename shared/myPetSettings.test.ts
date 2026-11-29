@@ -26,7 +26,8 @@ describe("buildMyPetPrompt", () => {
     });
     expect(prompt.startsWith("Image 1 is the finished design. Image 2 is the shopper's pet.")).toBe(true);
     expect(prompt).toContain(settings.basePrompt);
-    expect(prompt).toContain("Species: dog.");
+    expect(prompt).not.toContain("Species:");
+    expect(prompt).toContain("Do not keep the breed or species shown in Image 1.");
     expect(prompt).toContain("Style: woodcut.");
     expect(prompt).toContain('Wording stays exactly: "Guilty. Unbothered."');
     expect(prompt).toContain(MY_PET_LOCKED_EXPRESSION_RULE);
