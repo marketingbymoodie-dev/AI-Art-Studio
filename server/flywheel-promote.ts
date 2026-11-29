@@ -1156,5 +1156,21 @@ export async function promoteCatalogueCandidate(args: {
     console.warn(`[catalogue-image-warm] ${shopifyProductId} ${err instanceof Error ? err.message : err}`);
   }
 
+  if (status === "active" && shopifyProductId && installation?.accessToken) {
+    try {
+      const { pairComplementaryShirt } = await import("./complementary-products");
+      await pairComplementaryShirt({
+        shop,
+        token: installation.accessToken,
+        shopifyProductId,
+        title,
+        productTypeName: typeRow.name,
+        status,
+      });
+    } catch (err) {
+      console.warn(`[complementary] ${shopifyProductId} ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
   return { shopifyProductId, printifyProductId, status };
 }
