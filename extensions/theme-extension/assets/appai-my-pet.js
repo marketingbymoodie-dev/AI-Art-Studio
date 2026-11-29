@@ -2636,6 +2636,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         state.designTransition.url = activationUrl;
         if (colour) state.designTransition.colour = colour;
         state.inlineApplied = true;
+        if (activationUrl && colour) holdVisibleCustom(colour, activationUrl);
         var heroNow = findVisibleHeroImg() || findProductHeroImg();
         if (heroNow) state.inlineHero = heroNow;
         installInlineATCIntercept();
@@ -5483,6 +5484,21 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       colourMark('hero wrote', 'onScreen=' + heroes.length + ' match=' + urlsMatch(shown, url) + ' complete=' + !!hero.complete + ' ' + describeImg(hero));
     }
 
+    function holdVisibleCustom(colour, url) {
+      if (!colour || !url) return;
+      var token = (state.holdVisibleToken = (state.holdVisibleToken || 0) + 1);
+      var until = Date.now() + 20000;
+      var tick = function () {
+        if (token !== state.holdVisibleToken || Date.now() > until || state.reverted) return;
+        var live = checkedProductOption('colour') || state.selectedColour || '';
+        if (live && !namesMatch(live, colour)) return;
+        var hero = shownGalleryImg() || findVisibleHeroImg();
+        if (hero && !srcAlready(hero, url)) paintColourNow(colour, url);
+        setTimeout(tick, 400);
+      };
+      setTimeout(tick, 200);
+    }
+
     function watchColourVisible(started, colorName, url) {
       var seq = state.colourTimeline ? state.colourTimeline.seq : 0;
       var lastNode = null;
@@ -5614,6 +5630,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           colourMark('swatch click captured', 'colour=' + colorName);
           if (state.renderId && !state.reverted) lockProductGallery();
           paintColourNow(colorName, url);
+          holdVisibleCustom(colorName, url);
           writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-click');
           setTimeout(repaintVisibleCustom, 300);
           setTimeout(repaintVisibleCustom, 1200);
