@@ -2194,10 +2194,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         spin.setAttribute('aria-hidden', 'true');
         spin.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;';
         spin.innerHTML = '<span style="width:18px;height:18px;border:2px solid rgba(0,0,0,.18);border-top-color:#1a1a1a;border-radius:50%;animation:appai-my-pet-restore-spin .8s linear infinite;"></span>';
-        function thumbReady() {
-          img.style.opacity = '1';
-          if (spin.parentNode) spin.parentNode.removeChild(spin);
-        }
         img.style.opacity = thumbSrc ? '1' : '0';
         if (thumbSrc) assignImgSrc(img, thumbSrc);
         img.addEventListener('load', function () { finishListedThumb(img, spin); });
@@ -2440,7 +2436,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     }
 
     function openDesigns() {
-      if (!designsBtn || designsBtn.hidden || state.restorePending) return;
+      if (!designsBtn || designsBtn.hidden) return;
       if (!designsPop) {
         designsPop = document.createElement('div');
         designsPop.className = 'appai-my-pet-designs-backdrop';
@@ -2473,6 +2469,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         }, { passive: true });
       }
       fillDesigns(state.designs || []);
+      if (!state.designs || state.designs.length < 2) refreshDesignList();
       designsPop.hidden = false;
       placeDesigns();
       designsBtn.setAttribute('aria-expanded', 'true');
@@ -2683,7 +2680,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
     function selectListedDesign(item, fromTarget) {
       var targetLabel = fromTarget || 'click';
-      if (!item || state.restorePending) {
+      if (!item || (state.restorePending && !state.inlineApplied && !state.previewUrl)) {
         myPetLog(TAG, 'design click', 'target=' + targetLabel, 'handled=false', 'reason=pending');
         return;
       }
@@ -2792,7 +2789,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
     if (designsBtn) {
       designsBtn.setAttribute('aria-expanded', 'false');
-      designsBtn.addEventListener('click', function () {
+      designsBtn.addEventListener('click', function (event) {
+        if (event && event.stopPropagation) event.stopPropagation();
         if (designsPop && !designsPop.hidden) closeDesigns();
         else openDesigns();
       });
@@ -5422,13 +5420,48 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
     }
 
+    function rewriteOnColourAlt(img, colour) {
+      if (!img || !colour || !img.getAttribute || !img.setAttribute) return;
+      var alt = String(img.getAttribute('alt') || '');
+      var name = String(colour).trim();
+      if (!name) return;
+      if (new RegExp('\\bon\\s+' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'i').test(alt)) return;
+      var next = /\bon\s+/i.test(alt) ? alt.replace(/\bon\s+.+$/i, 'on ' + name) : (alt ? alt + ' on ' + name : 'on ' + name);
+      img.setAttribute('alt', next);
+    }
+
+    // The open zoom dialog covers the gallery, so a viewport-intersection
+    // search returns nothing and the last cached node can still be the white
+    // slide. Use the slide the shopper can see, the same one the page shows.
+    function shownGalleryImg() {
+      var gallery = mainMediaGallery();
+      var scope = gallery || document;
+      var imgs = [];
+      try { imgs = scope.querySelectorAll('slideshow-slide img, .product-media img'); } catch (e) { return null; }
+      var best = null;
+      var bestArea = 0;
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        if (!img || (img.closest && img.closest('dialog, zoom-dialog'))) continue;
+        var slide = img.closest ? img.closest('slideshow-slide, li') : null;
+        if (slide && slide.getAttribute('aria-hidden') === 'true') continue;
+        var rect;
+        try { rect = img.getBoundingClientRect(); } catch (e2) { continue; }
+        if (rect.width < 80 || rect.height < 80) continue;
+        var area = rect.width * rect.height;
+        if (area > bestArea) { best = img; bestArea = area; }
+      }
+      return best;
+    }
+
     function paintColourNow(colorName, url) {
       var heroes = onScreenHeroImgs();
-      var hero = heroes[0] || findVisibleHeroImg() || findActiveSlideImg() || state.inlineHero;
+      var hero = heroes[0] || shownGalleryImg() || findVisibleHeroImg() || findActiveSlideImg() || state.inlineHero;
       colourMark('hero write', hero ? describeImg(hero) : 'no visible hero');
       if (!hero) return;
       state.holdOldHero = null;
       applyPreviewSrc(hero, url);
+      if (colorName) rewriteOnColourAlt(hero, colorName);
       state.inlineHero = hero;
       var shown = hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
       colourMark('hero wrote', 'onScreen=' + heroes.length + ' match=' + urlsMatch(shown, url) + ' complete=' + !!hero.complete + ' ' + describeImg(hero));
@@ -5563,7 +5596,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             events: [],
           };
           colourMark('swatch click captured', 'colour=' + colorName);
-          if (!showColourSlide(colorName)) paintColourNow(colorName, url);
+          if (!customGalleryLocked()) showColourSlide(colorName);
+          paintColourNow(colorName, url);
           writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-click');
           watchColourVisible(swapStarted, colorName, url);
           var paintSeq = state.colourPaintSeq;
@@ -5574,12 +5608,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             state.colourTimeline = null;
           }, 6000);
         } else if (intent.kind === 'color' && url && event.type === 'change') {
-          var heroNow = findVisibleHeroImg() || state.inlineHero;
+          if (!customGalleryLocked()) showColourSlide(colorName);
+          var heroNow = shownGalleryImg() || findVisibleHeroImg() || state.inlineHero;
           if (heroNow && !srcAlready(heroNow, url)) {
             setHeroWaiting(false);
             state.colourPaint = { colour: colorName, url: url, started: Date.now(), seq: state.colourPaintSeq || 0 };
             paintColourNow(colorName, url);
-          }
+          } else if (heroNow) rewriteOnColourAlt(heroNow, colorName);
           writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-change');
         } else if (intent.kind === 'color' && !url) {
           setHeroWaiting(true);
@@ -5800,14 +5835,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     function pinnedZoomHeroUrl(img) {
       if (!state.inlineApplied || state.reverted) return '';
       if (!img || !img.closest || !img.closest('.dialog-zoomed-gallery')) return '';
-      var hero = findVisibleHeroImg() || state.inlineHero;
-      if (!hero || hero === img || (hero.closest && hero.closest('dialog, zoom-dialog'))) return '';
-      var src = hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
-      if (!src) return '';
-      var dialog = img.closest('dialog') || img.closest('zoom-dialog');
-      if (!dialog || !dialog.querySelectorAll) return '';
       if (img.closest('button, .dialog-thumbnails-list')) return '';
-      return src;
+      var hero = shownGalleryImg() || state.inlineHero;
+      if (!hero || hero === img || (hero.closest && hero.closest('dialog, zoom-dialog'))) return '';
+      return hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
     }
 
     function applyOwnPreview(img) {
@@ -5817,8 +5848,15 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (state.holdOldHero && img === state.holdOldHero) return false;
       var pinned = pinnedZoomHeroUrl(img);
       if (pinned) {
-        if (srcAlready(img, pinned) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) return false;
+        var pinColour = checkedProductOption('colour') || state.selectedColour || state.holdColour || '';
+        if (srcAlready(img, pinned) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) {
+          if (pinColour) rewriteOnColourAlt(img, pinColour);
+          return false;
+        }
         applyPreviewSrc(img, pinned);
+        if (pinColour) rewriteOnColourAlt(img, pinColour);
+        var galleryAlt = shownGalleryImg();
+        if (galleryAlt && pinColour) rewriteOnColourAlt(galleryAlt, pinColour);
         return true;
       }
       var colour = mediaColourForImg(img);
@@ -5830,8 +5868,12 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!colour || !state.previewUrlByColor) return false;
       var url = urlForColourMap(state.previewUrlByColor, colour);
       if (!url) return false;
-      if (srcAlready(img, url) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) return false;
+      if (srcAlready(img, url) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) {
+        rewriteOnColourAlt(img, colour);
+        return false;
+      }
       applyPreviewSrc(img, url);
+      rewriteOnColourAlt(img, colour);
       return true;
     }
 
