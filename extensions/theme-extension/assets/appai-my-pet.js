@@ -5806,15 +5806,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!src) return '';
       var dialog = img.closest('dialog') || img.closest('zoom-dialog');
       if (!dialog || !dialog.querySelectorAll) return '';
-      var imgs = dialog.querySelectorAll('.dialog-zoomed-gallery img');
-      var best = null;
-      var bestArea = 0;
-      for (var i = 0; i < imgs.length; i++) {
-        var box = imgs[i].getBoundingClientRect();
-        var area = box.width * box.height;
-        if (area > bestArea) { best = imgs[i]; bestArea = area; }
-      }
-      if (best && best !== img) return '';
+      if (img.closest('button, .dialog-thumbnails-list')) return '';
       return src;
     }
 
