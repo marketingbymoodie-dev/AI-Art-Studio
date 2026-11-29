@@ -15017,8 +15017,8 @@ ${orientationExtra}
         return res.status(404).json({ error: "Product type not found" });
       }
       if ("garmentComfortCopy" in updates || "garmentDurabilityCopy" in updates) {
-        void import("./garment-accordion-metafields")
-          .then(({ backfillGarmentAccordionMetafields }) => backfillGarmentAccordionMetafields())
+        void import("./shopify-startup-backfills")
+          .then(({ refreshGarmentAccordionInBackground }) => refreshGarmentAccordionInBackground())
           .catch((error) => console.warn("[garment-accordion] save refresh failed:", error));
       }
       res.json(updated);

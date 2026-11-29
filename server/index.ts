@@ -479,5 +479,8 @@ app.use((req, res, next) => {
     void import("./my-pet-printify-retry")
       .then(({ startMyPetPrintifyRetries }) => startMyPetPrintifyRetries())
       .catch((e: any) => console.warn("[my-pet-printify] startup failed:", e?.message || e));
+    void import("./shopify-startup-backfills")
+      .then(({ startShopifyStartupBackfills }) => startShopifyStartupBackfills())
+      .catch((e: any) => console.error("[startup-backfill] failed to start:", e?.message || e));
   });
 })();
