@@ -2631,7 +2631,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (colour && res.colorName && namesMatch(res.colorName, colour) && res.previewUrl && !previewUrlForColour(colour)) {
         state.previewUrlByColor[colour] = res.previewUrl;
       }
-      var activationUrl = colour ? (previewUrlForColour(colour) || '') : '';
+      var activationUrl = colour ? (previewUrlForColour(colour) || listedThumbUrl(state.renderId, colour) || '') : '';
+      if (activationUrl && colour && !previewUrlForColour(colour)) state.previewUrlByColor[colour] = activationUrl;
       state.previewUrl = activationUrl || '';
       if (designTransitionActive()) {
         state.previewUrl = activationUrl;
@@ -5803,7 +5804,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var hero = findVisibleHeroImg() || state.inlineHero;
       if (!hero || (hero.closest && hero.closest('dialog, zoom-dialog'))) return '';
       var src = hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
-      if (!src || !urlIsCustomPreview(src)) return '';
+      if (!src) return '';
       var zoomSlides = li.parentElement.children;
       var zoomIndex = -1;
       for (var i = 0; i < zoomSlides.length; i++) if (zoomSlides[i] === li) zoomIndex = i;
