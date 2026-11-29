@@ -2764,9 +2764,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         ? Promise.resolve(cachedNow)
         : getJson('my-pet/resolve-render', { renderId: item.renderId });
       pending.then(function (res) {
-        if (!token || token !== designSwitchToken || !generationCurrent(gen, item.renderId)) return;
+        if (state.reverted || state.renderId !== item.renderId) return;
         if (!res || !res.ok || !res.previewUrl) {
-          endDesignTransition(token, 'resolve-failed');
+          if (token && token === designSwitchToken) endDesignTransition(token, 'resolve-failed');
           return;
         }
         activateStoredDesign(shopifyProductId, item.renderId, res.jobId || item.jobId, colorName, sizeName);
@@ -5040,6 +5040,18 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     // STAGING-108 — the theme inserts img.product-media__image after our
     // decode of the old node. This observer runs in the mutation microtask,
     // before paint, and writes the cached preview onto that new node.
+    function repaintVisibleCustom() {
+      if (!state.renderId || !state.inlineApplied || state.reverted || designTransitionActive()) return;
+      var colour = checkedProductOption('colour') || state.selectedColour || '';
+      var url = colour ? (previewUrlForColour(colour) || '') : '';
+      if (!url) return;
+      lockProductGallery();
+      var hero = shownGalleryImg() || findVisibleHeroImg();
+      if (hero && srcAlready(hero, url) && !hero.getAttribute('srcset') && !hero.getAttribute('sizes')) return;
+      setHeroWaiting(false);
+      paintColourNow(colour, url);
+    }
+
     function installProductMediaObserver() {
       if (state.productMediaObserver) return;
       var container = stableGalleryHost() || mediaHoldContainer(null);
@@ -5603,6 +5615,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           if (state.renderId && !state.reverted) lockProductGallery();
           paintColourNow(colorName, url);
           writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-click');
+          setTimeout(repaintVisibleCustom, 300);
+          setTimeout(repaintVisibleCustom, 1200);
           watchColourVisible(swapStarted, colorName, url);
           var paintSeq = state.colourPaintSeq;
           setTimeout(function () {
@@ -7240,6 +7254,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             return;
           }
           if (!state.inlineApplied || !state.renderId) return;
+          repaintVisibleCustom();
           if (state.colourPaint && state.colourPaint.url) {
             repaintColourReplacement('section-load');
             return;
@@ -7287,6 +7302,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           if (sawAdded) break;
         }
         if (sawAdded && state.previewUrlByColor && Object.keys(state.previewUrlByColor).length && addedTouchesGallery(mutations)) {
+          repaintVisibleCustom();
           var liveGallery = liveColourChoice();
           if (state.sectionFetchSeq && state.sectionFetchSeq !== liveGallery.seq) logColourRace(state.sectionFetchSeq, liveGallery);
           if (state.colourPaint && state.colourPaint.url) {
