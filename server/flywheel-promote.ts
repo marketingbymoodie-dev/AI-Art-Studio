@@ -1133,5 +1133,21 @@ export async function promoteCatalogueCandidate(args: {
     throw err instanceof PromoteRefusal ? err : new PromoteRefusal([err instanceof Error ? err.message : String(err)]);
   }
 
+  if (status === "active" && shopifyProductId && installation?.accessToken) {
+    try {
+      const { pairComplementaryShirt } = await import("./complementary-products");
+      await pairComplementaryShirt({
+        shop,
+        token: installation.accessToken,
+        shopifyProductId,
+        title,
+        productTypeName: typeRow.name,
+        status,
+      });
+    } catch (err) {
+      console.warn(`[complementary] ${shopifyProductId} ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
   return { shopifyProductId, printifyProductId, status };
 }
