@@ -49,8 +49,30 @@ async function openStore(page: Page, path: string) {
   }
 }
 
-function hero(page: Page) {
-  return page.locator('media-gallery slideshow-slide[aria-hidden="false"] img').first();
+async function clickVisibleHero(page: Page) {
+  const handle = await page.evaluateHandle(() => {
+    const imgs = Array.from(document.querySelectorAll("media-gallery img")).filter(
+      (img) => img instanceof HTMLImageElement && !img.closest("dialog, zoom-dialog"),
+    ) as HTMLImageElement[];
+    let best: HTMLImageElement | null = null;
+    let bestArea = 0;
+    for (const img of imgs) {
+      const slide = img.closest("slideshow-slide, li");
+      if (slide?.getAttribute("aria-hidden") === "true") continue;
+      const rect = img.getBoundingClientRect();
+      if (rect.width < 80 || rect.height < 80) continue;
+      const area = rect.width * rect.height;
+      if (area > bestArea) {
+        best = img;
+        bestArea = area;
+      }
+    }
+    return best;
+  });
+  const img = handle.asElement();
+  if (!img) throw new Error("no visible gallery image to zoom");
+  await img.click();
+  await handle.dispose();
 }
 
 async function heroState(page: Page) {
@@ -165,7 +187,7 @@ async function expectColourLeftPrevious(page: Page, previousKey: string) {
 }
 
 async function openZoom(page: Page) {
-  await hero(page).click();
+  await clickVisibleHero(page);
   await expect(page.locator("dialog[open]")).toBeVisible();
 }
 
@@ -348,7 +370,7 @@ test.describe("My Pet on Pet Stage", () => {
     await closeZoomWith(page, "escape");
 
     await clickColour(page, "White");
-    await hero(page).click();
+    await clickVisibleHero(page);
     await expect(page.locator("dialog[open]")).toBeVisible({ timeout: 5_000 });
     await closeZoomWith(page, "escape");
     await expect(page.locator("dialog[open]")).toHaveCount(0);
