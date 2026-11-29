@@ -2611,6 +2611,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     function showResolvedDesign(res, colourOverride, recompositeMissing) {
       if (state.reverted || revertedFlagOn(shopifyProductId)) return null;
       if (!res || !res.ok || !res.previewUrl) return null;
+      // A restore that resolves after the shopper picks another design used
+      // to write the previous render back over the one they just chose.
+      if (state.renderId && res.renderId && state.renderId !== res.renderId && state.inlineApplied) return null;
       writeResolveCache(res);
       state.renderId = res.renderId;
       state.jobId = res.jobId;
@@ -3213,7 +3216,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           // The theme's variant HTML swaps this node for the catalogue photo
           // after the first paint. Pin the saved preview again. A rejected
           // decode used to mark the whole restore as failed.
-          if (hero && url && !urlsMatch(src, url)) applyPreviewSrc(hero, url);
+          if (hero && url && !urlsMatch(src, url)) {
+            if (state.renderId && stored.renderId && state.renderId !== stored.renderId) {
+              finishRestore(true);
+              return;
+            }
+            applyPreviewSrc(hero, url);
+          }
           src = hero ? String(hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '') : '';
           if (hero && url && urlsMatch(src, url) && hero.complete && hero.naturalWidth > 0) {
             finishRestore(true);
@@ -3231,6 +3240,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
       function applyResolved(res, fromCache) {
         if (finished || state.reverted || revertedFlagOn(shopifyProductId)) return;
+        if (state.renderId && stored.renderId && state.renderId !== stored.renderId && state.inlineApplied) {
+          finishRestore(true);
+          return;
+        }
         if (!res || !res.ok || !res.previewUrl) {
           if (fromCache) { fetchFresh(); return; }
           clearStoredRender(shopifyProductId);
@@ -5519,7 +5532,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       colourMark('hero write', heroes.length ? describeImg(heroes[0]) : 'no visible hero');
       if (!heroes.length) return;
       state.holdOldHero = null;
-      if (url) state.zoomGalleryUrl = url;
+      if (url && !state.zoomOpenUrl) state.zoomGalleryUrl = url;
       for (var i = 0; i < heroes.length; i++) {
         applyPreviewSrc(heroes[i], url);
         if (colorName) rewriteOnColourAlt(heroes[i], colorName);
@@ -5915,6 +5928,36 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     // The gallery hold paints the visible slide with the selected colour and
     // leaves that slide's alt on the old colour. Zoom must show those pixels,
     // not the white composite that belongs to the alt text.
+    // Same image the colour check reads: the biggest gallery photo that is
+    // not hidden, not the slide media id and not the last file we painted
+    // onto a different node.
+    function largestShownGallerySrc() {
+      var scope = mainMediaGallery() || document;
+      var imgs = [];
+      try { imgs = scope.querySelectorAll('img'); } catch (e) { return ''; }
+      var best = null;
+      var bestArea = 0;
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        if (!img || (img.closest && img.closest('dialog, zoom-dialog'))) continue;
+        var slide = img.closest ? img.closest('slideshow-slide, li') : null;
+        if (slide && slide.getAttribute('aria-hidden') === 'true') continue;
+        var rect;
+        try { rect = img.getBoundingClientRect(); } catch (e2) { continue; }
+        if (rect.width < 80 || rect.height < 80) continue;
+        var area = rect.width * rect.height;
+        if (area > bestArea) { best = img; bestArea = area; }
+      }
+      if (!best) return '';
+      return best.currentSrc || (best.getAttribute && best.getAttribute('src')) || '';
+    }
+
+    function rememberOpenZoom() {
+      if (state.zoomOpenUrl) return;
+      var src = largestShownGallerySrc();
+      if (src) state.zoomOpenUrl = src;
+    }
+
     function zoomSlideImg(img) {
       return !!(img && img.closest && img.closest('.dialog-zoomed-gallery') && !img.closest('button, .dialog-thumbnails-list'));
     }
@@ -5925,10 +5968,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     function pinnedZoomHeroUrl(img) {
       if (!state.inlineApplied || state.reverted) return '';
       if (!zoomSlideImg(img)) return '';
-      if (state.zoomGalleryUrl) return state.zoomGalleryUrl;
-      var hero = findVisibleHeroImg() || shownGalleryImg();
-      if (!hero || hero === img || (hero.closest && hero.closest('dialog, zoom-dialog'))) return '';
-      return hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
+      if (state.zoomOpenUrl) return state.zoomOpenUrl;
+      return largestShownGallerySrc();
     }
 
     function applyOwnPreview(img) {
@@ -6161,13 +6202,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
     function forceOpenZoomToGallery(scope) {
       if (!state.inlineApplied || state.reverted) return;
-      var src = state.zoomGalleryUrl || '';
-      if (!src) {
-        var hero = findVisibleHeroImg() || shownGalleryImg();
-        src = hero && !(hero.closest && hero.closest('dialog, zoom-dialog'))
-          ? (hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '')
-          : '';
-      }
+      var src = state.zoomOpenUrl || largestShownGallerySrc();
       if (!src) return;
       var root = scope && scope.querySelectorAll ? scope : (mainZoomDialog() || document);
       var imgs = [];
@@ -6232,6 +6267,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var open = !!(live && zoomDialogOpen(live));
         if (open && !state.zoomWasOpen) {
           state.zoomWasOpen = true;
+          rememberOpenZoom();
           state.zoomOpenColour = currentInlineColour();
           state.zoomOpenLogged = true;
           myPetLog(TAG, 'zoom open', zoomSelector(live), 'mutation');
@@ -6243,6 +6279,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (!open && state.zoomWasOpen) {
           state.zoomWasOpen = false;
           state.zoomOpenLogged = false;
+          state.zoomOpenUrl = '';
           var nowColour = currentInlineColour();
           if (nowColour && state.zoomOpenColour && !namesMatch(nowColour, state.zoomOpenColour)) {
             scheduleGallerySync('zoom-close');
@@ -6264,6 +6301,16 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       state.zoomObserverTarget = target;
       if (!state.zoomClickHook) {
         state.zoomClickHook = true;
+        document.addEventListener('pointerdown', function (event) {
+          if (!state.inlineApplied || state.reverted) return;
+          var t = event.target;
+          if (!t || !t.closest) return;
+          var gallery = mainMediaGallery();
+          if (!gallery || !gallery.contains(t) || t.closest('dialog, zoom-dialog')) return;
+          if (!t.closest('slideshow-slide, .product-media, img')) return;
+          state.zoomOpenUrl = '';
+          rememberOpenZoom();
+        }, true);
         document.addEventListener('click', function (event) {
           if (logRelatedSwatch('zoom-hook', event)) return;
           if (!clickInMainProduct(event)) return;
