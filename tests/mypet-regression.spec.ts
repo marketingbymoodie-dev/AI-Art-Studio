@@ -186,41 +186,74 @@ async function expectColourLeftPrevious(page: Page, previousKey: string) {
   return landed;
 }
 
-async function openZoom(page: Page) {
-  await clickVisibleHero(page);
-  await expect(page.locator("dialog[open]")).toBeVisible();
-}
-
-async function visibleZoomSrc(page: Page) {
-  return page.evaluate(() => {
-    const imgs = Array.from(document.querySelectorAll("dialog[open] .dialog-zoomed-gallery > li img")) as HTMLImageElement[];
-    let best: HTMLImageElement | undefined;
-    let bestArea = -1;
+async function doubleTapVisibleHero(page: Page) {
+  const handle = await page.evaluateHandle(() => {
+    const imgs = Array.from(document.querySelectorAll("media-gallery img")).filter(
+      (img) => img instanceof HTMLImageElement && !img.closest("dialog, zoom-dialog"),
+    ) as HTMLImageElement[];
+    let best: HTMLImageElement | null = null;
+    let bestArea = 0;
     for (const img of imgs) {
+      const slide = img.closest("slideshow-slide, li");
+      if (slide?.getAttribute("aria-hidden") === "true") continue;
       const rect = img.getBoundingClientRect();
-      if (rect.width < 80 || rect.bottom <= 0 || rect.top >= window.innerHeight) continue;
+      if (rect.width < 80 || rect.height < 80) continue;
       const area = rect.width * rect.height;
       if (area > bestArea) {
         best = img;
         bestArea = area;
       }
     }
-    const chosen = best || imgs[0];
-    return chosen ? chosen.currentSrc || chosen.getAttribute("src") || "" : "";
+    return best;
   });
+  const img = handle.asElement();
+  if (!img) throw new Error("no visible gallery image to zoom");
+  await img.dblclick();
+  await handle.dispose();
 }
 
-async function closeZoomWith(page: Page, how: "x" | "image" | "escape") {
-  const dialog = page.locator("dialog[open]");
-  await expect(dialog).toBeVisible();
-  if (how === "x") {
-    await dialog.locator('button[aria-label="Close"]').click();
-  } else if (how === "image") {
-    await dialog.locator(".dialog-zoomed-gallery li").first().click();
-  } else {
-    await page.keyboard.press("Escape");
-  }
-  await expect(page.locator("dialog[open]")).toHaveCount(0, { timeout: 5_000 });
+async function emulateTouch(page: Page) {
+  const client = await page.context().newCDPSession(page);
+  await client.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await client.send("Emulation.setEmulatedMedia", {
+    media: "screen",
+    features: [
+      { name: "pointer", value: "coarse" },
+      { name: "hover", value: "none" },
+    ],
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+}
+
+async function fitZoomState(page: Page) {
+  return page.evaluate(() => {
+    const img = document.querySelector("dialog[open] img.appai-fit-zoom__img");
+    if (!(img instanceof HTMLImageElement)) return null;
+    const rect = img.getBoundingClientRect();
+    const thumbs = document.querySelector("dialog[open] .dialog-thumbnails-list");
+    const strip = document.querySelector("dialog[open] .dialog-zoomed-gallery");
+    const hidden = (node: Element | null) => {
+      let current: Element | null = node;
+      while (current) {
+        const style = getComputedStyle(current);
+        if (style.display === "none" || style.visibility === "hidden") return true;
+        current = current.parentElement;
+      }
+      if (!node) return true;
+      const rect = node.getBoundingClientRect();
+      return rect.width < 1 || rect.height < 1;
+    };
+    return {
+      src: img.currentSrc || img.getAttribute("src") || "",
+      alt: img.alt || "",
+      width: rect.width,
+      height: rect.height,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      thumbsHidden: hidden(thumbs),
+      stripHidden: hidden(strip),
+    };
+  });
 }
 
 function sizeRadios(page: Page) {
@@ -350,29 +383,89 @@ test.describe("My Pet on Pet Stage", () => {
     expect(renderIdFromSrc(fromCollection.src)).toBe(id);
   });
 
-  test("zoom opens on the current image and closes with X, the image, and Escape", async ({ page }) => {
+  test("desktop does not zoom; touch double-tap opens one fit image", async ({ page }) => {
     await openStore(page, SOCKS);
     await waitForSavedDesign(page);
     const previous = await ensureWhiteThen(page, "Sport Grey");
     await expectColourLeftPrevious(page, previous);
     const gallery = await heroState(page);
 
-    await openZoom(page);
-    const zoomed = await visibleZoomSrc(page);
-    expect(renderIdFromSrc(zoomed)).toBe(renderIdFromSrc(gallery.src));
-    expect(colourKey(zoomed)).toBe(colourKey(gallery.src));
-    await closeZoomWith(page, "x");
+    const cursor = await page.evaluate(() => {
+      const button = document.querySelector(".product-media-container__zoom-button");
+      const frame = document.querySelector(".product-media-container--zoomable");
+      return {
+        button: button ? getComputedStyle(button).display : "absent",
+        frame: frame ? getComputedStyle(frame).cursor : "",
+      };
+    });
+    expect(cursor.button === "none" || cursor.button === "absent").toBe(true);
+    expect(cursor.frame).not.toBe("zoom-in");
+
+    await clickVisibleHero(page);
+    await page.waitForTimeout(400);
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    await doubleTapVisibleHero(page);
+    await page.waitForTimeout(400);
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+
+    await emulateTouch(page);
+    await expect
+      .poll(async () => {
+        const state = await heroState(page);
+        if (!state?.complete || state.spinner || !state.preview) return "";
+        if (renderIdFromSrc(state.src) !== renderIdFromSrc(gallery.src)) return "";
+        return colourKey(state.src);
+      }, { timeout: 20_000 })
+      .toBe(colourKey(gallery.src));
+    const onScreen = await heroState(page);
+
+    await clickVisibleHero(page);
+    await page.waitForTimeout(600);
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    await doubleTapVisibleHero(page);
+    await expect(page.locator("dialog[open]")).toBeVisible();
+
+    const zoomed = await fitZoomState(page);
+    expect(zoomed, "fit zoom image").not.toBeNull();
+    expect(renderIdFromSrc(zoomed!.src)).toBe(renderIdFromSrc(onScreen.src));
+    expect(colourKey(zoomed!.src)).toBe(colourKey(onScreen.src));
+    expect(zoomed!.alt).toBe(onScreen.alt);
+    expect(zoomed!.width).toBeLessThanOrEqual(zoomed!.vw + 1);
+    expect(zoomed!.height).toBeLessThanOrEqual(zoomed!.vh + 1);
+    expect(zoomed!.width).toBeGreaterThan(80);
+    expect(zoomed!.thumbsHidden).toBe(true);
+    expect(zoomed!.stripHidden).toBe(true);
+    await expect(page.locator("dialog[open] img:visible")).toHaveCount(1);
+
+    await page.locator('dialog[open] button[aria-label="Close"]').click();
+    await expect(page.locator("dialog[open]")).toHaveCount(0, { timeout: 5_000 });
     expect((await heroState(page)).preview).toBe(true);
 
-    await openZoom(page);
-    await closeZoomWith(page, "image");
-    await openZoom(page);
-    await closeZoomWith(page, "escape");
+    await doubleTapVisibleHero(page);
+    await expect(page.locator("dialog[open]")).toBeVisible();
+    await page.locator("dialog[open] img.appai-fit-zoom__img").click();
+    await expect(page.locator("dialog[open]")).toBeVisible();
+    const outside = await page.evaluate(() => {
+      const dialog = document.querySelector("dialog[open]");
+      const img = document.querySelector("dialog[open] img.appai-fit-zoom__img");
+      if (!(dialog instanceof HTMLElement) || !(img instanceof HTMLElement)) return null;
+      const box = dialog.getBoundingClientRect();
+      const image = img.getBoundingClientRect();
+      const above = image.top - box.top;
+      if (above > 24) return { x: 12, y: Math.min(above - 8, 80) };
+      const below = box.bottom - image.bottom;
+      if (below > 24) return { x: 12, y: box.height - Math.min(below - 8, 40) };
+      return { x: 12, y: 12 };
+    });
+    expect(outside, "letterbox to tap").not.toBeNull();
+    await page.locator("dialog[open]").click({ position: outside! });
+    await expect(page.locator("dialog[open]")).toHaveCount(0, { timeout: 5_000 });
 
-    await clickColour(page, "White");
-    await clickVisibleHero(page);
-    await expect(page.locator("dialog[open]")).toBeVisible({ timeout: 5_000 });
-    await closeZoomWith(page, "escape");
+    await doubleTapVisibleHero(page);
+    await expect(page.locator("dialog[open]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("dialog[open]")).toHaveCount(0, { timeout: 5_000 });
+    await page.waitForTimeout(700);
     await expect(page.locator("dialog[open]")).toHaveCount(0);
   });
 
