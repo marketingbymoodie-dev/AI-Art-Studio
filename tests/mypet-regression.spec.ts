@@ -469,6 +469,44 @@ test.describe("My Pet on Pet Stage", () => {
     await expect(page.locator("dialog[open]")).toHaveCount(0);
   });
 
+  test("mobile sticky bar appears after the main button scrolls away", async ({ page }) => {
+    await openStore(page, SOCKS);
+    await waitForSavedDesign(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => {
+      const button = document.querySelector(
+        'product-form-component [ref="addToCartButton"], product-form-component .add-to-cart-button',
+      );
+      const block = button?.closest(".buy-buttons-block") || button;
+      if (!(block instanceof HTMLElement)) return;
+      const y = block.getBoundingClientRect().bottom + window.scrollY + 40;
+      window.scrollTo(0, y);
+      const wrapper = document.querySelector(".page-wrapper");
+      if (wrapper instanceof HTMLElement && getComputedStyle(wrapper).overflowY !== "visible") {
+        wrapper.scrollTop = y;
+      }
+    });
+    await expect.poll(async () => page.evaluate(() => {
+      const bar = document.querySelector(".sticky-add-to-cart__bar");
+      if (!(bar instanceof HTMLElement)) return "missing";
+      const box = bar.getBoundingClientRect();
+      const style = getComputedStyle(bar);
+      if (bar.getAttribute("data-stuck") !== "true") return "unstuck";
+      if (style.display === "none" || Number(style.opacity) === 0) return "hidden";
+      if (box.top > window.innerHeight || box.bottom > window.innerHeight + 2) return "offscreen";
+      if (box.height < 40 || box.width < 200) return "small";
+      const host = document.querySelector(".page-wrapper");
+      const padTarget = host instanceof HTMLElement && getComputedStyle(host).overflowY !== "visible"
+        ? host
+        : document.body;
+      const pad = parseFloat(getComputedStyle(padTarget).paddingBottom) || 0;
+      if (pad + 1 < box.height) return "nopad";
+      const label = document.querySelector(".sticky-add-to-cart__variant")?.textContent || "";
+      if (/\b(S|M|L|XL|2XL|3XL)\b/.test(label)) return "size";
+      return "ok";
+    }), { timeout: 8_000 }).toBe("ok");
+  });
+
   test("no size is labelled, the sticky bar has none, and Add to cart asks for one", async ({ page }) => {
     await openStore(page, SOCKS);
     await waitForSavedDesign(page);

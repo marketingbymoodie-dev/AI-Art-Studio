@@ -63,20 +63,40 @@ class StickyAddToCartComponent extends Component {
   /** @type {HTMLButtonElement | null} */
   #targetAddToCartButton = null;
 
+  /** @type {HTMLElement | null} */
+  #buyButtonsBlock = null;
+
+  /** @type {HTMLElement | null} */
+  #section = null;
+
+  /** @type {Node | null} */
+  #homeNext = null;
+
   /** @type {number} */
   #currentQuantity = 1;
 
   /** @type {boolean} */
   #hiddenByBottom = false;
 
+  /** @type {MutationObserver | null} */
+  #variantTitleObserver = null;
+
   connectedCallback() {
     super.connectedCallback();
 
+    this.#section = this.closest('.shopify-section');
     this.#setupIntersectionObserver();
+    this.#watchVariantTitle();
+    this.#scheduleSizeLabel();
 
+    // The size gate clears a server-checked size after the bar's first
+    // paint, and that clear does not change the label. Retry past it.
     const { signal } = this.#abortController;
-    const target = this.closest('.shopify-section');
-    target?.addEventListener(StandardEvents.productSelect, this.#handleProductSelect, { signal });
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', this.#scheduleSizeLabel, { once: true, signal });
+    }
+
+    document.addEventListener(StandardEvents.productSelect, this.#handleProductSelect, { signal });
 
     document.addEventListener(StandardEvents.cartLinesUpdate, this.#handleCartAddComplete, { signal });
     document.addEventListener(StandardEvents.cartError, this.#handleCartAddComplete, { signal });
@@ -84,20 +104,21 @@ class StickyAddToCartComponent extends Component {
 
     this.#getInitialQuantity();
 
-    // IntersectionObserver callbacks gate visibility on #isChatActive(), but
-    // if the shopper scrolls before the Inbox bundle has upgraded
-    // <shopify-chat>, the bar shows and nothing re-runs that check. Hide it
-    // once the element is defined so the bar doesn't overlap the chat UI.
+    // Inbox upgrades <shopify-chat> after the first paint. Re-check then,
+    // because an open chat panel should yield the bottom of the screen, and
+    // a launcher that is only a button should not.
     customElements.whenDefined('shopify-chat').then(() => {
       if (signal.aborted) return;
-      if (this.#isStuck && this.#isChatActive()) this.#hideStickyBar();
+      this.#syncFromScroll();
     });
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.#setPagePad(0);
     this.#buyButtonsIntersectionObserver?.disconnect();
     this.#mainBottomObserver?.disconnect();
+    this.#variantTitleObserver?.disconnect();
     this.#abortController.abort();
     if (this.#animationTimeout) {
       clearTimeout(this.#animationTimeout);
@@ -112,61 +133,21 @@ class StickyAddToCartComponent extends Component {
     if (!productForm) return;
 
     const buyButtonsBlock = productForm.closest('.buy-buttons-block');
-    if (!buyButtonsBlock) return;
-
-    // In themes migrated from 2.0, the footer element doesn't exist
-    const footer = document.querySelector('footer') ?? document.querySelector('[class*="footer-group"]');
-    if (!footer) return;
-
-    // Observer for buy buttons visibility
-    this.#buyButtonsIntersectionObserver = new IntersectionObserver((entries) => {
-      const [entry] = entries;
-      if (!entry) return;
-
-      // Only show sticky bar if buy buttons have been scrolled past (above viewport)
-      if (!entry.isIntersecting && !this.#isStuck) {
-        // Check if the element is above the viewport (scrolled past) or below (not yet reached)
-        const rect = entry.target.getBoundingClientRect();
-        if (rect.bottom < 0 || rect.top < 0) {
-          if (this.#isChatActive()) return;
-          this.#showStickyBar();
-        }
-        // If rect.top >= 0, element is below viewport - don't show sticky bar yet
-      } else if (entry.isIntersecting && this.#isStuck) {
-        this.#hiddenByBottom = false;
-        this.#hideStickyBar();
-      }
-    });
-
-    // Observer for footer visibility - hides sticky bar at page bottom
-    this.#mainBottomObserver = new IntersectionObserver(
-      (entries) => {
-        const [entry] = entries;
-        if (!entry) return;
-
-        if (entry.isIntersecting && this.#isStuck) {
-          this.#hiddenByBottom = true;
-          this.#hideStickyBar();
-        } else if (!entry.isIntersecting && this.#hiddenByBottom) {
-          // Footer out of view - check if we should show sticky bar again
-          const rect = buyButtonsBlock.getBoundingClientRect();
-          // Only show if buy buttons are above the viewport (scrolled past)
-          if (rect.bottom < 0 || rect.top < 0) {
-            this.#hiddenByBottom = false;
-            if (!this.#isChatActive()) {
-              this.#showStickyBar();
-            }
-          }
-        }
-      },
-      {
-        rootMargin: '200px 0px 0px 0px',
-      }
-    );
-
-    this.#buyButtonsIntersectionObserver.observe(buyButtonsBlock);
-    this.#mainBottomObserver.observe(footer);
+    if (!(buyButtonsBlock instanceof HTMLElement)) return;
+    this.#buyButtonsBlock = buyButtonsBlock;
     this.#targetAddToCartButton = productForm.querySelector('[ref="addToCartButton"]');
+
+    const { signal } = this.#abortController;
+    const sync = () => this.#syncFromScroll();
+    // Mobile scrolls the document. Desktop (>=990px) scrolls .page-wrapper.
+    // IntersectionObserver against the viewport misses the second one on some
+    // phones, so follow both scrollers directly.
+    window.addEventListener('scroll', sync, { passive: true, signal });
+    document.querySelector('.page-wrapper')?.addEventListener('scroll', sync, { passive: true, signal });
+    window.visualViewport?.addEventListener('scroll', sync, { signal });
+    window.visualViewport?.addEventListener('resize', sync, { signal });
+    requestAnimationFrame(sync);
+    window.addEventListener('load', sync, { once: true, signal });
   }
 
   // Public action handlers
@@ -221,6 +202,7 @@ class StickyAddToCartComponent extends Component {
     }
 
     // Wait for the promise to resolve with variant update data
+    if (!event.promise || typeof event.promise.then !== 'function') return;
     event.promise
       .then(({ detail }) => {
         if (!detail?.html) return;
@@ -261,6 +243,8 @@ class StickyAddToCartComponent extends Component {
         if (variant == null) {
           this.#handleVariantUnavailable();
         }
+        this.#scheduleSizeLabel();
+        this.#watchVariantTitle();
         // Restore the current quantity display if needed
         this.#updateButtonText();
       })
@@ -285,7 +269,83 @@ class StickyAddToCartComponent extends Component {
       .join(' / ');
     if (!selectedOptions) return;
     variantTitleElement.textContent = selectedOptions;
+    this.#syncUnselectedSizeLabel();
   };
+
+  /**
+   * The size gate leaves the size radios unchecked, but the sticky bar is
+   * rendered from the resolved variant, whose title still ends in the first
+   * size (usually S). Until a size is actually chosen, show the other
+   * selected options only. My Pet uses this same bar and the same gate.
+   */
+  #scheduleSizeLabel = () => {
+    this.#syncUnselectedSizeLabel();
+    const { signal } = this.#abortController;
+    for (const delay of [0, 50, 400]) {
+      const timer = setTimeout(() => this.#syncUnselectedSizeLabel(), delay);
+      signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    }
+  };
+
+  #syncUnselectedSizeLabel = () => {
+    const label = this.#unselectedSizeLabel();
+    if (label == null) return;
+    const variantTitleElement = this.querySelector('.sticky-add-to-cart__variant');
+    if (!variantTitleElement || variantTitleElement.textContent?.trim() === label) return;
+    variantTitleElement.textContent = label;
+  };
+
+  /**
+   * A section morph replaces the variant node. Watch the bar so a later
+   * rewrite, including a My Pet variant refresh, cannot put the size back
+   * while it is still unchosen.
+   */
+  #watchVariantTitle() {
+    this.#variantTitleObserver?.disconnect();
+    const bar = this.refs.stickyBar;
+    if (!bar) return;
+    this.#variantTitleObserver = new MutationObserver(() => this.#syncUnselectedSizeLabel());
+    this.#variantTitleObserver.observe(bar, { childList: true, characterData: true, subtree: true });
+  }
+
+  /**
+   * Null when the size is chosen or this product has no size gate, so the
+   * server title (colour and size) stays. Otherwise the colour, or a prompt.
+   * @returns {string | null}
+   */
+  #unselectedSizeLabel() {
+    const form = this.#sizeGateForm();
+    if (!form) return null;
+    const section = this.#section || this.closest('.shopify-section') || document;
+    const field = section.querySelector('[data-bmp-size-fieldset]');
+    if (!(field instanceof HTMLElement)) return null;
+    const radios = field.querySelectorAll('input[type="radio"]');
+    if (radios.length < 2 || field.querySelector('input[type="radio"]:checked')) return null;
+
+    const sizeName = (form.getAttribute('data-bmp-size-option') || 'Size').trim().toLowerCase();
+    const picker = section.querySelector('variant-picker');
+    /** @type {string[]} */
+    const chosen = [];
+    picker?.querySelectorAll('input[type="radio"]:checked').forEach((input) => {
+      if (!(input instanceof HTMLInputElement) || input.closest('[data-bmp-size-fieldset]')) return;
+      const optionName = (input.getAttribute('data-option-name') || '').trim().toLowerCase();
+      if (optionName && optionName === sizeName) return;
+      const value = input.value.trim();
+      if (value) chosen.push(value);
+    });
+    return chosen.length ? chosen.join(' / ') : 'Select a size';
+  }
+
+  /** @returns {Element | null} */
+  #sizeGateForm() {
+    const section = this.#section || this.closest('.shopify-section') || document;
+    const productId = this.dataset.productId;
+    const forms = section.querySelectorAll('product-form-component[data-bmp-size-required]');
+    for (const form of forms) {
+      if (!productId || form instanceof HTMLElement && form.dataset.productId === productId) return form;
+    }
+    return forms[0] ?? null;
+  }
 
   /**
    * Handles cart add complete (success or error) - resets puppet flag
@@ -326,7 +386,9 @@ class StickyAddToCartComponent extends Component {
   #showStickyBar() {
     const { stickyBar } = this.refs;
     this.#isStuck = true;
+    this.#dockToBody();
     stickyBar.dataset.stuck = 'true';
+    this.#placeBar();
   }
 
   /**
@@ -336,25 +398,121 @@ class StickyAddToCartComponent extends Component {
     const { stickyBar } = this.refs;
     this.#isStuck = false;
     stickyBar.dataset.stuck = 'false';
+    this.#placeBar();
+    this.#restoreHome();
   }
 
-  // Helper methods
   /**
-   * Checks whether the Shopify Chat is active on the page.
-   * When active, the sticky bar must stay hidden to avoid overlapping the chat UI.
-   *
-   * <shopify-chat> is rendered unconditionally by chat-drawer.liquid, but
-   * the "Ask anything" button only paints once the Inbox app has installed
-   * and upgraded the element. Gate on the registration of the custom element
-   * (the same signal chat-drawer.liquid uses via customElements.whenDefined)
-   * so the inert placeholder on shops without Inbox doesn't suppress the
-   * sticky bar.
-   *
+   * The bar is position:fixed, but a transformed ancestor (a mobile
+   * page-wrapper, a chat drawer) makes that fixed box scroll away with the
+   * product section. While it is showing, hang the host on document.body so
+   * it uses the viewport.
+   */
+  #dockToBody() {
+    if (this.parentElement === document.body) return;
+    this.#homeNext = this.nextSibling;
+    this.#section = this.#section || this.closest('.shopify-section');
+    document.body.appendChild(this);
+  }
+
+  #restoreHome() {
+    const home = this.#section;
+    if (!home || this.parentElement !== document.body) return;
+    home.insertBefore(this, this.#homeNext);
+  }
+
+  /**
+   * Sit on the visual viewport, above the browser chrome, and pad the
+   * scrolling page by the bar height so the footer is not covered.
+   */
+  #placeBar() {
+    const bar = this.refs.stickyBar;
+    if (!bar) return;
+    if (!this.#isStuck) {
+      bar.style.bottom = '';
+      this.#setPagePad(0);
+      return;
+    }
+    const vv = window.visualViewport;
+    const obscured = vv ? Math.max(0, window.innerHeight - vv.offsetTop - vv.height) : 0;
+    const lift = obscured + this.#chatButtonLift();
+    bar.style.bottom = lift ? `${Math.round(lift)}px` : '';
+    const height = Math.ceil(bar.getBoundingClientRect().height);
+    this.#setPagePad(height);
+  }
+
+  /**
+   * @param {number} height
+   */
+  #setPagePad(height) {
+    const px = height > 0 ? `${height}px` : '';
+    const scroller = this.#pageScroller();
+    if (scroller instanceof HTMLElement && scroller !== document.body && scroller !== document.documentElement) {
+      scroller.style.paddingBottom = px;
+      document.body.style.paddingBottom = '';
+      return;
+    }
+    document.body.style.paddingBottom = px;
+  }
+
+  /** @returns {Element | null} */
+  #pageScroller() {
+    const wrapper = document.querySelector('.page-wrapper');
+    if (wrapper instanceof HTMLElement) {
+      const overflow = getComputedStyle(wrapper).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') return wrapper;
+    }
+    return document.scrollingElement;
+  }
+
+  /**
+   * Show only after the main add-to-cart button has left the top of the
+   * screen. Hide again when it comes back, when the footer reaches the bar,
+   * or when the chat panel is actually open.
+   */
+  #syncFromScroll() {
+    const target = this.#targetAddToCartButton || this.#buyButtonsBlock;
+    if (!(target instanceof HTMLElement)) return;
+    const rect = target.getBoundingClientRect();
+    if (rect.height < 20) return;
+    const scrolledPast = rect.bottom <= 1;
+    const footer = document.querySelector('footer') ?? document.querySelector('[class*="footer-group"]');
+    const footerTop = footer instanceof HTMLElement ? footer.getBoundingClientRect().top : Number.POSITIVE_INFINITY;
+    const viewBottom = window.visualViewport
+      ? window.visualViewport.offsetTop + window.visualViewport.height
+      : window.innerHeight;
+    const footerCoversBar = footerTop < viewBottom - 8;
+    this.#hiddenByBottom = footerCoversBar;
+    if (scrolledPast && !footerCoversBar && !this.#chatPanelOpen()) this.#showStickyBar();
+    else this.#hideStickyBar();
+  }
+
+  /**
+   * An upgraded <shopify-chat> used to hide the bar entirely. The element is
+   * on every page; only an open panel should take the bottom of the screen.
+   * A small launcher just lifts the bar.
    * @returns {boolean}
    */
-  #isChatActive() {
+  #chatPanelOpen() {
     if (!customElements.get('shopify-chat')) return false;
-    return Boolean(document.querySelector('shopify-chat'));
+    const chat = document.querySelector('shopify-chat');
+    if (!(chat instanceof HTMLElement) || !chat.hasAttribute('open')) return false;
+    const box = chat.getBoundingClientRect();
+    return box.width > 180 && box.height > 180;
+  }
+
+  /** @returns {number} */
+  #chatButtonLift() {
+    if (!customElements.get('shopify-chat')) return 0;
+    const chat = document.querySelector('shopify-chat');
+    if (!(chat instanceof HTMLElement) || chat.hasAttribute('open')) return 0;
+    const box = chat.getBoundingClientRect();
+    if (box.width < 20 || box.height < 20 || box.width > 120 || box.height > 120) return 0;
+    const viewBottom = window.visualViewport
+      ? window.visualViewport.offsetTop + window.visualViewport.height
+      : window.innerHeight;
+    if (box.bottom < viewBottom - 80) return 0;
+    return box.height + 8;
   }
 
   /**
@@ -365,7 +523,7 @@ class StickyAddToCartComponent extends Component {
     const productId = this.dataset.productId;
     if (!productId) return null;
 
-    const sectionElement = this.closest('.shopify-section');
+    const sectionElement = this.#section || this.closest('.shopify-section');
     if (!sectionElement) return null;
 
     const sectionId = sectionElement.id.replace('shopify-section-', '');
