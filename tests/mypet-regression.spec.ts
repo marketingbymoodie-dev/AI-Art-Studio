@@ -13,6 +13,20 @@ const SOCKS = "/products/nice-socks-take-them-off-softstyle-tee-softstyle";
 const LETTING = "/products/letting-go-softstyle-tee-softstyle";
 const SOCKS_GREY_VARIANT = "51388834578689";
 const SIZE_LABEL = /\b(S|M|L|XL|2XL|3XL)\b/;
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const DONE_DESIGN = {
+  ok: true,
+  pending: false,
+  jobId: "11111111-1111-4111-8111-111111111111",
+  renderId: "22222222-2222-4222-8222-222222222222",
+  previewUrl: "https://cdn.shopify.com/s/files/1/0000/0000/files/pet.png",
+  previewUrlsByColor: {},
+  colorName: "Sport Grey",
+  colourNames: ["Sport Grey"],
+};
 
 function colourKey(src: string) {
   const file = decodeURIComponent(src.split("?")[0].split("/").pop() || "").toLowerCase();
@@ -551,6 +565,250 @@ test.describe("My Pet on Pet Stage", () => {
     await waitForSavedDesign(page);
     await page.locator("product-form-component").getByRole("button", { name: "Add to cart" }).first().click();
     await expect(page.getByText(/select a size/i).first()).toBeVisible();
+  });
+
+  test("the progress bar keeps moving past the usual finish", async ({ page }) => {
+    await page.route("**/my-pet/cap-status**", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json().catch(() => ({} as Record<string, unknown>));
+      json.allowed = true;
+      json.perListingCount = 0;
+      json.perListingLimit = Math.max(Number(json.perListingLimit) || 0, 3);
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
+    });
+    await page.route("**/my-pet/upload-photo**", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, photoId: "photo-progress" }),
+    }));
+    await page.route("**/my-pet/generate**", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, pending: true, jobId: "33333333-3333-4333-8333-333333333333" }),
+    }));
+    await openStore(page, SOCKS);
+    await waitForSavedDesign(page);
+    const curve = await page.evaluate(() => {
+      const fn = (window as unknown as { __appaiMyPetProgressPct?: (ms: number) => number }).__appaiMyPetProgressPct;
+      const copy = (window as unknown as { __appaiMyPetProgressCopy?: (ms: number) => string }).__appaiMyPetProgressCopy;
+      const marks = (window as unknown as { __appaiMyPetProgressMarks?: { p50: number; p90: number } }).__appaiMyPetProgressMarks;
+      if (!fn || !copy || !marks) return null;
+      return {
+        early: fn(3000),
+        mid: fn(9000),
+        atP90: fn(marks.p90),
+        later: fn(marks.p90 + 20000),
+        muchLater: fn(marks.p90 + 90000),
+        copyAtP90: copy(marks.p90),
+        copyEarly: copy(4000),
+      };
+    });
+    expect(curve, "progress curve is on the page").not.toBeNull();
+    expect(curve!.mid).toBeGreaterThan(curve!.early);
+    expect(curve!.later).toBeGreaterThan(curve!.atP90);
+    expect(curve!.muchLater).toBeGreaterThan(curve!.later);
+    expect(curve!.muchLater).toBeLessThan(96);
+    expect(curve!.copyEarly).toMatch(/Drawing your pet/);
+    expect(curve!.copyAtP90).toMatch(/perfecting the details/);
+    expect(curve!.copyAtP90.toLowerCase()).not.toMatch(/usual|error|fail/);
+
+    await page.getByRole("button", { name: "Try another photo" }).click();
+    await page.locator("#appai-my-pet-file-input").setInputFiles({
+      name: "pet.png",
+      mimeType: "image/png",
+      buffer: TINY_PNG,
+    });
+    await expect(page.locator(".appai-progress > span")).toBeAttached();
+    const first = await page.locator(".appai-progress > span").evaluate((el) => parseFloat((el as HTMLElement).style.width));
+    await page.waitForTimeout(1200);
+    const second = await page.locator(".appai-progress > span").evaluate((el) => parseFloat((el as HTMLElement).style.width));
+    expect(second).toBeGreaterThan(first);
+    expect(second).toBeLessThan(100);
+    await expect(page.getByText(/taking longer than usual/i)).toHaveCount(0);
+  });
+
+  test("the wake lock is held during generation and released when it finishes", async ({ page }) => {
+    await page.addInitScript(() => {
+      const log: { requests: number; releases: number; onRelease: (() => void) | null } = {
+        requests: 0,
+        releases: 0,
+        onRelease: null,
+      };
+      const lock = {
+        request: async () => {
+          log.requests += 1;
+          return {
+            addEventListener(type: string, fn: () => void) {
+              if (type === "release") log.onRelease = fn;
+            },
+            release: async () => {
+              log.releases += 1;
+              log.onRelease?.();
+              log.onRelease = null;
+            },
+          };
+        },
+      };
+      try {
+        Object.defineProperty(navigator, "wakeLock", { configurable: true, get: () => lock });
+      } catch (e) {
+        (navigator as unknown as { wakeLock: typeof lock }).wakeLock = lock;
+      }
+      (window as unknown as { __appaiWakeLog: typeof log }).__appaiWakeLog = log;
+    });
+    let finish = false;
+    await page.route("**/my-pet/cap-status**", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json().catch(() => ({} as Record<string, unknown>));
+      json.allowed = true;
+      json.perListingCount = 0;
+      json.perListingLimit = Math.max(Number(json.perListingLimit) || 0, 3);
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
+    });
+    await page.route("**/my-pet/upload-photo**", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, photoId: "photo-wake" }),
+    }));
+    await page.route("**/my-pet/generate**", async (route) => {
+      const url = route.request().url();
+      if (url.includes("generate-status")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(finish ? DONE_DESIGN : { ok: true, pending: true, jobId: DONE_DESIGN.jobId }),
+        });
+        return;
+      }
+      const body = route.request().postDataJSON() as { runId?: string };
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, pending: true, jobId: body.runId }),
+      });
+    });
+    await openStore(page, SOCKS);
+    await waitForSavedDesign(page);
+    await page.getByRole("button", { name: "Try another photo" }).click();
+    await page.locator("#appai-my-pet-file-input").setInputFiles({
+      name: "pet.png",
+      mimeType: "image/png",
+      buffer: TINY_PNG,
+    });
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __appaiWakeLog: { requests: number } }).__appaiWakeLog.requests)).toBeGreaterThan(0);
+    await expect.poll(() => page.evaluate(() => typeof (window as unknown as { __appaiWakeLog: { onRelease: (() => void) | null } }).__appaiWakeLog.onRelease)).toBe("function");
+    const held = await page.evaluate(() => (window as unknown as { __appaiWakeLog: { requests: number } }).__appaiWakeLog.requests);
+    await page.evaluate(() => {
+      const log = (window as unknown as { __appaiWakeLog: { onRelease: (() => void) | null } }).__appaiWakeLog;
+      log.onRelease?.();
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __appaiWakeLog: { requests: number } }).__appaiWakeLog.requests)).toBeGreaterThan(held);
+    finish = true;
+    await expect(page.locator(".appai-progress")).toBeHidden({ timeout: 20_000 });
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __appaiWakeLog: { releases: number } }).__appaiWakeLog.releases)).toBeGreaterThan(0);
+  });
+
+  test("hiding the page for 40 seconds resumes the same design and does not spend another credit", async ({ page }) => {
+    let generatePosts = 0;
+    let revealed = false;
+    let jobId = "";
+    await page.route("**/my-pet/cap-status**", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json().catch(() => ({} as Record<string, unknown>));
+      json.allowed = true;
+      json.perListingCount = 0;
+      json.perListingLimit = Math.max(Number(json.perListingLimit) || 0, 3);
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
+    });
+    await page.route("**/my-pet/upload-photo**", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, photoId: "photo-lock" }),
+    }));
+    await page.route("**/my-pet/generate**", async (route) => {
+      const url = route.request().url();
+      if (url.includes("generate-status")) {
+        if (!revealed) {
+          await route.abort("failed");
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ ...DONE_DESIGN, jobId: jobId || DONE_DESIGN.jobId }),
+        });
+        return;
+      }
+      if (route.request().method() === "POST") {
+        generatePosts += 1;
+        const body = route.request().postDataJSON() as { runId?: string };
+        jobId = String(body.runId || "");
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ ok: true, pending: true, jobId }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await openStore(page, SOCKS);
+    await waitForSavedDesign(page);
+    await page.getByRole("button", { name: "Try another photo" }).click();
+    await page.locator("#appai-my-pet-file-input").setInputFiles({
+      name: "pet.png",
+      mimeType: "image/png",
+      buffer: TINY_PNG,
+    });
+    await expect(page.locator(".appai-progress")).toBeVisible();
+    await expect.poll(() => generatePosts).toBe(1);
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.waitForTimeout(40_000);
+    revealed = true;
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await expect(page.locator(".appai-progress")).toBeHidden({ timeout: 20_000 });
+    expect(generatePosts).toBe(1);
+    await expect(page.getByText("Load failed")).toHaveCount(0);
+    const pending = await page.evaluate(() => {
+      const keys = Object.keys(localStorage).filter((key) => key.indexOf("appai_my_pet_pending_v1:") === 0);
+      return keys.length;
+    });
+    expect(pending).toBe(0);
+  });
+
+  test("the sticky bar hides when the main button scrolls back into view", async ({ page }) => {
+    await openStore(page, SOCKS);
+    await waitForSavedDesign(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => {
+      const button = document.querySelector(
+        'product-form-component [ref="addToCartButton"], product-form-component .add-to-cart-button',
+      );
+      const block = button?.closest(".buy-buttons-block") || button;
+      if (!(block instanceof HTMLElement)) return;
+      const y = block.getBoundingClientRect().bottom + window.scrollY + 40;
+      window.scrollTo(0, y);
+      const wrapper = document.querySelector(".page-wrapper");
+      if (wrapper instanceof HTMLElement && getComputedStyle(wrapper).overflowY !== "visible") {
+        wrapper.scrollTop = y;
+      }
+    });
+    await expect.poll(async () => page.locator(".sticky-add-to-cart__bar").getAttribute("data-stuck"), { timeout: 8_000 }).toBe("true");
+    await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      const wrapper = document.querySelector(".page-wrapper");
+      if (wrapper instanceof HTMLElement) wrapper.scrollTop = 0;
+    });
+    await expect.poll(async () => page.locator(".sticky-add-to-cart__bar").getAttribute("data-stuck"), { timeout: 8_000 }).toBe("false");
   });
 
   test("only Buy the original design instead reverts the gallery", async ({ page }) => {

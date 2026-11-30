@@ -2449,6 +2449,24 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
     `,
   },
   {
+    name: "my_pet_generation_runs",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "my_pet_generation_runs" (
+        "id" varchar PRIMARY KEY,
+        "shop_domain" text NOT NULL,
+        "device_key" text NOT NULL,
+        "shopify_product_id" text NOT NULL,
+        "photo_id" text NOT NULL,
+        "status" text NOT NULL DEFAULT 'running',
+        "result" jsonb,
+        "error_code" text,
+        "error_message" text,
+        "created_at" timestamp DEFAULT NOW() NOT NULL,
+        "finished_at" timestamp
+      )
+    `,
+  },
+  {
     name: "catalogue_import_batches",
     sql: `
       CREATE TABLE IF NOT EXISTS "catalogue_import_batches" (
@@ -2564,6 +2582,11 @@ const INDEX_MIGRATIONS: { name: string; sql: string }[] = [
     name: "my_pet_renders_order_idx",
     sql: `CREATE INDEX IF NOT EXISTS "my_pet_renders_order_idx"
       ON "my_pet_renders" ("shop_domain", "shopify_order_id")`,
+  },
+  {
+    name: "my_pet_generation_runs_device_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "my_pet_generation_runs_device_idx"
+      ON "my_pet_generation_runs" ("shop_domain", "device_key", "shopify_product_id", "status")`,
   },
   {
     name: "my_pet_email_captures_device_product_idx",

@@ -21,6 +21,73 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
   'use strict';
   var TAG = '[My Pet]';
 
+  // Production Petposterous, last 21 days (generation_events, edit + pose check):
+  // first attempt n=20 p50 22.0s p90 26.0s; a vision retry n=3 p50 51.0s p90 51.8s.
+  // The bar reaches ~78% by the usual finish and ~92% by a retry, then creeps
+  // toward 95% until the design arrives. It never sits still.
+  var MY_PET_PROGRESS_P50_MS = 22000;
+  var MY_PET_PROGRESS_P90_MS = 52000;
+  function myPetProgressPct(elapsedMs) {
+    var elapsed = Math.max(0, Number(elapsedMs) || 0);
+    var pct;
+    if (elapsed < MY_PET_PROGRESS_P50_MS) {
+      var t = elapsed / MY_PET_PROGRESS_P50_MS;
+      pct = 78 * (1 - Math.pow(1 - t, 1.35));
+    } else if (elapsed < MY_PET_PROGRESS_P90_MS) {
+      var u = (elapsed - MY_PET_PROGRESS_P50_MS) / (MY_PET_PROGRESS_P90_MS - MY_PET_PROGRESS_P50_MS);
+      pct = 78 + 14 * (1 - Math.pow(1 - u, 1.5));
+    } else {
+      pct = 92 + 3 * (1 - Math.exp(-(elapsed - MY_PET_PROGRESS_P90_MS) / 45000));
+    }
+    if (pct < 0.4) pct = 0.4;
+    if (pct > 95) pct = 95;
+    return pct;
+  }
+  function myPetProgressCopy(elapsedMs) {
+    var elapsed = Math.max(0, Number(elapsedMs) || 0);
+    if (elapsed >= MY_PET_PROGRESS_P90_MS) return 'Almost there, perfecting the details\u2026';
+    if (elapsed >= MY_PET_PROGRESS_P50_MS) return 'Adding the final touches\u2026';
+    if (elapsed >= 12000) return 'Checking the pose\u2026';
+    return 'Drawing your pet\u2026';
+  }
+  try {
+    window.__appaiMyPetProgressPct = myPetProgressPct;
+    window.__appaiMyPetProgressCopy = myPetProgressCopy;
+    window.__appaiMyPetProgressMarks = { p50: MY_PET_PROGRESS_P50_MS, p90: MY_PET_PROGRESS_P90_MS };
+  } catch (e) {}
+
+  var myPetWakeSentinel = null;
+  var myPetWantsWake = false;
+  function requestMyPetWakeLock() {
+    if (!myPetWantsWake) return;
+    try {
+      if (!navigator.wakeLock || myPetWakeSentinel) return;
+      navigator.wakeLock.request('screen').then(function (sentinel) {
+        if (!myPetWantsWake) {
+          try { sentinel.release().catch(function () {}); } catch (e) {}
+          return;
+        }
+        myPetWakeSentinel = sentinel;
+        try {
+          sentinel.addEventListener('release', function () {
+            if (myPetWakeSentinel === sentinel) myPetWakeSentinel = null;
+          });
+        } catch (e) {}
+      }).catch(function () {});
+    } catch (e) {}
+  }
+  function holdMyPetWakeLock() {
+    myPetWantsWake = true;
+    requestMyPetWakeLock();
+  }
+  function releaseMyPetWakeLock() {
+    myPetWantsWake = false;
+    var sentinel = myPetWakeSentinel;
+    myPetWakeSentinel = null;
+    if (!sentinel) return;
+    try { sentinel.release().catch(function () {}); } catch (e) {}
+  }
+
   // Shopify App Proxy strips the Cookie header before forwarding storefront
   // requests to the backend, so a cookie set by our handler (the back-compat
   // Set-Cookie still goes out) never makes it back to us on the next call —
@@ -124,6 +191,42 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     if (own.sizeName) next.sizeName = own.sizeName;
     if (revertedFlagOn(shopifyProductId)) next.reverted = true;
     writeStoredRecord(shopifyProductId, next);
+  }
+  function pendingStorageKey(shopifyProductId) {
+    return 'appai_my_pet_pending_v1:' + shopifyProductId;
+  }
+  function readPending(shopifyProductId) {
+    try {
+      var raw = window.localStorage.getItem(pendingStorageKey(shopifyProductId));
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || !parsed.jobId) return null;
+      return parsed;
+    } catch (e) { return null; }
+  }
+  function writePending(shopifyProductId, pending) {
+    try { window.localStorage.setItem(pendingStorageKey(shopifyProductId), JSON.stringify(pending)); } catch (e) {}
+  }
+  function clearPending(shopifyProductId) {
+    try { window.localStorage.removeItem(pendingStorageKey(shopifyProductId)); } catch (e) {}
+  }
+  function newRunId() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+    } catch (e) {}
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (ch) {
+      var n = Math.random() * 16 | 0;
+      return (ch === 'x' ? n : (n & 0x3 | 0x8)).toString(16);
+    });
+  }
+  function isPhonePause(err) {
+    var msg = String((err && (err.message || err.name)) || err || '');
+    return /load failed|failed to fetch|networkerror|network request failed|aborted|the operation was aborted/i.test(msg);
+  }
+  function shopperSafe(err, fallback) {
+    var msg = err && err.message ? String(err.message) : '';
+    if (!msg || isPhonePause(err)) return fallback || 'Something went wrong. Please try again.';
+    return msg;
   }
   function revertedStorageKey(shopifyProductId) {
     var deviceKey = readStoredDeviceKey();
@@ -9360,8 +9463,275 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }, 0);
     }
 
+    var generationToken = 0;
+    var activeJobId = null;
+    var pollTimer = null;
+    var slowTimer = null;
+    var generationPicker = null;
+    var selectedPhotoFile = null;
+    var uploadPhotoId = null;
+    var progressStartedAt = 0;
+    var statusMisses = 0;
+    var generationApplied = false;
+
+    function rememberPending(jobId) {
+      writePending(shopifyProductId, {
+        jobId: jobId,
+        photoId: uploadPhotoId,
+        candidateId: candidateId,
+        colorName: currentColourName() || '',
+        sizeId: currentSizeName() || '',
+        startedAt: progressStartedAt || Date.now(),
+      });
+    }
+
+    function stopWatching() {
+      clearTimeout(pollTimer);
+      clearTimeout(slowTimer);
+      pollTimer = null;
+      slowTimer = null;
+      activeJobId = null;
+    }
+
+    function applyGenerated(genRes) {
+      if (!genRes || !genRes.renderId || generationApplied) return;
+      generationApplied = true;
+      stopWatching();
+      releaseMyPetWakeLock();
+      clearPending(shopifyProductId);
+      var body = generationPicker && generationPicker.body;
+      var fill = body ? body.querySelector('.appai-progress > span') : null;
+      if (fill) fill.style.width = '100%';
+      state.renderId = genRes.renderId;
+      state.jobId = genRes.jobId;
+      state.previewUrl = genRes.previewUrl;
+      state.previewUrlByColor = (genRes.previewUrlsByColor && typeof genRes.previewUrlsByColor === 'object')
+        ? Object.assign({}, genRes.previewUrlsByColor)
+        : {};
+      myPetLog(TAG, 'previewUrlByColor populated', Object.keys(state.previewUrlByColor));
+      preloadPreviewUrls(state.previewUrlByColor);
+      writeStoredRender(shopifyProductId, genRes.renderId, genRes.jobId, genRes.colorName || currentColourName(), currentSizeName());
+      probeCartForRender(genRes.renderId);
+      paintGeneratedDesign(genRes);
+      if (generationPicker && generationPicker.overlay) generationPicker.overlay.remove();
+      refreshCapStatus().catch(function () { return null; });
+    }
+
+    function showGenerationError(message) {
+      stopWatching();
+      releaseMyPetWakeLock();
+      clearPending(shopifyProductId);
+      var picker = generationPicker;
+      if (!picker || !document.body.contains(picker.overlay)) return;
+      setModalLocked(picker.overlay, false);
+      var safe = shopperSafe({ message: message }, 'We could not create this design. Please try again.');
+      picker.body.innerHTML =
+        '<p class="appai-my-pet-msg">' + safe + '</p>' +
+        '<button type="button" class="appai-secondary" data-action="close-error">Close</button>';
+      var closeErr = picker.body.querySelector('[data-action="close-error"]');
+      if (closeErr) closeErr.addEventListener('click', function () { picker.overlay.remove(); });
+    }
+
+    function showUploadPaused() {
+      stopWatching();
+      releaseMyPetWakeLock();
+      clearPending(shopifyProductId);
+      uploadPhotoId = null;
+      var picker = generationPicker;
+      if (!picker || !document.body.contains(picker.overlay)) return;
+      setModalLocked(picker.overlay, false);
+      picker.body.innerHTML =
+        '<h3>Creating your design\u2026</h3>' +
+        '<p class="appai-my-pet-msg">Your phone paused the upload, tap to try again</p>' +
+        '<button type="button" class="appai-primary" data-action="retry-upload">Try again</button>';
+      var retry = picker.body.querySelector('[data-action="retry-upload"]');
+      if (retry) retry.addEventListener('click', function () {
+        if (selectedPhotoFile) beginGeneration(selectedPhotoFile);
+      });
+    }
+
+    function armSlowClose(startedAt) {
+      clearTimeout(slowTimer);
+      var wait = Math.max(0, 90000 - (Date.now() - (startedAt || Date.now())));
+      slowTimer = setTimeout(function () {
+        var picker = generationPicker;
+        if (!picker || !document.body.contains(picker.overlay)) return;
+        if (!picker.body.querySelector('.appai-progress')) return;
+        setModalLocked(picker.overlay, false);
+        if (picker.body.querySelector('[data-action="close-slow"]')) return;
+        var slowBtn = document.createElement('button');
+        slowBtn.type = 'button';
+        slowBtn.className = 'appai-secondary';
+        slowBtn.setAttribute('data-action', 'close-slow');
+        slowBtn.textContent = 'Close';
+        slowBtn.addEventListener('click', function () { picker.overlay.remove(); });
+        picker.body.appendChild(slowBtn);
+      }, wait);
+    }
+
+    function pollGeneration(jobId, token) {
+      activeJobId = jobId;
+      function tick() {
+        if (token !== generationToken) return;
+        var picker = generationPicker;
+        if (!picker || !document.body.contains(picker.overlay)) return;
+        getJson('my-pet/generate-status', { jobId: jobId }).then(function (res) {
+          if (token !== generationToken) return;
+          if (!res || res.pending) {
+            statusMisses = 0;
+            pollTimer = setTimeout(tick, 2000);
+            return;
+          }
+          if (res.ok && res.renderId) {
+            applyGenerated(res);
+            return;
+          }
+          if (res.code === 'not_found' && statusMisses < 1) {
+            statusMisses += 1;
+            var pending = readPending(shopifyProductId) || {};
+            postJson('my-pet/generate', {
+              candidateId: pending.candidateId || candidateId,
+              shopifyProductId: shopifyProductId,
+              photoId: pending.photoId || uploadPhotoId,
+              colorName: pending.colorName || currentColourName() || '',
+              sizeId: pending.sizeId || currentSizeName() || '',
+              runId: jobId,
+            }).then(function (start) {
+              if (token !== generationToken) return;
+              if (start && start.ok && start.renderId) { applyGenerated(start); return; }
+              if (start && start.pending !== false && start.ok !== false) {
+                var nextId = start.jobId || jobId;
+                rememberPending(nextId);
+                pollTimer = setTimeout(tick, 2000);
+                return;
+              }
+              showGenerationError((start && (start.message || start.error)) || 'We could not create this design. Please try again.');
+            }).catch(function () {
+              if (token !== generationToken) return;
+              pollTimer = setTimeout(tick, 2000);
+            });
+            return;
+          }
+          showGenerationError((res && (res.message || res.error)) || 'We could not create this design. Please try again.');
+        }).catch(function () {
+          if (token !== generationToken) return;
+          pollTimer = setTimeout(tick, 2000);
+        });
+      }
+      clearTimeout(pollTimer);
+      tick();
+    }
+
+    function openGenerationProgress(startedAt) {
+      var picker = generationPicker;
+      if (!picker || !document.body.contains(picker.overlay)) {
+        picker = buildModal();
+        generationPicker = picker;
+      }
+      progressStartedAt = startedAt || Date.now();
+      showGeneratingProgress(picker.body, progressStartedAt);
+      setModalLocked(picker.overlay, true);
+      holdMyPetWakeLock();
+      armSlowClose(progressStartedAt);
+      return picker;
+    }
+
+    function beginGeneration(file) {
+      if (!file) return;
+      selectedPhotoFile = file;
+      uploadPhotoId = null;
+      statusMisses = 0;
+      generationApplied = false;
+      var token = ++generationToken;
+      stopWatching();
+      openGenerationProgress(Date.now());
+      fileToDataUrl(file)
+        .then(function (dataUrl) { return postJson('my-pet/upload-photo', { imageData: dataUrl }); })
+        .then(function (uploadRes) {
+          if (token !== generationToken) return null;
+          if (!uploadRes || !uploadRes.ok || !uploadRes.photoId) {
+            throw new Error((uploadRes && (uploadRes.error || uploadRes.message)) || 'Could not upload photo');
+          }
+          uploadPhotoId = uploadRes.photoId;
+          var runId = newRunId();
+          rememberPending(runId);
+          var info = currentVariantInfo(root);
+          return postJson('my-pet/generate', {
+            candidateId: candidateId,
+            shopifyProductId: shopifyProductId,
+            photoId: uploadRes.photoId,
+            colorName: currentColourName() || info.colorName || '',
+            sizeId: currentSizeName() || '',
+            runId: runId,
+          });
+        })
+        .then(function (start) {
+          if (token !== generationToken || !start) return;
+          if (start.ok === false) {
+            showGenerationError((start.message || start.error) || 'We could not create this design. Please try again.');
+            return;
+          }
+          var jobId = start.jobId || (readPending(shopifyProductId) || {}).jobId;
+          if (jobId) rememberPending(jobId);
+          if (start.renderId) {
+            applyGenerated(start);
+            return;
+          }
+          pollGeneration(jobId, token);
+        })
+        .catch(function (err) {
+          if (token !== generationToken) return;
+          if (uploadPhotoId) {
+            var pending = readPending(shopifyProductId);
+            if (pending && pending.jobId) {
+              pollGeneration(pending.jobId, token);
+              return;
+            }
+          }
+          if (isPhonePause(err) || !err || !err.message) {
+            showUploadPaused();
+            return;
+          }
+          showGenerationError(shopperSafe(err));
+        });
+    }
+
+    function resumePendingGeneration() {
+      var pending = readPending(shopifyProductId);
+      if (!pending || !pending.jobId) return;
+      if (pending.startedAt && Date.now() - pending.startedAt > 15 * 60 * 1000) {
+        clearPending(shopifyProductId);
+        return;
+      }
+      uploadPhotoId = pending.photoId || null;
+      statusMisses = 0;
+      var token = ++generationToken;
+      openGenerationProgress(pending.startedAt || Date.now());
+      pollGeneration(pending.jobId, token);
+    }
+
+    function onGenerationPageWake() {
+      if (document.visibilityState === 'hidden') return;
+      if (myPetWantsWake) requestMyPetWakeLock();
+      var pending = readPending(shopifyProductId);
+      if (!pending || !pending.jobId) return;
+      var picker = generationPicker;
+      if (!picker || !document.body.contains(picker.overlay)) {
+        uploadPhotoId = pending.photoId || null;
+        var token = ++generationToken;
+        openGenerationProgress(pending.startedAt || Date.now());
+        pollGeneration(pending.jobId, token);
+        return;
+      }
+      if (activeJobId) pollGeneration(activeJobId, generationToken);
+    }
+
+    document.addEventListener('visibilitychange', onGenerationPageWake);
+    window.addEventListener('pageshow', onGenerationPageWake);
+
     function openUploadStep() {
       var picker = buildModal();
+      generationPicker = picker;
       // Polish — native <input type="file"> ships with unstyleable OS chrome
       // ("Choose file | No file chosen") that reads as unfinished next to the
       // brand-red primary CTA. Standard pattern: hide the real input, overlay
@@ -9390,135 +9760,34 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       input.addEventListener('change', function () {
         var file = input.files && input.files[0];
         if (!file) return;
-        // Brief filename flash before the progress UI replaces the whole body,
-        // so the shopper sees "we got this file" rather than an instant jump.
+        selectedPhotoFile = file;
         if (cta) cta.setAttribute('data-state', 'picked');
         if (ctaLabel) ctaLabel.textContent = 'Selected';
         if (ctaFilename) ctaFilename.textContent = file.name;
         if (changeBtn) changeBtn.hidden = false;
-        showGeneratingProgress(picker.body);
-        setModalLocked(picker.overlay, true);
-        var generationSettled = false;
-        var slowTimer = setTimeout(function () {
-          if (generationSettled || !document.body.contains(picker.overlay)) return;
-          var slowCopy = picker.body.querySelector('.appai-progress-copy');
-          if (slowCopy) slowCopy.textContent = 'This is taking longer than usual';
-          picker.body.setAttribute('data-appai-slow', '1');
-          setModalLocked(picker.overlay, false);
-          if (!picker.body.querySelector('[data-action="close-slow"]')) {
-            var slowBtn = document.createElement('button');
-            slowBtn.type = 'button';
-            slowBtn.className = 'appai-secondary';
-            slowBtn.setAttribute('data-action', 'close-slow');
-            slowBtn.textContent = 'Close';
-            slowBtn.addEventListener('click', function () { picker.overlay.remove(); });
-            picker.body.appendChild(slowBtn);
-          }
-        }, 90000);
-        function settleGeneration() {
-          generationSettled = true;
-          clearTimeout(slowTimer);
-        }
-        function showGenerationError(message) {
-          if (!document.body.contains(picker.overlay)) return;
-          setModalLocked(picker.overlay, false);
-          picker.body.innerHTML =
-            '<p class="appai-my-pet-msg">' + message + '</p>' +
-            '<button type="button" class="appai-secondary" data-action="close-error">Close</button>';
-          var closeErr = picker.body.querySelector('[data-action="close-error"]');
-          if (closeErr) closeErr.addEventListener('click', function () { picker.overlay.remove(); });
-        }
-        fileToDataUrl(file)
-          .then(function (dataUrl) { return postJson('my-pet/upload-photo', { imageData: dataUrl }); })
-          .then(function (uploadRes) {
-            if (!uploadRes || !uploadRes.ok) throw new Error((uploadRes && uploadRes.error) || 'Could not upload photo');
-            var info = currentVariantInfo(root);
-            var generateColour = currentColourName() || info.colorName || '';
-            var generateSize = currentSizeName();
-            return postJson('my-pet/generate', {
-              candidateId: candidateId,
-              shopifyProductId: shopifyProductId,
-              photoId: uploadRes.photoId,
-              colorName: generateColour,
-              sizeId: generateSize,
-            });
-          })
-          .then(function (genRes) {
-            settleGeneration();
-            if (!genRes || !genRes.ok) {
-              showGenerationError((genRes && genRes.message) || (genRes && genRes.error) || 'We could not create this design. Please try again.');
-              return;
-            }
-            state.renderId = genRes.renderId;
-            state.jobId = genRes.jobId;
-            state.previewUrl = genRes.previewUrl;
-            // Bug A — fresh render id means the previous per-colour cache
-            // entries point at the previous render's composited images (wrong
-            // artwork). Drop them; the new render's colour will be seeded in
-            // renderPreviewBody.
-            // BUG D (post-staging-89) — server pre-composites every candidate
-            // colour in parallel during generate and returns the full map, so
-            // we seed previewUrlByColor with all N signed urls up front.
-            // Every subsequent swatch click is a CLIENT CACHE HIT (instant
-            // <img.src =…> swap with no /recomposite round-trip). On older
-            // bundles / partial failures previewUrlsByColor may be missing or
-            // undercount; the recomposite path still works as the fallback.
-            state.previewUrlByColor = (genRes.previewUrlsByColor && typeof genRes.previewUrlsByColor === 'object')
-              ? Object.assign({}, genRes.previewUrlsByColor)
-              : {};
-            myPetLog(TAG, 'previewUrlByColor populated', Object.keys(state.previewUrlByColor));
-            // Queued (post-staging-90) — prime the HTTP cache for every
-            // pre-composited colour the moment generate returns. First swatch
-            // click per colour then becomes a <img>.src assignment that paints
-            // straight from browser cache (no network wait), so the swap
-            // reads as instant even on a cold load. Image().src kicks off a
-            // GET without needing the element to be in the DOM; browser
-            // keeps the decoded bytes around for the matching URL, so our
-            // real <img> later reuses them.
-            preloadPreviewUrls(state.previewUrlByColor);
-            writeStoredRender(shopifyProductId, genRes.renderId, genRes.jobId, genRes.colorName || currentColourName(), currentSizeName());
-            probeCartForRender(genRes.renderId);
-            paintGeneratedDesign(genRes);
-            picker.overlay.remove();
-            refreshCapStatus().catch(function () { return null; });
-          })
-          .catch(function (err) {
-            settleGeneration();
-            showGenerationError(err && err.message ? err.message : 'Something went wrong. Please try again.');
-          });
+        beginGeneration(file);
       });
     }
 
-    /**
-     * Determinate progress bar for the generate step. Sunburst-medium runs
-     * ~20-25s today; the bar linearly animates to 90% over 22s, then holds
-     * until the server responds. On overrun the copy softens.
-     */
-    function showGeneratingProgress(body) {
+    function showGeneratingProgress(body, startedAt) {
+      var started = startedAt || Date.now();
       body.innerHTML =
-        '<h3>Creating your design…</h3>' +
-        '<p class="appai-my-pet-msg appai-progress-copy">Creating your design… about 30 seconds</p>' +
+        '<h3>Creating your design\u2026</h3>' +
+        '<p class="appai-my-pet-msg appai-progress-copy">' + myPetProgressCopy(Date.now() - started) + '</p>' +
         '<div class="appai-progress"><span></span></div>';
       var bar = body.querySelector('.appai-progress > span');
       var copy = body.querySelector('.appai-progress-copy');
-      var elapsed = 0;
-      // Fill 90% over 27s — the Sunburst edit runs ~22s and the server-side
-      // pre-composite of the remaining 7 colours adds ~5s on top (staging-90).
-      // Hold the last 10% so we never claim "done" before the server responds.
+      function paint() {
+        if (!document.body.contains(body) || !body.querySelector('.appai-progress')) return false;
+        var elapsed = Date.now() - started;
+        if (bar) bar.style.width = myPetProgressPct(elapsed).toFixed(2) + '%';
+        if (copy) copy.textContent = myPetProgressCopy(elapsed);
+        return true;
+      }
+      paint();
       var fillTimer = setInterval(function () {
-        if (!document.body.contains(body)) { clearInterval(fillTimer); return; }
-        elapsed += 500;
-        var pct = Math.min(90, (elapsed / 27000) * 90);
-        if (bar) bar.style.width = pct + '%';
-        if (body.hasAttribute('data-appai-slow')) return;
-        if (copy && elapsed >= 26000 && elapsed < 45000) copy.textContent = 'Almost there…';
-        if (copy && elapsed >= 45000) copy.textContent = 'Taking longer than usual — hang on…';
-      }, 500);
-      // Clean up when the body changes (next render step).
-      var observer = new MutationObserver(function () {
-        if (!body.querySelector('.appai-progress')) { clearInterval(fillTimer); observer.disconnect(); }
-      });
-      observer.observe(body, { childList: true });
+        if (!paint()) clearInterval(fillTimer);
+      }, 200);
     }
 
     function openPreviewStep(previewUrl) {
@@ -10340,6 +10609,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     // Show attempts-remaining caption on first load.
     installComboGuard();
     refreshCapStatus();
+    resumePendingGeneration();
     setInterval(paintPlus, 800);
   }
 

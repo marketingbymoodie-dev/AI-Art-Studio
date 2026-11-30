@@ -1670,6 +1670,27 @@ export const myPetRenders = pgTable("my_pet_renders", {
 ]);
 export type MyPetRender = typeof myPetRenders.$inferSelect;
 
+/**
+ * One My Pet generation that keeps running after the browser disconnects.
+ * A row here is not a free-design credit. Only a saved my_pet_renders row is.
+ */
+export const myPetGenerationRuns = pgTable("my_pet_generation_runs", {
+  id: varchar("id").primaryKey(),
+  shopDomain: text("shop_domain").notNull(),
+  deviceKey: text("device_key").notNull(),
+  shopifyProductId: text("shopify_product_id").notNull(),
+  photoId: text("photo_id").notNull(),
+  status: text("status").notNull().default("running"),
+  result: jsonb("result").$type<Record<string, unknown> | null>(),
+  errorCode: text("error_code"),
+  errorMessage: text("error_message"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  finishedAt: timestamp("finished_at"),
+}, (table) => [
+  index("my_pet_generation_runs_device_idx").on(table.shopDomain, table.deviceKey, table.shopifyProductId, table.status),
+]);
+export type MyPetGenerationRun = typeof myPetGenerationRuns.$inferSelect;
+
 /** One email-save token. Grants the per-product email bonus and resolves the save-by-email link for 30 days. */
 export const myPetEmailCaptures = pgTable("my_pet_email_captures", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

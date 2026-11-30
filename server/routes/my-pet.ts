@@ -4,8 +4,6 @@
  */
 import type { Express, Request, RequestHandler, Response } from "express";
 import { isMyPetSettingsShop } from "@shared/myPetSettings";
-import { MyPetPoseRejectedError } from "@shared/myPetQuality";
-import { MyPetPoseRejectedError } from "@shared/myPetQuality";
 import { resubmitMyPetPrintify } from "../my-pet-printify-retry";
 import { clientIpFromReq } from "../creator-rate-limit";
 import { ensureMyPetDeviceKeyFromProxy } from "../my-pet-device";
@@ -14,8 +12,7 @@ import {
   MY_PET_BLANK_MISSING_MESSAGE,
   MyPetCandidateIneligibleError,
   checkMyPetCap,
-  generateMyPetRender,
-  getEligibleCandidateForMyPet,
+  getMyPetGenerationStatus,
   getMyPetOrderDetails,
   getMyPetRenderForAddToCart,
   myPetShadowDesignId,
@@ -25,6 +22,7 @@ import {
   listMyPetRendersForDevice,
   resolveMyPetRenderById,
   sendMyPetEmailSave,
+  startMyPetGeneration,
   startMyPetSweepInterval,
   updateMyPetSelection,
   updateMyPetSettings,
@@ -189,68 +187,55 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
     }
   });
 
+  function sendGenerationView(res: Response, view: Awaited<ReturnType<typeof startMyPetGeneration>>, signed: string) {
+    if (view.pending) return res.json({ ok: true, pending: true, jobId: view.jobId, deviceKey: signed });
+    if (view.ok) return res.json({ ok: true, pending: false, jobId: view.jobId, ...view.result, deviceKey: signed });
+    return res.json({ ok: false, pending: false, jobId: view.jobId, code: view.code, message: view.message, error: view.message, deviceKey: signed });
+  }
+
   app.post("/api/proxy/my-pet/generate", myPetProxyAuth, async (req: Request, res: Response) => {
     const shop = (req as any).proxyShop as string;
-    const { candidateId, shopifyProductId, photoId, colorName, sizeId } = req.body || {};
+    const { candidateId, shopifyProductId, photoId, colorName, sizeId, runId } = req.body || {};
     if (!shop || !candidateId || !shopifyProductId || !photoId) {
       return res.status(400).json({ error: "candidateId, shopifyProductId and photoId are required" });
     }
     const { deviceKey, signed } = ensureMyPetDeviceKeyFromProxy(req, res);
     const clientIp = clientIpFromReq(req);
     try {
-      const candidate = await getEligibleCandidateForMyPet(shop, String(candidateId));
-      const cap = await checkMyPetCap({ shop, shopifyProductId: String(shopifyProductId), deviceKey, clientIp });
-      if (!cap.allowed) {
-        return res.json({ ok: false, code: cap.reason, message: cap.message, deviceKey: signed });
-      }
-      const result = await generateMyPetRender({
+      const view = await startMyPetGeneration({
+        runId: String(runId || ""),
         shop,
         shopifyProductId: String(shopifyProductId),
-        candidate,
+        candidateId: String(candidateId),
         photoId: String(photoId),
         deviceKey,
         clientIp,
         colorName: colorName ? String(colorName) : null,
         sizeId: sizeId ? String(sizeId) : null,
       });
-      res.json({ ok: true, ...result, deviceKey: signed });
+      sendGenerationView(res, view, signed);
     } catch (err: any) {
-      if (err instanceof MyPetPoseRejectedError) {
-        console.warn("[my-pet] generate pose rejected:", err.message);
-        return res.json({ ok: false, code: "pose_rejected", message: err.message, error: err.message, deviceKey: signed });
-      }
-      if (err instanceof MyPetPoseRejectedError) {
-        console.warn("[my-pet] generate pose rejected:", err.message);
-        return res.json({ ok: false, code: "pose_rejected", message: err.message, error: err.message, deviceKey: signed });
-      }
       if (err instanceof MyPetCandidateIneligibleError) {
-        // Catalogue removed this candidate (unpromoted/missing artwork) — user-
-        // facing, not a server crash. 200 so Shopify doesn't HTML-wrap it.
         return res.json({ ok: false, code: "candidate_ineligible", error: err.message, deviceKey: signed });
       }
-      const msg = String(err?.message || err);
-      if (err instanceof MyPetBlankMissingError || /has no produced colourway|has no white master/i.test(msg)) {
-        // 200 so the Shopify app proxy does not replace the JSON with an HTML error page.
-        console.warn("[my-pet] generate blank missing:", msg);
-        return res.json({
-          ok: false,
-          code: "blank_missing",
-          error: err instanceof MyPetBlankMissingError ? err.message : MY_PET_BLANK_MISSING_MESSAGE,
-          deviceKey: signed,
-        });
+      console.error("[my-pet] generate start failed:", String(err?.message || err));
+      res.status(500).json({ ok: false, code: "server_error", error: friendlyGenerateError(err), deviceKey: signed });
+    }
+  });
+
+  app.get("/api/proxy/my-pet/generate-status", myPetProxyAuth, async (req: Request, res: Response) => {
+    const shop = (req as any).proxyShop as string;
+    const jobId = String(req.query.jobId || "");
+    if (!shop || !jobId) return res.status(400).json({ error: "jobId is required" });
+    const { deviceKey, signed } = ensureMyPetDeviceKeyFromProxy(req, res);
+    try {
+      const view = await getMyPetGenerationStatus(shop, deviceKey, jobId);
+      if (!view) {
+        return res.json({ ok: false, code: "not_found", message: "We couldn't find that design. Please try again.", deviceKey: signed });
       }
-      const userFacing =
-        msg.startsWith("Pet photo not found") ||
-        msg.startsWith("Photo is too large") ||
-        msg === "Original edit is missing — please generate again";
-      if (userFacing) {
-        console.warn("[my-pet] generate user-facing error:", msg);
-        return res.json({ ok: false, code: "photo_not_found", error: msg, deviceKey: signed });
-      }
-      // Genuine server crash: Replicate crash, DB down, OOM. 500 is appropriate;
-      // Shopify will wrap it in HTML but by the time we get here the shopper
-      // already has a 5xx-worthy problem that warrants retry.
-      console.error("[my-pet] generate failed:", msg);
+      sendGenerationView(res, view, signed);
+    } catch (err: any) {
+      console.error("[my-pet] generate status failed:", String(err?.message || err));
       res.status(500).json({ ok: false, code: "server_error", error: friendlyGenerateError(err), deviceKey: signed });
     }
   });

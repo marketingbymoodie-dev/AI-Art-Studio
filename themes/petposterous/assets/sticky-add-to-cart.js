@@ -84,7 +84,13 @@ class StickyAddToCartComponent extends Component {
   connectedCallback() {
     super.connectedCallback();
 
-    this.#section = this.closest('.shopify-section');
+    // Docking the bar onto document.body disconnects this element. That
+    // aborts the previous listeners and closest('.shopify-section') is null
+    // once the host is on body. Keep the section, and listen again, or a
+    // scroll back to the main button can never hide the bar.
+    if (this.#abortController.signal.aborted) this.#abortController = new AbortController();
+    const section = this.closest('.shopify-section');
+    if (section instanceof HTMLElement) this.#section = section;
     this.#setupIntersectionObserver();
     this.#watchVariantTitle();
     this.#scheduleSizeLabel();
@@ -143,6 +149,7 @@ class StickyAddToCartComponent extends Component {
     // IntersectionObserver against the viewport misses the second one on some
     // phones, so follow both scrollers directly.
     window.addEventListener('scroll', sync, { passive: true, signal });
+    document.addEventListener('scroll', sync, { passive: true, capture: true, signal });
     document.querySelector('.page-wrapper')?.addEventListener('scroll', sync, { passive: true, signal });
     window.visualViewport?.addEventListener('scroll', sync, { signal });
     window.visualViewport?.addEventListener('resize', sync, { signal });
