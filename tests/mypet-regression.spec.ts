@@ -39,6 +39,19 @@ function renderIdFromSrc(src: string) {
   return match ? match[0].toLowerCase() : "";
 }
 
+async function stubCapAllowsAnother(page: Page) {
+  await page.route("**/my-pet/cap-status**", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      allowed: true,
+      perListingCount: 0,
+      perListingLimit: 5,
+      emailBonusApplied: false,
+    }),
+  }));
+}
+
 async function openStore(page: Page, path: string) {
   await page.goto(path, { waitUntil: "domcontentloaded" });
   const password = page.getByRole("textbox", { name: "Enter store password" });
@@ -568,14 +581,7 @@ test.describe("My Pet on Pet Stage", () => {
   });
 
   test("the progress bar keeps moving past the usual finish", async ({ page }) => {
-    await page.route("**/my-pet/cap-status**", async (route) => {
-      const response = await route.fetch();
-      const json = await response.json().catch(() => ({} as Record<string, unknown>));
-      json.allowed = true;
-      json.perListingCount = 0;
-      json.perListingLimit = Math.max(Number(json.perListingLimit) || 0, 3);
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
-    });
+    await stubCapAllowsAnother(page);
     await page.route("**/my-pet/upload-photo**", (route) => route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -657,14 +663,7 @@ test.describe("My Pet on Pet Stage", () => {
       (window as unknown as { __appaiWakeLog: typeof log }).__appaiWakeLog = log;
     });
     let finish = false;
-    await page.route("**/my-pet/cap-status**", async (route) => {
-      const response = await route.fetch();
-      const json = await response.json().catch(() => ({} as Record<string, unknown>));
-      json.allowed = true;
-      json.perListingCount = 0;
-      json.perListingLimit = Math.max(Number(json.perListingLimit) || 0, 3);
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
-    });
+    await stubCapAllowsAnother(page);
     await page.route("**/my-pet/upload-photo**", (route) => route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -714,14 +713,7 @@ test.describe("My Pet on Pet Stage", () => {
     let generatePosts = 0;
     let revealed = false;
     let jobId = "";
-    await page.route("**/my-pet/cap-status**", async (route) => {
-      const response = await route.fetch();
-      const json = await response.json().catch(() => ({} as Record<string, unknown>));
-      json.allowed = true;
-      json.perListingCount = 0;
-      json.perListingLimit = Math.max(Number(json.perListingLimit) || 0, 3);
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(json) });
-    });
+    await stubCapAllowsAnother(page);
     await page.route("**/my-pet/upload-photo**", (route) => route.fulfill({
       status: 200,
       contentType: "application/json",
