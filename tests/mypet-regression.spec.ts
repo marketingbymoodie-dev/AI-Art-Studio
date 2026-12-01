@@ -601,6 +601,97 @@ test.describe("My Pet on Pet Stage", () => {
     await expectOwnColour(secondId, secondColour!);
   });
 
+  test("hovering a saved design previews that design's colour without moving the swatch", async ({ page }) => {
+    test.setTimeout(240_000);
+    await openStore(page, LETTING);
+    await waitForSavedDesign(page);
+    await page.getByRole("button", { name: /Your designs/ }).click();
+    const thumbs = page.locator(".appai-my-pet-designs__thumb");
+    await expect(thumbs).toHaveCount(2, { timeout: 15_000 });
+    await expect.poll(() => thumbRenderId(thumbs.nth(0)), { timeout: 45_000 }).not.toBe("");
+    await expect.poll(() => thumbRenderId(thumbs.nth(1)), { timeout: 45_000 }).not.toBe("");
+    const firstId = await thumbRenderId(thumbs.nth(0));
+    const secondId = await thumbRenderId(thumbs.nth(1));
+
+    const names = await colourOptionNames(page);
+    const openColour = names.find((name) => /natural/i.test(name)) || names[0];
+    const hoverColour = names.find((name) => !sameColourKey(colourSlug(name), colourSlug(openColour))) || "";
+    expect(hoverColour, "product has two colours").not.toBe("");
+
+    async function closeDesigns() {
+      const done = page.getByRole("button", { name: "Done" });
+      if (await done.isVisible().catch(() => false)) await done.click();
+    }
+
+    async function openDesign(id: string) {
+      const panel = page.locator(".appai-my-pet-designs-backdrop");
+      if (!(await panel.isVisible().catch(() => false))) {
+        await page.getByRole("button", { name: /Your designs/ }).click();
+      }
+      const count = await thumbs.count();
+      for (let i = 0; i < count; i++) {
+        if ((await thumbRenderId(thumbs.nth(i))) === id) {
+          await thumbs.nth(i).click({ force: true });
+          return thumbs.nth(i);
+        }
+      }
+      throw new Error(`no thumbnail for ${id}`);
+    }
+
+    await openDesign(firstId);
+    await closeDesigns();
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 45_000 }).toBe(firstId);
+    await clickColourAndSave(page, hoverColour);
+    await expectSettledHeroColour(page, colourSlug(hoverColour), firstId);
+
+    await openDesign(secondId);
+    await closeDesigns();
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 45_000 }).toBe(secondId);
+    await clickColourAndSave(page, openColour);
+    await expectSettledHeroColour(page, colourSlug(openColour), secondId);
+
+    await page.getByRole("button", { name: /Your designs/ }).click();
+    let hoverThumb = thumbs.nth(0);
+    for (let i = 0; i < await thumbs.count(); i++) {
+      if ((await thumbRenderId(thumbs.nth(i))) === firstId) hoverThumb = thumbs.nth(i);
+    }
+    await expect(hoverThumb.locator(".appai-my-pet-designs__pair")).toContainText(new RegExp(hoverColour, "i"));
+    const swatchBefore = await checkedColour(page);
+    const labelBefore = await colourLabel(page);
+    expect(sameColourKey(colourSlug(swatchBefore), colourSlug(openColour))).toBe(true);
+
+    await hoverThumb.hover();
+    const wanted = colourSlug(hoverColour);
+    let appeared = "";
+    const appearUntil = Date.now() + 8_000;
+    while (Date.now() < appearUntil) {
+      const state = await heroState(page);
+      const key = state && state.complete && !state.spinner ? colourKey(state.src) : "";
+      if (key && sameColourKey(key, wanted) && renderIdFromSrc(state.src) === firstId) {
+        appeared = key;
+        break;
+      }
+      await page.waitForTimeout(100);
+    }
+    expect(appeared, "hover never painted the saved design's colour").not.toBe("");
+    const holdUntil = Date.now() + 1_600;
+    while (Date.now() < holdUntil) {
+      const state = await heroState(page);
+      const key = state && state.complete && !state.spinner ? colourKey(state.src) : "";
+      expect(sameColourKey(key, wanted), `hover preview dropped to ${key || "empty"}`).toBe(true);
+      expect(renderIdFromSrc(state?.src || "")).toBe(firstId);
+      expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(openColour))).toBe(true);
+      expect((await colourLabel(page)).toLowerCase()).toContain(openColour.toLowerCase());
+      await page.waitForTimeout(200);
+    }
+
+    await page.mouse.move(8, 8);
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 15_000 }).toBe(secondId);
+    await expect.poll(() => settledHeroColourKey(page), { timeout: 15_000 }).toBe(colourSlug(openColour));
+    expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(swatchBefore))).toBe(true);
+    expect(await colourLabel(page)).toBe(labelBefore);
+  });
+
   test("a saved design paints the hero in that design's colour", async ({ page }) => {
     const savedColours = await rememberRenderColours(page);
     await openStore(page, LETTING);

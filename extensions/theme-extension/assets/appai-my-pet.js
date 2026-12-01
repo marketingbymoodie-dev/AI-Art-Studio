@@ -2648,17 +2648,41 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       swapInlineHero(hero, url);
     }
 
+    function hoverOwnsHero() {
+      return !!(state.designHovering && state.hoverPreviewUrl);
+    }
+
+    function keepHoverPreview() {
+      if (!hoverOwnsHero()) return false;
+      paintHeroUrl(state.hoverPreviewUrl);
+      return true;
+    }
+
+    function hoverPreviewUrlFor(item, res) {
+      var colour = designColourName(item);
+      var url = colourFileFor(item, colour) || listedThumbUrl(item.renderId, colour) || '';
+      if (!url && item.thumbnailUrl && colour && urlMatchesColour(item.thumbnailUrl, colour)) url = item.thumbnailUrl;
+      if (!url && item.heroUrl && colour && urlMatchesColour(item.heroUrl, colour)) url = item.heroUrl;
+      if (!url && res) {
+        var map = (res.previewUrlsByColor && typeof res.previewUrlsByColor === 'object') ? res.previewUrlsByColor : {};
+        if (colour) url = urlForColourMap(map, colour) || '';
+        if (!url && res.previewUrl && colour && urlMatchesColour(res.previewUrl, colour)) url = res.previewUrl;
+      }
+      return url || '';
+    }
+
     function cancelDesignHover(restore) {
       var stash = state.hoverStash;
       state.designHovering = false;
       state.designHoverId = null;
       state.hoverStash = null;
+      state.hoverPreviewUrl = '';
       if (!restore || !stash || state.designSwitchColour) return;
       state.previewUrlByColor = stash.map || {};
       state.previewUrl = stash.previewUrl || state.previewUrl;
       state.holdColour = null;
       var colour = currentColourName();
-      paintHeroUrl(urlForColourMap(state.previewUrlByColor, colour) || state.previewUrl);
+      paintHeroUrl(urlForColourMap(state.previewUrlByColor, colour) || stash.heroUrl || state.previewUrl);
     }
 
     function previewDesignHover(item) {
@@ -2667,22 +2691,30 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       state.designHoverId = item.renderId;
       state.designHovering = true;
       if (!state.hoverStash) {
+        var shown = findVisibleHeroImg() || state.inlineHero;
         state.hoverStash = {
           map: Object.assign({}, state.previewUrlByColor || {}),
           previewUrl: state.previewUrl || '',
+          heroUrl: shown ? (shown.currentSrc || (shown.getAttribute && shown.getAttribute('src')) || '') : '',
         };
       }
-      var colour = currentColourName();
+      // The thumbnail's own saved colour. The swatch stays where the shopper left it.
+      var immediate = hoverPreviewUrlFor(item, null);
+      if (immediate) {
+        state.hoverPreviewUrl = immediate;
+        paintHeroUrl(immediate);
+      }
       var cached = readResolveCache(item.renderId);
       var pending = cached
         ? Promise.resolve(cached)
         : getJson('my-pet/resolve-render', { renderId: item.renderId });
       pending.then(function (res) {
         if (state.designHoverId !== item.renderId || !state.designHovering) return;
-        if (!res || !res.ok || !res.previewUrl) return;
+        if (!res || !res.ok) return;
         writeResolveCache(res);
-        var map = (res.previewUrlsByColor && typeof res.previewUrlsByColor === 'object') ? res.previewUrlsByColor : {};
-        var url = urlForColourMap(map, colour) || res.previewUrl;
+        var url = hoverPreviewUrlFor(item, res);
+        if (!url) return;
+        state.hoverPreviewUrl = url;
         paintHeroUrl(url);
       });
     }
@@ -5319,6 +5351,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     // decode of the old node. This observer runs in the mutation microtask,
     // before paint, and writes the cached preview onto that new node.
     function repaintVisibleCustom() {
+      if (keepHoverPreview()) return;
       if (!state.renderId || !state.inlineApplied || state.reverted || designTransitionActive()) return;
       var colour = checkedProductOption('colour') || state.selectedColour || '';
       var url = colour ? (previewUrlForColour(colour) || '') : '';
@@ -5341,6 +5374,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           return;
         }
         if (!state.renderId || !state.inlineApplied || state.reverted) return;
+        if (keepHoverPreview()) return;
         var liveNow = liveColourChoice();
         if (state.sectionFetchSeq && state.sectionFetchSeq !== liveNow.seq) logColourRace(state.sectionFetchSeq, liveNow);
         var colorName = liveNow.colour;
@@ -5861,6 +5895,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var until = Date.now() + 20000;
       var tick = function () {
         if (token !== state.holdVisibleToken || Date.now() > until || state.reverted) return;
+        if (state.designHovering) {
+          setTimeout(tick, 400);
+          return;
+        }
         var live = checkedProductOption('colour') || state.selectedColour || '';
         if (live && !namesMatch(live, colour)) return;
         var heroes = galleryHeroImgs();
@@ -5920,6 +5958,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     }
 
     function repaintColourReplacement(reason) {
+      if (keepHoverPreview()) return 0;
       var paint = state.colourPaint;
       if (!paint || !paint.url || !state.previewUrlByColor) return 0;
       if (reason === 'section-load' && paint.lastRepaint && (Date.now() - paint.lastRepaint) < 400) {
@@ -6646,6 +6685,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     }
 
     function syncActiveGallery(reason) {
+      if (keepHoverPreview()) return;
       if (state.reverted || !state.inlineApplied) return;
       if (designTransitionActive()) return;
       if (!state.previewUrlByColor || !Object.keys(state.previewUrlByColor).length) return;
@@ -7471,6 +7511,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       // without tearing down the whole intercept.
       var assert = function () {
         if (state.mediaWriting) return;
+        if (keepHoverPreview()) return;
         if (designTransitionActive()) return;
         if (state.holdOldHero && hero === state.holdOldHero) return;
         if (!state.renderId || !state.inlineApplied || state.reverted) return;
@@ -7587,6 +7628,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       state.inlineGuardBackupTimer = setInterval(function () {
         if (!state.renderId || !state.inlineApplied || state.reverted) return;
         if (designTransitionActive()) return;
+        if (keepHoverPreview()) return;
         if (customGalleryLocked()) {
           if (state.heroAssertStop) return;
           var livePollNow = liveColourChoice();
@@ -7735,6 +7777,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           return;
         }
         if (!state.renderId || !state.inlineApplied || state.reverted) return;
+        if (keepHoverPreview()) return;
         installZoomSwap();
         // STAGING-100 — primary defence for carousel-style galleries: if
         // any new element was inserted, re-run per-variant slide swap so
@@ -7765,7 +7808,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             if (swapped) scheduleGallerySync('gallery');
             clearTimeout(state.colourSettleTimer);
             state.colourSettleTimer = setTimeout(function () {
-              if (designTransitionActive() || state.reverted || !state.inlineApplied) return;
+              if (state.designHovering || designTransitionActive() || state.reverted || !state.inlineApplied) return;
               if (state.colourPaint && state.colourPaint.url) return;
               if (!state.previewUrlByColor) return;
               try { swapVariantSlides(state.previewUrlByColor); } catch (eSettle) {}
@@ -7796,6 +7839,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
               // Keep the outgoing hero visible. Point the guard at the new
               // node only — never opacity 0, never remove the old img.
               if (state.holdOldHero && img === state.holdOldHero) continue;
+              if (keepHoverPreview()) continue;
               var liveHero = liveColourChoice();
               state.inlineHero = img;
               if (liveHero.url) paintColourNow(liveHero.colour, liveHero.url);
