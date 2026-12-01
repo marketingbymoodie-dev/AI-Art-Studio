@@ -589,14 +589,19 @@ test.describe("My Pet on Pet Stage", () => {
       if (!(await panel.isVisible().catch(() => false))) {
         await page.getByRole("button", { name: /Your designs/ }).click();
       }
-      const count = await thumbs.count();
-      for (let i = 0; i < count; i++) {
-        if ((await thumbRenderId(thumbs.nth(i))) === id) {
-          await thumbs.nth(i).click({ force: true });
-          return thumbs.nth(i);
+      let found = thumbs.first();
+      await expect.poll(async () => {
+        const count = await thumbs.count();
+        for (let i = 0; i < count; i++) {
+          if ((await thumbRenderId(thumbs.nth(i))) === id) {
+            found = thumbs.nth(i);
+            return true;
+          }
         }
-      }
-      throw new Error(`no thumbnail for ${id}`);
+        return false;
+      }, { timeout: 20_000 }).toBe(true);
+      await found.click({ force: true });
+      return found;
     }
 
     await openDesign(firstId);
@@ -660,14 +665,19 @@ test.describe("My Pet on Pet Stage", () => {
       if (!(await panel.isVisible().catch(() => false))) {
         await page.getByRole("button", { name: /Your designs/ }).click();
       }
-      const count = await thumbs.count();
-      for (let i = 0; i < count; i++) {
-        if ((await thumbRenderId(thumbs.nth(i))) === id) {
-          await thumbs.nth(i).click({ force: true });
-          return thumbs.nth(i);
+      let found = thumbs.first();
+      await expect.poll(async () => {
+        const count = await thumbs.count();
+        for (let i = 0; i < count; i++) {
+          if ((await thumbRenderId(thumbs.nth(i))) === id) {
+            found = thumbs.nth(i);
+            return true;
+          }
         }
-      }
-      throw new Error(`no thumbnail for ${id}`);
+        return false;
+      }, { timeout: 20_000 }).toBe(true);
+      await found.click({ force: true });
+      return found;
     }
 
     await openDesign(firstId);
