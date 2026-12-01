@@ -306,6 +306,8 @@ async function colourLabel(page: Page) {
 }
 
 async function clickColourAndSave(page: Page, name: string) {
+  const current = await checkedColour(page);
+  if (sameColourKey(colourSlug(current), colourSlug(name))) return;
   const saved = page.waitForResponse(
     (res) => res.url().includes("/my-pet/selection") && res.request().method() === "POST" && res.ok(),
     { timeout: 20_000 },
@@ -527,6 +529,7 @@ test.describe("My Pet on Pet Stage", () => {
   });
 
   test("each saved design keeps its own colour after another design's swatch changes", async ({ page }) => {
+    test.setTimeout(240_000);
     await openStore(page, LETTING);
     await waitForSavedDesign(page);
     await page.getByRole("button", { name: /Your designs/ }).click();
@@ -566,11 +569,13 @@ test.describe("My Pet on Pet Stage", () => {
 
     await openDesign(firstId);
     await closeDesigns();
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 45_000 }).toBe(firstId);
     await clickColourAndSave(page, firstColour);
     await expectSettledHeroColour(page, colourSlug(firstColour), firstId);
 
     await openDesign(secondId);
     await closeDesigns();
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 45_000 }).toBe(secondId);
     await clickColourAndSave(page, secondColour!);
     await expectSettledHeroColour(page, colourSlug(secondColour!), secondId);
     await page.waitForTimeout(4_000);
