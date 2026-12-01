@@ -3433,7 +3433,19 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var color = (res && res.colorName) || (storedRender && storedRender.colorName) || '';
         var size = (storedRender && storedRender.sizeName) || '';
         if (!size) {
-          if (color) selectColourOnly(color);
+          if (color) {
+            selectColourOnly(color);
+            // The theme checks its own default after we do. Put the saved
+            // colour back once that pass has finished, unless the shopper
+            // has already chosen a different one.
+            [400, 1200].forEach(function (waitMs) {
+              setTimeout(function () {
+                if (state.reverted) return;
+                if (state.selectedColour && !namesMatch(state.selectedColour, color)) return;
+                selectColourOnly(color);
+              }, waitMs);
+            });
+          }
           return color || restoredColour();
         }
         if (!color) return applyExactVariant(restoredColour(), size) || restoredColour();

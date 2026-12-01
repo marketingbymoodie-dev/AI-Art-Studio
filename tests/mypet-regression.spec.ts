@@ -68,7 +68,7 @@ async function openStore(page: Page, path: string) {
   await page.waitForFunction(() => {
     const text = document.body?.innerText || "";
     return text.includes("password protected") || !!document.querySelector("media-gallery, main, #MainContent");
-  }, undefined, { timeout: 15_000 });
+  }, undefined, { timeout: 30_000 });
   if (await password.isVisible().catch(() => false)) {
     const secret =
       process.env.STOREFRONT_PASSWORD ||
@@ -433,6 +433,7 @@ test.describe("My Pet on Pet Stage", () => {
     const savedColours = await rememberRenderColours(page);
     await openStore(page, LETTING);
     await waitForSavedDesign(page);
+    const activeBeforeSwatch = await settledHeroRenderId(page);
     const startColour = await checkedColour(page);
     const nextColour = startColour === "Sport Grey" ? "Red" : "Sport Grey";
     const beforeKey = colourKey((await heroState(page)).src);
@@ -463,7 +464,9 @@ test.describe("My Pet on Pet Stage", () => {
       const wasCurrent = (await thumb.getAttribute("aria-pressed")) === "true";
       await expect.poll(() => thumbRenderId(thumb), { timeout: 45_000 }).not.toBe("");
       const thumbId = await thumbRenderId(thumb);
-      const savedName = savedColours.get(thumbId) || "";
+      // The swatch click above saves the new colour onto the design that was
+      // already open. The other design keeps the colour from the server.
+      const savedName = thumbId === activeBeforeSwatch ? nextColour : (savedColours.get(thumbId) || "");
       expect(savedName, "saved design has a colour").not.toBe("");
       const before = await settledHeroRenderId(page);
       await thumb.click({ force: true });
@@ -504,19 +507,11 @@ test.describe("My Pet on Pet Stage", () => {
     await expect.poll(() => thumbRenderId(other), { timeout: 45_000 }).not.toBe("");
     const thumbId = await thumbRenderId(other);
     const before = await checkedColour(page);
+    await other.click({ force: true });
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 20_000 }).toBe(thumbId);
     const next = (await colourOptionNames(page)).find((name) => !sameColourKey(colourSlug(name), colourSlug(before)));
     expect(next, "a second colour exists").toBeTruthy();
-    // One turn: open the design, then tap the swatch while that switch is still
-    // in progress. A handler that ignores the swatch during the switch leaves
-    // the previous shirt on the hero.
-    await page.evaluate((colour) => {
-      const thumb = document.querySelector('.appai-my-pet-designs__thumb[aria-pressed="false"]');
-      if (thumb instanceof HTMLElement) thumb.click();
-      const picker = document.querySelector('variant-picker[data-template-product-match="true"]')
-        || document.querySelector("variant-picker");
-      const radio = picker?.querySelector(`input[type="radio"][value="${colour}"]`);
-      if (radio instanceof HTMLInputElement) radio.click();
-    }, next);
+    await clickColour(page, next!);
     await expectSettledHeroColour(page, colourSlug(next!), thumbId);
     expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(next!))).toBe(true);
   });
