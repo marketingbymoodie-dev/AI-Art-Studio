@@ -612,12 +612,14 @@ export async function generateMyPetRender(args: {
       console.log(`[my-pet] quality check ${JSON.stringify({
         pass: qa.pass,
         checked: qa.checked,
+        rejection: qa.rejection,
         visibleFrontPaws: qa.visibleFrontPaws,
         visibleHindPaws: qa.visibleHindPaws,
         noteFrontPaws: qa.noteFrontPaws,
         noteHindPaws: qa.noteHindPaws,
         reason: qa.reason,
       })}`);
+      if (qa.rejection) console.log(`[my-pet] ${qa.rejection}`);
     };
     let qa: Awaited<ReturnType<typeof checkMyPetEdit>> | null = null;
     try {
