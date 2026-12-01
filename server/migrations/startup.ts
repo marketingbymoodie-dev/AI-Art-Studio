@@ -264,6 +264,10 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   // Confirm checks on a catalogue import row. Soft warnings stay visible; this flag
   // is what lets Create proceed after a reload.
   { table: "catalogue_import_rows",     column: "acknowledged_warnings",   type: "BOOLEAN NOT NULL DEFAULT FALSE" },
+  // Staged PNG path. Set when the file is dropped so a reload can show it.
+  { table: "catalogue_import_rows",     column: "image_path",              type: "TEXT" },
+  // Hash of an imported PNG. Survives clearing the import row so a re-drop finds the candidate.
+  { table: "design_candidates",         column: "source_content_hash",     type: "TEXT" },
 ];
 
 /** One-time data fixes (idempotent WHERE clauses). */
@@ -2445,6 +2449,24 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
     `,
   },
   {
+    name: "my_pet_generation_runs",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "my_pet_generation_runs" (
+        "id" varchar PRIMARY KEY,
+        "shop_domain" text NOT NULL,
+        "device_key" text NOT NULL,
+        "shopify_product_id" text NOT NULL,
+        "photo_id" text NOT NULL,
+        "status" text NOT NULL DEFAULT 'running',
+        "result" jsonb,
+        "error_code" text,
+        "error_message" text,
+        "created_at" timestamp DEFAULT NOW() NOT NULL,
+        "finished_at" timestamp
+      )
+    `,
+  },
+  {
     name: "catalogue_import_batches",
     sql: `
       CREATE TABLE IF NOT EXISTS "catalogue_import_batches" (
@@ -2465,6 +2487,7 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
         "filename" text NOT NULL,
         "proposed_filename" text,
         "content_hash" text,
+        "image_path" text,
         "import_status" text NOT NULL DEFAULT 'drafted',
         "failure_reason" text,
         "style" text NOT NULL DEFAULT '',
@@ -2559,6 +2582,11 @@ const INDEX_MIGRATIONS: { name: string; sql: string }[] = [
     name: "my_pet_renders_order_idx",
     sql: `CREATE INDEX IF NOT EXISTS "my_pet_renders_order_idx"
       ON "my_pet_renders" ("shop_domain", "shopify_order_id")`,
+  },
+  {
+    name: "my_pet_generation_runs_device_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "my_pet_generation_runs_device_idx"
+      ON "my_pet_generation_runs" ("shop_domain", "device_key", "shopify_product_id", "status")`,
   },
   {
     name: "my_pet_email_captures_device_product_idx",

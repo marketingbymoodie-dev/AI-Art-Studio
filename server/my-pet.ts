@@ -11,7 +11,7 @@
  * print file from the stored edited artwork.
  */
 import { createHash, randomUUID } from "crypto";
-import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { readPublishColorTicks } from "@shared/cataloguePublish";
 import { catalogueShopDomain, STAGING_CATALOGUE_SHOP } from "@shared/operatorCatalogue";
 import {
@@ -22,6 +22,7 @@ import {
   mockupLibraryColours,
   mockupPanels,
   myPetEmailCaptures,
+  myPetGenerationRuns,
   myPetPetPhotos,
   myPetRenders,
   myPetSettings,
@@ -611,12 +612,14 @@ export async function generateMyPetRender(args: {
       console.log(`[my-pet] quality check ${JSON.stringify({
         pass: qa.pass,
         checked: qa.checked,
+        rejection: qa.rejection,
         visibleFrontPaws: qa.visibleFrontPaws,
         visibleHindPaws: qa.visibleHindPaws,
         noteFrontPaws: qa.noteFrontPaws,
         noteHindPaws: qa.noteHindPaws,
         reason: qa.reason,
       })}`);
+      if (qa.rejection) console.log(`[my-pet] ${qa.rejection}`);
     };
     let qa: Awaited<ReturnType<typeof checkMyPetEdit>> | null = null;
     try {
@@ -916,6 +919,199 @@ async function recordMyPetGenerationEvent(args: {
   }
 }
 
+// A phone lock drops the browser request. The run keeps going, and the
+// client polls it. Eight minutes covers a vision retry plus a stalled worker.
+const MY_PET_RUN_TTL_MS = 8 * 60 * 1000;
+
+export type MyPetGenerationView =
+  | { pending: true; jobId: string }
+  | { pending: false; ok: true; jobId: string; result: MyPetGenerateResult }
+  | { pending: false; ok: false; jobId: string; code: string; message: string };
+
+function isMyPetRunId(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function failureFromGenerateError(err: unknown): { code: string; message: string } {
+  if (err instanceof MyPetPoseRejectedError) return { code: "pose_rejected", message: err.message };
+  if (err instanceof MyPetCandidateIneligibleError) return { code: "candidate_ineligible", message: err.message };
+  const msg = String((err as Error)?.message || err);
+  if (err instanceof MyPetBlankMissingError || /has no produced colourway|has no white master/i.test(msg)) {
+    return {
+      code: "blank_missing",
+      message: err instanceof MyPetBlankMissingError ? err.message : MY_PET_BLANK_MISSING_MESSAGE,
+    };
+  }
+  if (
+    msg.startsWith("Pet photo not found") ||
+    msg.startsWith("Photo is too large") ||
+    msg === "Original edit is missing — please generate again"
+  ) {
+    return { code: "photo_not_found", message: msg };
+  }
+  console.error("[my-pet] generate failed:", msg);
+  return { code: "server_error", message: "We couldn't create this design right now. Please try again." };
+}
+
+function viewFromRun(row: typeof myPetGenerationRuns.$inferSelect): MyPetGenerationView {
+  if (row.status === "complete" && row.result && typeof row.result === "object") {
+    return { pending: false, ok: true, jobId: row.id, result: row.result as unknown as MyPetGenerateResult };
+  }
+  if (row.status === "failed") {
+    return {
+      pending: false,
+      ok: false,
+      jobId: row.id,
+      code: row.errorCode || "failed",
+      message: row.errorMessage || "We couldn't create this design right now. Please try again.",
+    };
+  }
+  return { pending: true, jobId: row.id };
+}
+
+async function loadGenerationRun(id: string) {
+  const [row] = await db.select().from(myPetGenerationRuns).where(eq(myPetGenerationRuns.id, id)).limit(1);
+  return row || null;
+}
+
+async function completeGenerationRun(runId: string, args: {
+  shop: string;
+  shopifyProductId: string;
+  candidate: MyPetEligibleCandidate;
+  photoId: string;
+  deviceKey: string;
+  clientIp: string;
+  colorName: string | null;
+  sizeId: string | null;
+}): Promise<void> {
+  try {
+    const result = await generateMyPetRender(args);
+    await db.update(myPetGenerationRuns).set({
+      status: "complete",
+      result,
+      finishedAt: new Date(),
+    }).where(and(eq(myPetGenerationRuns.id, runId), eq(myPetGenerationRuns.status, "running")));
+    console.log(`[my-pet] generation run complete id=${runId.slice(0, 8)}`);
+  } catch (err) {
+    const failure = failureFromGenerateError(err);
+    try {
+      await db.update(myPetGenerationRuns).set({
+        status: "failed",
+        errorCode: failure.code,
+        errorMessage: failure.message,
+        finishedAt: new Date(),
+      }).where(and(eq(myPetGenerationRuns.id, runId), eq(myPetGenerationRuns.status, "running")));
+    } catch (updateErr) {
+      console.warn("[my-pet] could not store generation failure:", (updateErr as Error)?.message);
+    }
+  }
+}
+
+export async function startMyPetGeneration(args: {
+  runId: string;
+  shop: string;
+  shopifyProductId: string;
+  candidateId: string;
+  photoId: string;
+  deviceKey: string;
+  clientIp: string;
+  colorName: string | null;
+  sizeId: string | null;
+}): Promise<MyPetGenerationView> {
+  const runId = isMyPetRunId(args.runId) ? args.runId : randomUUID();
+  const existing = await loadGenerationRun(runId);
+  if (existing) {
+    if (existing.shopDomain !== args.shop || existing.deviceKey !== args.deviceKey) {
+      return { pending: false, ok: false, jobId: runId, code: "not_found", message: "We couldn't find that design. Please try again." };
+    }
+    return viewFromRun(existing);
+  }
+
+  const freshAfter = new Date(Date.now() - MY_PET_RUN_TTL_MS);
+  const [inflight] = await db.select().from(myPetGenerationRuns).where(and(
+    eq(myPetGenerationRuns.shopDomain, args.shop),
+    eq(myPetGenerationRuns.deviceKey, args.deviceKey),
+    eq(myPetGenerationRuns.shopifyProductId, args.shopifyProductId),
+    eq(myPetGenerationRuns.status, "running"),
+    gte(myPetGenerationRuns.createdAt, freshAfter),
+  )).orderBy(asc(myPetGenerationRuns.createdAt)).limit(1);
+  if (inflight) return { pending: true, jobId: inflight.id };
+
+  const candidate = await getEligibleCandidateForMyPet(args.shop, args.candidateId);
+  const cap = await checkMyPetCap({
+    shop: args.shop,
+    shopifyProductId: args.shopifyProductId,
+    deviceKey: args.deviceKey,
+    clientIp: args.clientIp,
+  });
+  if (!cap.allowed) {
+    return { pending: false, ok: false, jobId: runId, code: cap.reason, message: cap.message };
+  }
+
+  try {
+    await db.insert(myPetGenerationRuns).values({
+      id: runId,
+      shopDomain: args.shop,
+      deviceKey: args.deviceKey,
+      shopifyProductId: args.shopifyProductId,
+      photoId: args.photoId,
+      status: "running",
+    });
+  } catch {
+    const raced = await loadGenerationRun(runId);
+    if (raced && raced.shopDomain === args.shop && raced.deviceKey === args.deviceKey) return viewFromRun(raced);
+    throw new Error("Could not start the design");
+  }
+
+  const running = await db.select().from(myPetGenerationRuns).where(and(
+    eq(myPetGenerationRuns.shopDomain, args.shop),
+    eq(myPetGenerationRuns.deviceKey, args.deviceKey),
+    eq(myPetGenerationRuns.shopifyProductId, args.shopifyProductId),
+    eq(myPetGenerationRuns.status, "running"),
+    gte(myPetGenerationRuns.createdAt, freshAfter),
+  )).orderBy(asc(myPetGenerationRuns.createdAt), asc(myPetGenerationRuns.id));
+  const winner = running[0];
+  if (winner && winner.id !== runId) {
+    await db.update(myPetGenerationRuns).set({
+      status: "failed",
+      errorCode: "superseded",
+      errorMessage: "A design is already being created.",
+      finishedAt: new Date(),
+    }).where(and(eq(myPetGenerationRuns.id, runId), eq(myPetGenerationRuns.status, "running")));
+    return { pending: true, jobId: winner.id };
+  }
+
+  console.log(`[my-pet] generation run started id=${runId.slice(0, 8)}`);
+  void completeGenerationRun(runId, {
+    shop: args.shop,
+    shopifyProductId: args.shopifyProductId,
+    candidate,
+    photoId: args.photoId,
+    deviceKey: args.deviceKey,
+    clientIp: args.clientIp,
+    colorName: args.colorName,
+    sizeId: args.sizeId,
+  });
+  return { pending: true, jobId: runId };
+}
+
+export async function getMyPetGenerationStatus(shop: string, deviceKey: string, jobId: string): Promise<MyPetGenerationView | null> {
+  if (!isMyPetRunId(jobId)) return null;
+  const row = await loadGenerationRun(jobId);
+  if (!row || row.shopDomain !== shop || row.deviceKey !== deviceKey) return null;
+  if (row.status === "running" && row.createdAt.getTime() < Date.now() - MY_PET_RUN_TTL_MS) {
+    const message = "Something interrupted the design. Tap to try again.";
+    await db.update(myPetGenerationRuns).set({
+      status: "failed",
+      errorCode: "interrupted",
+      errorMessage: message,
+      finishedAt: new Date(),
+    }).where(and(eq(myPetGenerationRuns.id, jobId), eq(myPetGenerationRuns.status, "running")));
+    return { pending: false, ok: false, jobId, code: "interrupted", message };
+  }
+  return viewFromRun(row);
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // Recomposite on colour change — no model call
 // ─────────────────────────────────────────────────────────────────────────
@@ -1004,7 +1200,9 @@ export async function recompositeMyPetRender(args: { shop: string; deviceKey: st
         `jobUpdate=${afterJobUpdate - afterSign}ms total=${afterJobUpdate - started}ms ` +
         `mapSize=${Object.keys(previewUrlsByColor).length}`,
     );
-    await rememberRenderSelection(render.id, color.name, null);
+    // A colour file is not a saved choice. Warming one design's other
+    // colours, or another design's thumbnail, must not overwrite colorId.
+    // The shopper's swatch saves through updateMyPetSelection.
     rememberColourUrl(previewUrlsByColor, args.colorName, color, previewUrl);
     return { previewUrl, colorName: color.name, previewUrlsByColor };
   }
@@ -1051,7 +1249,6 @@ export async function recompositeMyPetRender(args: { shop: string; deviceKey: st
       `total=${afterJobUpdate - started}ms ` +
       `mapSize=${Object.keys(previewUrlsByColor).length}`,
   );
-  await rememberRenderSelection(render.id, color.name, null);
   rememberColourUrl(previewUrlsByColor, args.colorName, color, previewUrl);
 
   return { previewUrl, colorName: color.name, previewUrlsByColor };
@@ -1285,13 +1482,16 @@ async function collectExistingPreviewUrlsByColor(args: {
   const map: Record<string, string> = {};
   const colourNames: string[] = [];
   if (args.chosenColorName) colourNames.push(args.chosenColorName);
-  // Always include the chosen colour under its own name if we know it —
-  // the main previewPath IS the chosen-colour composite, so no probe
-  // needed and it's always present.
+  // The row's colour is the one the shopper saved. A later swatch change
+  // updates colorId and writes a slugged file; the original previewPath
+  // stays the generate-time shirt. Prefer the slugged file so the name
+  // and the pixels are the same colour.
   if (args.chosenColorName) {
     try {
+      const slugged = myPetPreviewPathForColor(args.renderId, args.chosenColorName);
+      const sluggedExists = await myPetObjectExists(slugged).catch(() => false);
       map[args.chosenColorName] = await signedMyPetUrl(
-        args.chosenPreviewPath,
+        sluggedExists ? slugged : args.chosenPreviewPath,
         STOREFRONT_PREVIEW_TTL_SECONDS,
       );
     } catch (err) {

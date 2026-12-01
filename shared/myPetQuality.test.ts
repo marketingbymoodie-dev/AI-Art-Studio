@@ -8,6 +8,7 @@ import {
   myPetKeepElementsCheckText,
   myPetPawCheckPass,
   myPetPawMissKind,
+  myPetQualityRejection,
   myPetQualityRetryAllowed,
   myPetShopperRejectionMessage,
   petPhotoOmitsBody,
@@ -130,6 +131,77 @@ describe("pose paw counts", () => {
       frontMatch: true,
       hindMatch: true,
     })).toEqual({ extraPaw: false, positionMiss: false });
+  });
+
+  it("accepts a good design when the pose note is empty, and ignores a double-counted 4/4 reply", () => {
+    const verdict = myPetPawCheckPass({
+      note: "",
+      visibleFrontPaws: 4,
+      visibleHindPaws: 4,
+      frontMatch: false,
+      hindMatch: false,
+    });
+    expect(verdict.pass).toBe(true);
+    expect(myPetPawMissKind({
+      note: "",
+      visibleFrontPaws: 4,
+      visibleHindPaws: 4,
+      frontMatch: false,
+      hindMatch: false,
+    })).toEqual({ extraPaw: false, positionMiss: false });
+    expect(myPetElementsCheckPass({ note: "", elementsMatch: true }).pass).toBe(true);
+    expect(myPetQualityRejection({ note: "", posePass: true, elementsPass: true })).toBeNull();
+  });
+
+  it("still rejects an extra paw or the wrong position when the pose note has counts", () => {
+    const extra = myPetPawCheckPass({
+      note,
+      visibleFrontPaws: 3,
+      visibleHindPaws: 0,
+      frontMatch: false,
+      hindMatch: true,
+    });
+    expect(extra.pass).toBe(false);
+    expect(myPetQualityRejection({ note, posePass: false, elementsPass: true })).toBe(
+      "rejected: pose mismatch (note present)",
+    );
+    const wrongPlace = myPetPawCheckPass({
+      note,
+      visibleFrontPaws: 2,
+      visibleHindPaws: 0,
+      frontMatch: false,
+      hindMatch: true,
+    });
+    expect(wrongPlace.pass).toBe(false);
+    expect(wrongPlace.reason).toContain("position");
+  });
+
+  it("accepts a good design when the pose note counts and positions match", () => {
+    const verdict = myPetPawCheckPass({
+      note,
+      visibleFrontPaws: 2,
+      visibleHindPaws: 0,
+      frontMatch: true,
+      hindMatch: true,
+    });
+    expect(verdict.pass).toBe(true);
+    expect(myPetQualityRejection({ note, posePass: true, elementsPass: true })).toBeNull();
+  });
+
+  it("rejects a missing element without calling it a pose mismatch when the note has no counts", () => {
+    const noteWithoutCounts = "Standing over two bones. The bones are not held.";
+    expect(myPetPawCheckPass({
+      note: noteWithoutCounts,
+      visibleFrontPaws: 4,
+      visibleHindPaws: 4,
+      frontMatch: false,
+      hindMatch: false,
+    }).pass).toBe(true);
+    expect(myPetQualityRejection({
+      note: noteWithoutCounts,
+      posePass: true,
+      elementsPass: false,
+    })).toBe("rejected: elements missing");
   });
 
   it("marks an extra paw separately from a paw in the wrong place", () => {

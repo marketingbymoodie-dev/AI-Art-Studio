@@ -5,13 +5,14 @@ import path from "path";
 import sharp from "sharp";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const calls: { url: string; body: { filenames?: string[]; filename?: string; rows?: { filename: string; exactWording?: string; acknowledgedWarnings?: boolean; importStatus?: string }[]; row?: { filename?: string; exactWording?: string; acknowledgedWarnings?: boolean; importStatus?: string } } }[] = [];
+const calls: { url: string; body: { batchId?: string; filenames?: string[]; filename?: string; rows?: { filename: string; exactWording?: string; acknowledgedWarnings?: boolean; importStatus?: string }[]; row?: { filename?: string; exactWording?: string; acknowledgedWarnings?: boolean; importStatus?: string } } }[] = [];
 const commitFailures = vi.hoisted(() => ({ current: [] as string[] }));
 const draftFailure = vi.hoisted(() => ({ current: "" }));
 const draftFailuresFor = vi.hoisted(() => ({ current: [] as string[] }));
 const draftWording = vi.hoisted(() => ({ current: "" }));
 const fileStatuses = vi.hoisted(() => ({ current: new Map<string, number[]>() }));
 const openBatch = vi.hoisted(() => ({ current: null as { batchId: string; rows: unknown[] } | null }));
+const conceptGet = vi.hoisted(() => ({ current: { enabled: false } as { enabled: boolean; model?: string; humors?: Array<{ id: string; label: string }>; looks?: Array<{ id: string; label: string }>; aspects?: string[]; maxReferenceImages?: number } }));
 
 vi.mock("@/components/admin-layout", () => ({
   default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -36,8 +37,35 @@ vi.mock("@/lib/queryClient", () => ({
       }));
       return { ok: true, json: async () => ({ rows, failures: [] }) };
     }
+    if (String(url).endsWith("/concept")) {
+      if (init?.method === "POST") {
+        return {
+          ok: true,
+          json: async () => ({
+            model: "gpt-image-2.5-flare",
+            error: "",
+            studioPath: "/admin/catalogue-studio?candidate=concept-1",
+            created: [{
+              id: "concept-1",
+              studioPath: "/admin/catalogue-studio?candidate=concept-1",
+              estimatedCostUsd: 0.01,
+              actualCostUsd: 0.04,
+              prompt: "prompt",
+              artworkUrl: "https://cdn.example/draw.png",
+              referenceUrls: body.referenceImages?.length ? ["https://cdn.example/ref.png"] : [],
+              backgroundMethod: body.referenceImages?.length ? "model" : undefined,
+              removalCostUsd: body.referenceImages?.length ? 0 : null,
+            }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => conceptGet.current };
+    }
     if (String(url).endsWith("/open")) {
       return { ok: true, json: async () => ({ batch: openBatch.current }) };
+    }
+    if (String(url).endsWith("/clear-created")) {
+      return { ok: true, json: async () => ({ ok: true, removed: ["kept.png"] }) };
     }
     if (String(url).endsWith("/commit") && commitFailures.current.length) {
       return { ok: false, status: 400, json: async () => ({ created: 0, reused: 0, firstId: "", studioPath: "", failures: commitFailures.current }) };
@@ -119,6 +147,7 @@ describe("catalogue import file inputs", () => {
     draftWording.current = "";
     fileStatuses.current = new Map();
     openBatch.current = null;
+    conceptGet.current = { enabled: false };
   });
 
   it("replaces the batch from a folder, appends new files, and drops a row", async () => {
@@ -302,6 +331,49 @@ describe("catalogue import file inputs", () => {
     expect(drafts().some((call) => call.body.filename === "kept.png")).toBe(false);
   });
 
+  it("clears a created row and leaves the one that was not created", async () => {
+    openBatch.current = {
+      batchId: "batch-1",
+      rows: [
+        {
+          rowNumber: 1,
+          filename: "kept.png",
+          style: "woodcut",
+          species: "dog",
+          humourOperator: "pp-sleep-warfare",
+          truth: "asleep",
+          device: "on the bed",
+          exactWording: "",
+          source: "draft",
+          lowConfidence: { style: false, humourOperator: false },
+          importStatus: "queued",
+          candidateId: "c1",
+          selected: true,
+        },
+        {
+          rowNumber: 2,
+          filename: "boxer-a.png",
+          style: "woodcut",
+          species: "dog",
+          humourOperator: "pp-sleep-warfare",
+          truth: "asleep",
+          device: "on the bed",
+          exactWording: "Nap",
+          source: "draft",
+          lowConfidence: { style: false, humourOperator: false },
+          importStatus: "drafted",
+          selected: true,
+        },
+      ],
+    };
+    render(<CatalogueBulkImportPage />);
+    expect(await screen.findByText("kept.png")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear created rows" }));
+    await waitFor(() => expect(screen.queryByText("kept.png")).toBeNull());
+    expect(screen.getByText("boxer-a.png")).toBeTruthy();
+    expect(calls.some((call) => call.url.endsWith("/clear-created") && call.body.batchId === "batch-1")).toBe(true);
+  });
+
   function restoredRow(overrides: Record<string, unknown> = {}) {
     return {
       rowNumber: 1,
@@ -321,11 +393,41 @@ describe("catalogue import file inputs", () => {
   }
 
   it("keeps Confirm checks after a reload when the image is already stored", async () => {
-    openBatch.current = { batchId: "batch-1", rows: [restoredRow({ acknowledgedWarnings: true, contentHash: "abc" })] };
+    openBatch.current = { batchId: "batch-1", rows: [restoredRow({ acknowledgedWarnings: true, contentHash: "abc", previewUrl: "https://cdn.example/boxer-a.png" })] };
     render(<CatalogueBulkImportPage />);
     expect(await screen.findByRole("button", { name: "Checks confirmed boxer-a.png" })).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('img[src="https://cdn.example/boxer-a.png"]')).toBeTruthy());
+    expect(screen.queryByText("Image missing — drop the PNG again")).toBeNull();
     const create = screen.getByRole("button", { name: /Create 1 pending candidate/ }) as HTMLButtonElement;
     await waitFor(() => expect(create.disabled).toBe(false));
+  });
+
+  it("stores a dropped PNG before Create", async () => {
+    render(<CatalogueBulkImportPage />);
+    const [folderInput] = Array.from(document.querySelectorAll('input[type="file"]')) as HTMLInputElement[];
+    choose(folderInput, [png("boxer-a.png"), png("boxer-b.png")]);
+    await waitFor(() => expect(calls.filter((call) => call.url.endsWith("/file")).map((call) => call.body.filename).sort()).toEqual(["boxer-a.png", "boxer-b.png"]));
+    expect(calls.some((call) => call.url.endsWith("/commit"))).toBe(false);
+  });
+
+  it("warns when a reloaded batch has two copies of the same PNG", async () => {
+    openBatch.current = {
+      batchId: "batch-1",
+      rows: [
+        restoredRow({ contentHash: "same", previewUrl: "https://cdn.example/boxer-a.png" }),
+        restoredRow({
+          rowNumber: 2,
+          filename: "boxer-b.png",
+          exactWording: "A different line",
+          contentHash: "same",
+          previewUrl: "https://cdn.example/boxer-b.png",
+        }),
+      ],
+    };
+    render(<CatalogueBulkImportPage />);
+    expect(await screen.findByText("possible duplicate — check (boxer-b.png)")).toBeTruthy();
+    expect(screen.getByText("possible duplicate — check (boxer-a.png)")).toBeTruthy();
+    expect(screen.queryByText("Image missing — drop the PNG again")).toBeNull();
   });
 
   it("tells the operator to drop a PNG that a reload left behind", async () => {
@@ -381,9 +483,35 @@ describe("catalogue import file inputs", () => {
     const [, addInput] = Array.from(document.querySelectorAll('input[type="file"]')) as HTMLInputElement[];
     choose(addInput, [png("boxer-a.png")]);
     await waitFor(() => expect(screen.queryByText("Image missing — drop the PNG again")).toBeNull());
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/file") && call.body.filename === "boxer-a.png")).toBe(true));
     expect(screen.getAllByText("boxer-a.png")).toHaveLength(1);
     expect(plans()).toHaveLength(0);
     const create = await screen.findByRole("button", { name: /Create 1 pending candidate/ });
     await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("sends a reference image with the concept and shows it beside the pending draw", async () => {
+    conceptGet.current = {
+      enabled: true,
+      model: "gpt-image-2.5-flare",
+      humors: [{ id: "witty", label: "Witty" }],
+      looks: [{ id: "editorial-deadpan", label: "Deadpan" }],
+      aspects: ["3:4"],
+      maxReferenceImages: 3,
+    };
+    render(<CatalogueBulkImportPage />);
+    expect(await screen.findByText("New design from concept")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Concept"), { target: { value: "a dog who owns the sofa" } });
+    fireEvent.change(screen.getByLabelText("Species"), { target: { value: "dog" } });
+    choose(screen.getByTestId("catalogue-concept-reference") as HTMLInputElement, [png("boxer-a.png")]);
+    expect(screen.getByRole("button", { name: "Remove reference image" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Generate 1 draw" }));
+    expect(await screen.findByText(/background from the model/)).toBeTruthy();
+    const posted = calls.filter((call) => call.url.endsWith("/concept") && call.body.requestId).at(-1);
+    expect(posted?.body.referenceUse).toBe("style");
+    expect(posted?.body.referenceImages).toHaveLength(1);
+    expect(String(posted?.body.referenceImages[0])).toMatch(/^data:image\/png;base64,/);
+    expect(screen.getByAltText("Draw 1")).toBeTruthy();
+    expect(screen.getByAltText("Reference")).toBeTruthy();
   });
 });

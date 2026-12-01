@@ -111,6 +111,50 @@ export function mockupAlt(title: string, colour: string): string {
 
 export type VariantMediaUpdate = { id: string; mediaId: string };
 
+export type ColourMediaState = {
+  id: string;
+  alt: string;
+  filename: string;
+  status: string;
+  hasImage: boolean;
+};
+
+function mediaMatchesColour(item: ColourMediaState, title: string, handle: string, colour: string): boolean {
+  const expectedAlt = mockupAlt(title, colour).toLowerCase();
+  const stem = mockupFileName(handle, colour).replace(/\.jpg$/i, "").toLowerCase();
+  const alt = item.alt.trim().toLowerCase();
+  const filename = item.filename.trim().toLowerCase();
+  return alt === expectedAlt || (filename.length > 0 && filename.startsWith(stem));
+}
+
+/**
+ * A failed record with the right alt is not an image. A colour is failed when
+ * its only records are FAILED or a ready record with no file. No record yet
+ * is still pending, because Shopify creates the file after the product.
+ */
+export function coloursWithoutReadyImage(input: {
+  title: string;
+  handle: string;
+  colours: string[];
+  media: ColourMediaState[];
+}): { failed: string[]; pending: string[] } {
+  const failed: string[] = [];
+  const pending: string[] = [];
+  for (const colour of input.colours) {
+    const name = colour.trim();
+    if (!name) continue;
+    const hits = input.media.filter((item) => mediaMatchesColour(item, input.title, input.handle, name));
+    if (hits.some((item) => item.status.toUpperCase() === "READY" && item.hasImage)) continue;
+    const terminal = hits.some((item) => {
+      const status = item.status.toUpperCase();
+      return status === "FAILED" || (status === "READY" && !item.hasImage);
+    });
+    if (terminal) failed.push(name);
+    else pending.push(name);
+  }
+  return { failed, pending };
+}
+
 /**
  * One mockup image per colour, applied to every size of that colour.
  * Matches the alt text and filename promote stores, so "light grey" cannot

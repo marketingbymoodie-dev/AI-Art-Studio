@@ -14,6 +14,7 @@ import {
   myPetElementsCheckPass,
   myPetKeepElementsCheckText,
   myPetPawMissKind,
+  myPetQualityRejection,
   poseNotePawCounts,
   resolvedPetMask,
   type PetMask,
@@ -157,11 +158,13 @@ export type EditCheck = {
   elementsPass: boolean;
   extraPaw: boolean;
   positionMiss: boolean;
+  /** Null when the design is accepted. Otherwise the diagnosable rejection labels. */
+  rejection: string | null;
   durationMs: number;
   costUsd: number;
 };
 
-const UNCHECKED: Pick<EditCheck, "visibleFrontPaws" | "visibleHindPaws" | "noteFrontPaws" | "noteHindPaws" | "elementsPass" | "extraPaw" | "positionMiss"> = {
+const UNCHECKED: Pick<EditCheck, "visibleFrontPaws" | "visibleHindPaws" | "noteFrontPaws" | "noteHindPaws" | "elementsPass" | "extraPaw" | "positionMiss" | "rejection"> = {
   visibleFrontPaws: null,
   visibleHindPaws: null,
   noteFrontPaws: null,
@@ -169,6 +172,7 @@ const UNCHECKED: Pick<EditCheck, "visibleFrontPaws" | "visibleHindPaws" | "noteF
   elementsPass: true,
   extraPaw: false,
   positionMiss: false,
+  rejection: null,
 };
 
 function pawCount(value: unknown): number | null {
@@ -241,6 +245,7 @@ export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote:
   const miss = myPetPawMissKind({ note, visibleFrontPaws, visibleHindPaws, frontMatch, hindMatch });
   const elements = myPetElementsCheckPass({ note: kept, elementsMatch: json.elementsMatch === true });
   const modelReason = String(json.reason || "").replace(/\s+/g, " ").trim();
+  const rejection = myPetQualityRejection({ note, posePass: verdict.pass, elementsPass: elements.pass });
   return {
     pass: verdict.pass && elements.pass,
     checked: true,
@@ -252,6 +257,7 @@ export async function checkMyPetEdit(original: Buffer, edited: Buffer, poseNote:
     elementsPass: elements.pass,
     extraPaw: miss.extraPaw,
     positionMiss: miss.positionMiss,
+    rejection,
     durationMs,
     costUsd,
   };

@@ -182,8 +182,10 @@ export type GenerateImageParams = {
   /**
    * gpt-image-2 alpha check. "log" (default) only reports opaque output;
    * "enforce" retries once, then throws GptImage2OpaqueOutputError.
+   * returnOpaque keeps that retry, then returns the opaque PNG instead of throwing.
    */
   transparencyCheck?: "log" | "enforce";
+  returnOpaque?: boolean;
   /**
    * From resolveGenerationPlan(). Authoritative for the renderer: a direct /
    * replicate route renders there (transparent or opaque per the plan's
@@ -819,7 +821,7 @@ export async function generateImageBase64(
       } catch (err) {
         console.warn(`[OpenAI] ${renderer.model} transparency check failed:`, (err as Error)?.message ?? err);
       }
-      if (!opaque || !enforce) {
+      if (!opaque || !enforce || (attempt >= 2 && params.returnOpaque === true)) {
         return {
           mimeType: result.mimeType,
           data: result.data,

@@ -970,6 +970,14 @@ export default function CatalogueStudioPage() {
                   </div>
                 ) : null}
               </div>
+              {candidate.data?.generation?.referenceUrls?.length ? (
+                <div className="mt-3 flex flex-wrap items-end gap-2" data-testid="catalogue-concept-references">
+                  {candidate.data.generation.referenceUrls.map((url, index) => (
+                    <img key={`${url}-${index}`} src={url} alt={`Reference ${index + 1}`} className="h-20 w-20 rounded border bg-[#808080] object-contain" />
+                  ))}
+                  <p className="text-xs text-muted-foreground">Reference, next to this draw.</p>
+                </div>
+              ) : null}
               <div className="mt-3 flex justify-center">
                 <Button
                   type="button"
@@ -1258,6 +1266,9 @@ export default function CatalogueStudioPage() {
                     <option key={id} value={id}>{id}</option>
                   ))}
                 </select>
+                {candidate.data?.generation?.vision?.lowConfidence.humourOperator ? (
+                  <p className="text-xs text-muted-foreground">Vision was not sure of the humour operator. Choose one before promoting.</p>
+                ) : null}
               </Field>
               <Field label="Darkness">
                 <Input value={darkness} onChange={(e) => setDarkness(e.target.value)} placeholder="Not set" />
@@ -1272,6 +1283,9 @@ export default function CatalogueStudioPage() {
                     <option key={s.id} value={s.id}>{s.label}</option>
                   ))}
                 </select>
+                {candidate.data?.generation?.vision?.lowConfidence.style ? (
+                  <p className="text-xs text-muted-foreground">Vision was not sure of the style. Choose one before promoting.</p>
+                ) : null}
               </Field>
               <Field label="Surface">
                 <select className="h-9 w-full rounded-md border bg-background px-2" value={surface} onChange={(e) => setSurface(e.target.value)}>
@@ -1556,7 +1570,7 @@ export default function CatalogueStudioPage() {
                 </Field>
               ) : null}
               <p>Selected draw {draw} of {Math.max(1, candidate.data?.generation?.draws.length || 1)}. Arrow keys switch while this panel is open.</p>
-              <p className="text-xs text-muted-foreground">Draw 1 stays the artwork used when you publish. Later draws are only shown here. Estimated is the text-input quote. Actual is the provider usage total, including the image.</p>
+              <p className="text-xs text-muted-foreground">Draw 1 stays the artwork used when you publish. Later draws are only shown here. Estimated is the text-input quote, plus reference images when this draw used them. Actual is the provider usage total, including the image and any background removal.</p>
               {(candidate.data?.generation?.draws || []).map((row, index) => (
                 <div key={row.id} className={draw === index + 1 ? "rounded border p-2" : "p-2"}>
                   <button type="button" className="underline" onClick={() => setDraw(index + 1)}>
@@ -1565,6 +1579,7 @@ export default function CatalogueStudioPage() {
                   <p className="text-xs text-muted-foreground">
                     {row.model} · estimated {row.estimatedCostUsd == null ? "—" : formatCatalogueSpend(row.estimatedCostUsd)}
                     {" · "}actual {row.actualCostUsd == null ? "—" : formatCatalogueSpend(row.actualCostUsd)}
+                    {row.backgroundMethod === "removed" ? ` · background removal ${row.removalCostUsd == null ? "—" : formatCatalogueSpend(row.removalCostUsd)}` : row.backgroundMethod === "model" ? " · background from the model" : ""}
                   </p>
                   <details>
                     <summary>Prompt sent</summary>

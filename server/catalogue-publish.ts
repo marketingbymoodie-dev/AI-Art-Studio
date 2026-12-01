@@ -15,7 +15,8 @@ import {
 } from "@shared/cataloguePublishAccess";
 import { catalogueShopDomain } from "@shared/operatorCatalogue";
 import { catalogueCandidateChoices, customizerPages, designCandidates, designProducts, generationEvents, mockupLibraryColours, productTypes } from "@shared/schema";
-import { recipeGaps, requireRecipe, type ApprovalRecipe } from "./catalogue-approval";
+import { approvalSource, recipeGaps, requireRecipe, type ApprovalRecipe } from "./catalogue-approval";
+import { darknessLevel } from "@shared/flywheelRecipe";
 import { db } from "./db";
 import { buildFlywheelPrintFile, lastPrintFileBilling, printCanvasFromStoredPlaceholders } from "./flywheel-print-file";
 import { promoteCatalogueCandidate, PromoteRefusal } from "./flywheel-promote";
@@ -65,6 +66,23 @@ const SPEND_LABEL: Record<string, string> = {
 
 function clip(value: string, max: number): string {
   return value.replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+/** Promote reads the stored row. The Recipe form is what the operator just confirmed. */
+async function saveRecipeBeforePromote(recipe: ApprovalRecipe) {
+  const darkness = darknessLevel(recipe.darknessLevel);
+  await db.update(designCandidates).set({
+    artStyle: clip(recipe.artStyle, 120),
+    species: clip(recipe.species, 80),
+    humourOperator: clip(recipe.humourOperator, 120),
+    punchline: clip(recipe.punchline, 120),
+    behaviour: clip(recipe.behaviour, 400),
+    funnyTruth: clip(recipe.funnyTruth, 400),
+    deviceText: clip(recipe.deviceText, 400),
+    deviceStructure: clip(recipe.deviceStructure, 80),
+    ...(darkness == null ? {} : { darknessLevel: darkness }),
+    updatedAt: new Date(),
+  }).where(eq(designCandidates.id, recipe.candidateId));
 }
 
 export async function catalogueSpend(candidateId: string): Promise<{ totalUsd: number; lines: SpendLine[] }> {
@@ -230,7 +248,8 @@ export async function publishCatalogueCandidate(args: {
 
   const crossShop = shop !== String(stored.shopDomain || "");
   let choice = await readChoice(recipe.candidateId);
-  const gaps = recipeGaps(recipe, stored.source);
+  await saveRecipeBeforePromote(recipe);
+  const gaps = recipeGaps(recipe, approvalSource(stored.source, stored.generation));
   if (!String(choice.artworkPath || stored.artworkPath || "").trim()) gaps.push("Candidate artwork is not stored.");
   if (args.myPetEnabled !== false && (work === "all" || work === "store") && String(choice.artworkPath || stored.artworkPath || "").trim()) {
     try {
@@ -289,7 +308,7 @@ export async function publishCatalogueCandidate(args: {
     const spend = await snapshot(recipe.candidateId);
     return publishResult({ status: "checked", spendUsd: spend.totalUsd, lines: spend.lines });
   }
-  const checked = requireRecipe(recipe, stored.source);
+  const checked = requireRecipe(recipe, approvalSource(stored.source, stored.generation));
   const emit = async (phase: PublishPhaseEvent["phase"], extra?: { productUrl?: string; shopifyProductId?: string }) => {
     const spend = await snapshot(recipe.candidateId);
     args.onPhase?.({ phase, spendUsd: spend.totalUsd, lines: spend.lines, ...extra });

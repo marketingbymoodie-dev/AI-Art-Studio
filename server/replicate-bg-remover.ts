@@ -35,9 +35,17 @@ export interface RemoveBgParams {
   bgColor?: string;
 }
 
+/** Published per-image price. Bria is the primary call; 851-labs is the fallback. */
+export const BACKGROUND_REMOVAL_COST_USD: Record<BgRemoverProvider, number> = {
+  bria: 0.018,
+  "851labs": 0.00048,
+};
+
 export interface RemoveBgResult {
   url: string;
   id: string;
+  provider: BgRemoverProvider;
+  costUsd: number;
 }
 
 export async function bufferFromRemoveBgResult(removeBgResult: RemoveBgResult): Promise<Buffer> {
@@ -66,10 +74,10 @@ export async function removeBackground(params: RemoveBgParams): Promise<RemoveBg
     ? `data:image/png;base64,${params.imageBuffer.toString("base64")}`
     : params.imageUrl!;
 
-  const completedPrediction = await runBackgroundRemovalPrediction(token, imageInput, {
+  const completed = await runBackgroundRemovalPrediction(token, imageInput, {
     hasImageBuffer: Boolean(params.imageBuffer),
   });
-  const outputUrl = getReplicateOutputUrl(completedPrediction.output);
+  const outputUrl = getReplicateOutputUrl(completed.prediction.output);
   if (!outputUrl) {
     throw new Error("Replicate background remover returned no output image");
   }
@@ -90,21 +98,26 @@ export async function removeBackground(params: RemoveBgParams): Promise<RemoveBg
   const base64 = imageBuffer.toString("base64");
   const dataUrl = `data:image/png;base64,${base64}`;
 
-  return { url: dataUrl, id: completedPrediction.id || crypto.randomUUID() };
+  return {
+    url: dataUrl,
+    id: completed.prediction.id || crypto.randomUUID(),
+    provider: completed.provider,
+    costUsd: BACKGROUND_REMOVAL_COST_USD[completed.provider],
+  };
 }
 
 async function runBackgroundRemovalPrediction(
   token: string,
   imageInput: string,
   options: { hasImageBuffer: boolean },
-): Promise<ReplicatePrediction> {
+): Promise<{ prediction: ReplicatePrediction; provider: BgRemoverProvider }> {
   const configs = buildBgRemoverConfigs(imageInput, options);
   let lastError: unknown;
 
   for (const config of configs) {
     try {
       const prediction = await createReplicatePrediction(token, config);
-      return await pollReplicatePrediction(token, prediction, config.provider);
+      return { prediction: await pollReplicatePrediction(token, prediction, config.provider), provider: config.provider };
     } catch (err) {
       lastError = err;
       if (config.provider === "bria" && configs.some((c) => c.provider === "851labs")) {

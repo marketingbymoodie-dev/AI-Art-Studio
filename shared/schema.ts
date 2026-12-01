@@ -1439,6 +1439,8 @@ export const designCandidates = pgTable("design_candidates", {
   renderProbeResultId: integer("render_probe_result_id"),
   /** Source artwork in the mockup library. Set when the design is imported or uploaded. */
   artworkPath: text("artwork_path"),
+  /** PNG hash from catalogue import. Kept after the import row is cleared so the same file is not created twice. */
+  sourceContentHash: text("source_content_hash"),
   /** Stored print file. Set at approval. Null while the design is still pending. */
   printFilePath: text("print_file_path"),
   /** Scene chosen for this design. Re-approval reads this and does not pick another. */
@@ -1495,6 +1497,8 @@ export const catalogueImportRows = pgTable("catalogue_import_rows", {
   filename: text("filename").notNull(),
   proposedFilename: text("proposed_filename"),
   contentHash: text("content_hash"),
+  /** Staged PNG in the library. Written when the file is dropped, not at Create. */
+  imagePath: text("image_path"),
   importStatus: text("import_status").notNull().default("drafted"),
   failureReason: text("failure_reason"),
   style: text("style").notNull().default(""),
@@ -1665,6 +1669,27 @@ export const myPetRenders = pgTable("my_pet_renders", {
   index("my_pet_renders_order_idx").on(table.shopDomain, table.shopifyOrderId),
 ]);
 export type MyPetRender = typeof myPetRenders.$inferSelect;
+
+/**
+ * One My Pet generation that keeps running after the browser disconnects.
+ * A row here is not a free-design credit. Only a saved my_pet_renders row is.
+ */
+export const myPetGenerationRuns = pgTable("my_pet_generation_runs", {
+  id: varchar("id").primaryKey(),
+  shopDomain: text("shop_domain").notNull(),
+  deviceKey: text("device_key").notNull(),
+  shopifyProductId: text("shopify_product_id").notNull(),
+  photoId: text("photo_id").notNull(),
+  status: text("status").notNull().default("running"),
+  result: jsonb("result").$type<Record<string, unknown> | null>(),
+  errorCode: text("error_code"),
+  errorMessage: text("error_message"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  finishedAt: timestamp("finished_at"),
+}, (table) => [
+  index("my_pet_generation_runs_device_idx").on(table.shopDomain, table.deviceKey, table.shopifyProductId, table.status),
+]);
+export type MyPetGenerationRun = typeof myPetGenerationRuns.$inferSelect;
 
 /** One email-save token. Grants the per-product email bonus and resolves the save-by-email link for 30 days. */
 export const myPetEmailCaptures = pgTable("my_pet_email_captures", {

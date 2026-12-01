@@ -230,9 +230,16 @@ export function myPetPawMissKind(args: {
   };
 }
 
+/** True only when the note gives both paw totals. A missing or partial note is not compared. */
+export function poseNoteHasPawCounts(note: string): boolean {
+  const expected = poseNotePawCounts(note);
+  return expected.front != null && expected.hind != null;
+}
+
 /**
  * The note's counts win. A matching count still fails when a paw is raised,
- * planted, folded, hidden, or holding the wrong thing.
+ * planted, folded, hidden, or holding the wrong thing. A note without both
+ * counts skips this comparison, including a double-counted 4/4 reply.
  */
 export function myPetPawCheckPass(args: {
   note: string;
@@ -243,7 +250,7 @@ export function myPetPawCheckPass(args: {
 }): { pass: boolean; reason: string } {
   const expected = poseNotePawCounts(args.note);
   if (expected.front == null || expected.hind == null) {
-    return { pass: false, reason: "The pose note does not give visible front and hind paw counts." };
+    return { pass: true, reason: "The pose note has no paw counts, so paw count and position were not compared." };
   }
   if (args.visibleFrontPaws == null || args.visibleHindPaws == null) {
     return { pass: false, reason: "The vision check did not return paw counts." };
@@ -255,6 +262,21 @@ export function myPetPawCheckPass(args: {
     return { pass: false, reason: `${reason}${position}` };
   }
   return { pass: true, reason };
+}
+
+/**
+ * Internal log label. An empty note never produces a pose rejection.
+ * A missing frame, prop, or lettering is separate from a pose miss.
+ */
+export function myPetQualityRejection(args: {
+  note: string;
+  posePass: boolean;
+  elementsPass: boolean;
+}): string | null {
+  const labels: string[] = [];
+  if (!args.elementsPass) labels.push("rejected: elements missing");
+  if (poseNoteHasPawCounts(args.note) && !args.posePass) labels.push("rejected: pose mismatch (note present)");
+  return labels.length ? labels.join("; ") : null;
 }
 
 export function clipMyPetNote(value: unknown, max = 500): string {
