@@ -487,6 +487,7 @@ test.describe("My Pet on Pet Stage", () => {
     expect(savedName, "saved design has a colour").not.toBe("");
     await page.keyboard.press("Escape");
     const away = await clickOtherColour(page, [savedName]);
+    await expectSettledHeroColour(page, colourSlug(away));
     expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(away))).toBe(true);
     await page.getByRole("button", { name: /Your designs/ }).click();
     await other.click({ force: true });
@@ -532,7 +533,8 @@ test.describe("My Pet on Pet Stage", () => {
     const savedName = savedColours.get(thumbId) || "";
     expect(savedName, "saved design has a colour").not.toBe("");
     await page.keyboard.press("Escape");
-    await clickOtherColour(page, [savedName]);
+    const awayFromSaved = await clickOtherColour(page, [savedName]);
+    await expectSettledHeroColour(page, colourSlug(awayFromSaved));
     await page.getByRole("button", { name: /Your designs/ }).click();
     await other.click({ force: true });
     await expectSettledHeroColour(page, colourSlug(savedName), thumbId);

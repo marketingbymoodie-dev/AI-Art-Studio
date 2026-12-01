@@ -4853,6 +4853,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       try { swapVariantSlides(map); }
       finally { t.allowSwap = false; }
       if (t.colour) {
+        if (state.selectColourOnly) state.selectColourOnly(t.colour);
         noteColourSelection(t.colour, false);
         if (!customGalleryLocked()) showColourSlide(t.colour);
         var lockedUrl = previewUrlForColour(t.colour) || '';
@@ -5904,6 +5905,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var intent = colorFromSwatchEvent(event);
         if (!intent || !intent.colorName) return;
         var colorName = intent.colorName;
+        // A section re-render fires change for the colour the theme just
+        // fetched. During a design switch that colour is the previous shirt.
+        // Treating it as a new choice painted the old colour back and saved it.
+        if (event.type === 'change' && designTransitionActive() && state.designTransition) {
+          var held = state.designTransition.colour || state.selectedColour || '';
+          if (held && !namesMatch(colorName, held)) return;
+        }
         if (intent.kind === 'color') {
           var sizeForColour = intent.sizeName || checkedProductOption('size') || '';
           if (sizeForColour && !findExactVariant(root, colorName, sizeForColour)) {
@@ -7630,6 +7638,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         document.addEventListener('shopify:section:load', function () {
           state.galleryGuardRoot = null;
           if (designTransitionActive()) {
+            var heldColour = state.designTransition && state.designTransition.colour;
+            if (heldColour && state.selectColourOnly) state.selectColourOnly(heldColour);
             noteDesignGalleryMutation();
             installGalleryGuard();
             return;
