@@ -4406,11 +4406,12 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var dirty = responsiveLeftovers(img);
       var showing = heroShowsCustom(img, url);
       // Already the decoded file. A matching src attribute is not enough:
-      // currentSrc can still be the previous colour.
+      // currentSrc can still be the previous colour until this file decodes.
       if (showing && !dirty) return;
-      var inFlight = same && !dirty && img.__appaiAssertUrl && urlsMatch(img.__appaiAssertUrl, url)
-        && (Date.now() - (img.__appaiAssertAt || 0)) < 1200;
-      if (inFlight) return;
+      // These previews are a few megabytes. Clearing src while that download
+      // is in flight starts it over, so the visible shirt never changes.
+      var sinceWrite = Date.now() - (img.__appaiAssertAt || 0);
+      if (same && !dirty && !showing && img.__appaiAssertUrl && urlsMatch(img.__appaiAssertUrl, url) && sinceWrite < 5000) return;
       pauseMediaObservers(img);
       try {
         stashHeroOriginals(img);
