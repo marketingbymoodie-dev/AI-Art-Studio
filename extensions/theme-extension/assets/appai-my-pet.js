@@ -2332,7 +2332,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!renderId || !colour) return '';
       var hit = state.listedThumbs && state.listedThumbs[listedThumbKey(renderId, colour)];
       if (hit) return hit;
-      if (state.renderId === renderId) return urlForColourMap(state.previewUrlByColor, colour) || '';
+      // The live map still belongs to the design that was open. Reading it
+      // after renderId has moved paints that design's file under the new one.
+      if (state.renderId === renderId && (!state.colourMapRenderId || state.colourMapRenderId === renderId)) {
+        return urlForColourMap(state.previewUrlByColor, colour) || '';
+      }
       var resolved = readResolveCache(renderId);
       var map = resolved && resolved.previewUrlsByColor;
       return map ? (urlForColourMap(map, colour) || '') : '';
@@ -2800,6 +2804,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       state.previewUrlByColor = (res.previewUrlsByColor && typeof res.previewUrlsByColor === 'object')
         ? Object.assign({}, res.previewUrlsByColor)
         : {};
+      state.colourMapRenderId = res.renderId || state.renderId;
       logColourMap('resolved');
       preloadPreviewUrls(state.previewUrlByColor);
       writeStoredRender(shopifyProductId, res.renderId, res.jobId);
@@ -2951,9 +2956,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         fillMissingColours(state.renderId, gen);
         return;
       }
-      state.renderId = item.renderId;
       var cachedNow = readResolveCache(item.renderId);
       var thumbNow = colourFileFor(item, colorName);
+      state.renderId = item.renderId;
+      state.colourMapRenderId = item.renderId;
       if (cachedNow && cachedNow.previewUrl) {
         state.previewUrlByColor = (cachedNow.previewUrlsByColor && typeof cachedNow.previewUrlsByColor === 'object')
           ? Object.assign({}, cachedNow.previewUrlsByColor)
@@ -3356,10 +3362,12 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var radio = findKindRadio(picker, 'colour', color, true);
         if (!radio) {
           noteColourSelection(color, false);
+          syncDisplayedColour(color);
           return color;
         }
         if (radio.checked && sameOption(radio.value, color)) {
           noteColourSelection(radio.value, false);
+          syncDisplayedColour(radio.value);
           return radio.value;
         }
         holdPageScroll(function () {
@@ -3368,6 +3376,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           finally { window.__appaiSelectingDefaultSize = false; }
         });
         noteColourSelection(radio.value || color, true);
+        syncDisplayedColour(radio.value || color);
         return radio.value || color;
       }
 
@@ -4720,6 +4729,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var cover = state.openingCover;
       if (cover && cover.parentNode) cover.parentNode.removeChild(cover);
       state.openingCover = null;
+      var leftover;
+      try { leftover = document.querySelectorAll('.appai-my-pet-opening'); } catch (e) { leftover = []; }
+      for (var i = 0; i < leftover.length; i++) {
+        if (leftover[i].parentNode) leftover[i].parentNode.removeChild(leftover[i]);
+      }
     }
 
     // First paint after generate uses the same cover-and-swap as picking a
@@ -4977,6 +4991,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (switchColour) noteColourSelection(switchColour, false);
       var activationUrl = (switchColour && previewUrlForColour(switchColour)) || '';
       if (activationUrl && state.renderId && state.inlineApplied) {
+        setHeroWaiting(false);
         if (!activateInlinePreview(activationUrl)) {
           var hero = resolveActiveHero(switchColour);
           if (hero) {
@@ -5790,6 +5805,51 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return out;
     }
 
+    // Checking a colour without a change event leaves the theme's "Color:"
+    // label and the sticky bar on the previous swatch.
+    function syncDisplayedColour(colorName) {
+      if (!colorName) return;
+      var name = String(colorName).trim();
+      if (!name) return;
+      var labels;
+      try { labels = document.querySelectorAll('fieldset.variant-option--swatches legend .variant-option__swatch-value'); } catch (e) { labels = []; }
+      for (var i = 0; i < labels.length; i++) {
+        var picker = labels[i].closest ? labels[i].closest('variant-picker') : null;
+        if (picker && picker.getAttribute('data-template-product-match') !== 'true') continue;
+        if (labels[i].textContent !== name) labels[i].textContent = name;
+      }
+      var bars;
+      try { bars = document.querySelectorAll('sticky-add-to-cart'); } catch (e2) { bars = []; }
+      var colours = [];
+      try { colours = allColorOptions(root); } catch (e3) { colours = []; }
+      for (var b = 0; b < bars.length; b++) {
+        var nodes = bars[b].querySelectorAll('span, p, div');
+        for (var n = 0; n < nodes.length; n++) {
+          if (nodes[n].children && nodes[n].children.length) continue;
+          var text = String(nodes[n].textContent || '').trim();
+          if (!text || text === name) continue;
+          for (var c = 0; c < colours.length; c++) {
+            if (text === colours[c]) {
+              nodes[n].textContent = name;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    function syncStickyPreview(colorName, url) {
+      if (!url) return;
+      var imgs;
+      try { imgs = document.querySelectorAll('sticky-add-to-cart .sticky-add-to-cart__image img'); } catch (e) { return; }
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        try { img.removeAttribute('srcset'); } catch (e2) {}
+        assignImgSrc(img, url);
+        if (colorName) rewriteOnColourAlt(img, colorName);
+      }
+    }
+
     function paintColourNow(colorName, url) {
       var heroes = galleryHeroImgs();
       colourMark('hero write', heroes.length ? describeImg(heroes[0]) : 'no visible hero');
@@ -5801,6 +5861,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (colorName) rewriteOnColourAlt(heroes[i], colorName);
       }
       state.inlineHero = heroes[0];
+      if (url) {
+        // The colour file is on the hero. A compositing veil left up here
+        // kept the shirt from counting as settled, and hid it on the phone.
+        setHeroWaiting(false);
+        if (colorName) syncDisplayedColour(colorName);
+        syncStickyPreview(colorName, url);
+      }
       var hero = heroes[0];
       var shown = hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '';
       colourMark('hero wrote', 'onScreen=' + heroes.length + ' match=' + urlsMatch(shown, url) + ' complete=' + !!hero.complete + ' ' + describeImg(hero));

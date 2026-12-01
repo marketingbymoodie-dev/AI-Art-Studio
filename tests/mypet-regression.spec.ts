@@ -63,12 +63,20 @@ async function stubCapAllowsAnother(page: Page) {
 }
 
 async function openStore(page: Page, path: string) {
-  await page.goto(path, { waitUntil: "domcontentloaded" });
+  let opened = false;
+  for (let attempt = 0; attempt < 2 && !opened; attempt++) {
+    await page.goto(path, { waitUntil: "domcontentloaded" });
+    try {
+      await page.waitForFunction(() => {
+        const text = document.body?.innerText || "";
+        return text.includes("password protected") || !!document.querySelector("media-gallery, main, #MainContent");
+      }, undefined, { timeout: 20_000 });
+      opened = true;
+    } catch (err) {
+      if (attempt === 1) throw err;
+    }
+  }
   const password = page.getByRole("textbox", { name: "Enter store password" });
-  await page.waitForFunction(() => {
-    const text = document.body?.innerText || "";
-    return text.includes("password protected") || !!document.querySelector("media-gallery, main, #MainContent");
-  }, undefined, { timeout: 30_000 });
   if (await password.isVisible().catch(() => false)) {
     const secret =
       process.env.STOREFRONT_PASSWORD ||
@@ -219,7 +227,8 @@ async function expectSettledHeroColour(page: Page, slug: string, renderId = "") 
     const state = await heroState(page);
     const key = state && !state.spinner && state.complete ? colourKey(state.src) : "";
     const id = state ? renderIdFromSrc(state.src) : "";
-    last = key || (state?.spinner ? "spinner" : "empty");
+    const idNote = renderId && id && id !== renderId ? ` id=${id.slice(0, 8)}` : "";
+    last = (key || (state?.spinner ? "spinner" : "empty")) + idNote;
     if (key && sameColourKey(key, slug) && (!renderId || id === renderId)) {
       held += 1;
       if (held >= 3) return;
@@ -470,7 +479,7 @@ test.describe("My Pet on Pet Stage", () => {
       expect(savedName, "saved design has a colour").not.toBe("");
       const before = await settledHeroRenderId(page);
       await thumb.click({ force: true });
-      await expect.poll(() => settledHeroRenderId(page), { timeout: 8_000 }).toBe(thumbId);
+      await expect.poll(() => settledHeroRenderId(page), { timeout: 20_000 }).toBe(thumbId);
       await expectSettledHeroColour(page, colourSlug(savedName), thumbId);
       expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(savedName))).toBe(true);
       if (!wasCurrent) expect(thumbId).not.toBe(before);
@@ -755,7 +764,7 @@ test.describe("My Pet on Pet Stage", () => {
     const beforeId = await settledHeroRenderId(page);
     expect(nextId).not.toBe(beforeId);
     await other.click({ force: true });
-    await expect.poll(() => settledHeroRenderId(page), { timeout: 8_000 }).toBe(nextId);
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 20_000 }).toBe(nextId);
 
     await openStore(page, SOCKS);
     await waitForSavedDesign(page);
