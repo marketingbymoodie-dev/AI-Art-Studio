@@ -1468,42 +1468,88 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     // revertToOriginalDesign can restore it exactly. Falls back to "My Pet"
     // to match the liquid default when the button is missing text.
     var openBtnOriginalLabel = openBtn ? (openBtn.textContent || 'My Pet').trim() : 'My Pet';
-    // Revert link element — appended once after the button and shown only
-    // while inlineApplied is true. Styled to read as secondary de-emphasised
-    // text (brand red link, smaller, no bold) so the primary CTA still wins.
+    // Revert link element — its own control, after the My Pet button, shown
+    // only while a generated design is on the product. Styled to read as
+    // secondary de-emphasised text (brand red link, smaller, no bold) so the
+    // primary CTA still wins. Horizon can replace the product section, so a
+    // later show looks up the live button instead of the one captured at init.
     var revertLink = null;
+    function liveOpenButton() {
+      if (openBtn && openBtn.isConnected) return openBtn;
+      var host = root && root.isConnected ? root : null;
+      if (!host) {
+        var roots = document.querySelectorAll('.appai-my-pet');
+        for (var i = 0; i < roots.length; i++) {
+          if (shopifyProductId && String(roots[i].getAttribute('data-product-id') || '') !== String(shopifyProductId)) continue;
+          host = roots[i];
+          break;
+        }
+      }
+      if (!host || !host.querySelector) return null;
+      return host.querySelector('[data-appai-my-pet-open]');
+    }
     function ensureRevertLink() {
-      if (revertLink || !openBtn || !openBtn.parentNode) return revertLink;
-      revertLink = document.createElement('button');
-      revertLink.type = 'button';
-      revertLink.className = 'appai-my-pet__revert';
-      revertLink.setAttribute('data-appai-my-pet-revert', '1');
-      revertLink.textContent = 'Buy the original design instead';
-      revertLink.hidden = true;
-      revertLink.style.cssText =
-        'display:block;margin:6px auto 0;padding:0;background:none;border:0;' +
-        'color:#D65857;font-size:12px;line-height:1.4;' +
-        'text-decoration:underline;cursor:pointer;';
-      revertLink.addEventListener('click', function (event) {
-        event.preventDefault();
-        event.stopPropagation();
-        revertToOriginalDesign();
-      });
-      revertLink.addEventListener('pointerup', function (event) {
-        if (event.pointerType === 'mouse') return;
-        event.preventDefault();
-        event.stopPropagation();
-        revertToOriginalDesign();
-      });
-      // Place AFTER the caption if present (keeps button + caption together)
-      // or directly after the button.
-      var anchor = caption && caption.parentNode === openBtn.parentNode ? caption : openBtn;
+      var button = liveOpenButton();
+      if (!button || !button.parentNode) return revertLink && revertLink.isConnected ? revertLink : null;
+      if (button !== openBtn) {
+        openBtn = button;
+        var host = button.closest ? button.closest('.appai-my-pet') : null;
+        var liveCaption = host && host.querySelector ? host.querySelector('.appai-my-pet__caption') : null;
+        if (liveCaption) caption = liveCaption;
+      }
+      if (!revertLink) {
+        revertLink = document.createElement('button');
+        revertLink.type = 'button';
+        revertLink.className = 'appai-my-pet__revert';
+        revertLink.setAttribute('data-appai-my-pet-revert', '1');
+        revertLink.textContent = 'Buy the original design instead';
+        revertLink.hidden = true;
+        revertLink.style.cssText =
+          'display:none;margin:6px auto 0;padding:0;background:none;border:0;' +
+          'color:#D65857;font-size:12px;line-height:1.4;' +
+          'text-decoration:underline;cursor:pointer;';
+        revertLink.addEventListener('click', function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          revertToOriginalDesign();
+        });
+        revertLink.addEventListener('pointerup', function (event) {
+          if (event.pointerType === 'mouse') return;
+          event.preventDefault();
+          event.stopPropagation();
+          revertToOriginalDesign();
+        });
+      }
+      // The caption lives in .appai-my-pet__meta, so the link is the next
+      // sibling of the My Pet button. It is never placed inside that button
+      // or the caption.
+      var anchor = caption && caption.isConnected && caption.parentNode === openBtn.parentNode ? caption : openBtn;
+      if (revertLink.isConnected && revertLink.parentNode === anchor.parentNode && revertLink.previousElementSibling === anchor) {
+        return revertLink;
+      }
+      if (revertLink.parentNode) revertLink.parentNode.removeChild(revertLink);
       if (anchor.nextSibling) anchor.parentNode.insertBefore(revertLink, anchor.nextSibling);
       else anchor.parentNode.appendChild(revertLink);
       return revertLink;
     }
-    function showRevertLink() { ensureRevertLink(); if (revertLink) revertLink.hidden = false; }
-    function hideRevertLink() { if (revertLink) revertLink.hidden = true; }
+    function showRevertLink() {
+      ensureRevertLink();
+      if (!revertLink) return;
+      revertLink.hidden = false;
+      revertLink.style.display = 'block';
+      if (openBtn && openBtn.isConnected && !state.reverted) {
+        openBtn.textContent = 'Try another photo';
+        openBtn.setAttribute('data-appai-my-pet-inline-active', '1');
+        openBtn.removeAttribute('aria-disabled');
+        noteRestoreLockOnOpenBtn();
+      }
+    }
+    function hideRevertLink() {
+      if (!revertLink) return;
+      revertLink.hidden = true;
+      // The inline display wins over the hidden attribute, so both have to change.
+      revertLink.style.display = 'none';
+    }
     // Theme-setting subtitle ("See your pet on this design") captured once at
     // init, so refreshCapStatus can restore it whenever the shopper hasn't
     // generated on this product yet. Falls back to the current text content
@@ -4872,6 +4918,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (t.expectsRerender) armTransitionFallback(token);
       }
       state.inlineApplied = true;
+      // The hero swap is not the only way back to the catalogue. A new design
+      // whose file name does not match the colour never reaches
+      // activateInlinePreview, and the link has to be here anyway.
+      showRevertLink();
       var heroNow = findVisibleHeroImg() || findProductHeroImg();
       if (heroNow) state.inlineHero = heroNow;
       installInlineATCIntercept();
@@ -5110,6 +5160,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         setHeroWaiting(true);
         swapInlineColor(switchColour);
       }
+      // activateInlinePreview shows the link only when it finds a hero.
+      // A false return, or a colour file it refused, still leaves the design
+      // on the page and the shopper still needs the way back.
+      if (state.renderId && state.inlineApplied && !state.reverted) showRevertLink();
       scheduleShadowWarm('design');
     }
 
@@ -7485,6 +7539,18 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       clearHeroHold();
       state.reverted = true;
       state.inlineApplied = false;
+      // The link can be clicked while the opening cover is still up. A later
+      // transition tick must not paint the custom file back over the catalogue.
+      var transition = state.designTransition;
+      if (transition) {
+        clearTimeout(transition.hardTimer);
+        clearTimeout(transition.fallbackTimer);
+        clearTimeout(transition.swapTimer);
+      }
+      clearTimeout(state.designSwitchTimer);
+      state.designTransition = null;
+      removeOpeningCover();
+      clearDesignCover();
       unlockProductGallery();
       state.thumbColour = null;
       state.designSwitchColour = null;

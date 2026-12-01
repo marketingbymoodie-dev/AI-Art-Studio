@@ -1,3 +1,5 @@
+import path from "path";
+import { fileURLToPath } from "url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 /**
@@ -1376,5 +1378,235 @@ test.describe("My Pet on Pet Stage", () => {
     const afterColour = await heroState(page);
     expect(afterColour.preview, "a colour change reverted the design").toBe(false);
     expect(renderIdFromSrc(afterColour.src)).toBe("");
+  });
+});
+
+/**
+ * Production Petposterous theme markup (themes/petposterous-live), not the
+ * Pet Stage store. The gallery is the live theme's media-gallery / slideshow
+ * / product-media structure, and the block is my-pet.liquid. The preview file
+ * name is a bare render id, so it does not contain the colour.
+ */
+const FIXTURE_ORIGIN = "https://fixture.petposterous.test";
+const CATALOGUE_SRC = `data:image/png;base64,${TINY_PNG.toString("base64")}`;
+const PREVIEW_FILE = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee.png";
+const PREVIEW_FILE_2 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeef.png";
+const FIXTURE_JS = path.join(path.dirname(fileURLToPath(import.meta.url)), "../extensions/theme-extension/assets/appai-my-pet.js");
+
+function previewUrl(file: string) {
+  return `${FIXTURE_ORIGIN}/renders/${file}`;
+}
+
+function fixtureHtml() {
+  const variants = JSON.stringify([{ id: 111, option1: "Black", option2: "M" }]).replace(/"/g, "&quot;");
+  return `<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+  <div class="shopify-section" id="shopify-section-product" data-section-id="product">
+    <media-gallery class="spacing-style sticky-content media-gallery--carousel" data-presentation="carousel">
+      <slideshow-component class="product-media-gallery__slideshow--single-media slideshow--single-media" initial-slide="0" infinite style="--slideshow-timeline: --slide-0;">
+        <slideshow-container ref="slideshowContainer">
+          <slideshow-slides tabindex="-1" ref="scroller">
+            <slideshow-slide ref="slides[]" aria-hidden="false" slide-id="111" style="--slideshow-timeline: --slide-0; --product-media-fit: cover;">
+              <div class="product-media-container product-media-container--image">
+                <div class="product-media" style="--ratio: 1" data-media-id="111">
+                  <img class="product-media__image" alt="Black" src="${CATALOGUE_SRC}" width="1200" height="1200" style="width:480px;height:480px;display:block" fetchpriority="high">
+                </div>
+              </div>
+            </slideshow-slide>
+          </slideshow-slides>
+        </slideshow-container>
+      </slideshow-component>
+    </media-gallery>
+    <form action="/cart/add" method="post">
+      <input type="hidden" name="id" value="111">
+      <button type="submit" name="add">Add to cart</button>
+    </form>
+    <div class="appai-my-pet" id="appai-my-pet-fixture" data-candidate-id="cand-1" data-product-id="9001" data-shop-domain="petposterous.myshopify.com" data-variants="${variants}" data-option-names="Color::Size" data-selected-variant="111" data-page-url="${FIXTURE_ORIGIN}/products/tee" data-preview-mode="inline">
+      <button type="button" class="appai-my-pet__designs" data-appai-my-pet-designs hidden>Your designs</button>
+      <button type="button" class="appai-my-pet__button" data-appai-my-pet-open>My Pet</button>
+      <p class="appai-my-pet__plus" data-appai-my-pet-plus hidden></p>
+      <div class="appai-my-pet__meta">
+        <p class="appai-my-pet__caption" data-subtitle="See your pet on this design">See your pet on this design</p>
+      </div>
+    </div>
+  </div>
+  <script src="${FIXTURE_ORIGIN}/assets/appai-my-pet.js" defer></script>
+</body>
+</html>`;
+}
+
+function designBody(file: string, renderId: string) {
+  return {
+    ok: true,
+    pending: false,
+    jobId: "11111111-1111-4111-8111-111111111111",
+    renderId,
+    previewUrl: previewUrl(file),
+    previewUrlsByColor: { Black: previewUrl(file) },
+    colorName: "Black",
+    colourNames: ["Black"],
+  };
+}
+
+async function installFixture(page: Page, holdSecondGenerate: { gate: Promise<void> | null }) {
+  let generates = 0;
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("appai-fixture-booted")) return;
+    localStorage.clear();
+    sessionStorage.setItem("appai-fixture-booted", "1");
+  });
+  await page.route(`${FIXTURE_ORIGIN}/products/tee`, (route) => route.fulfill({
+    status: 200,
+    contentType: "text/html",
+    body: fixtureHtml(),
+  }));
+  await page.route(`${FIXTURE_ORIGIN}/assets/appai-my-pet.js`, (route) => route.fulfill({
+    status: 200,
+    contentType: "text/javascript",
+    path: FIXTURE_JS,
+  }));
+  await page.route(`${FIXTURE_ORIGIN}/renders/**`, (route) => route.fulfill({
+    status: 200,
+    contentType: "image/png",
+    body: TINY_PNG,
+  }));
+  await page.route("**/apps/appai/**", async (route) => {
+    const url = route.request().url();
+    if (url.includes("/my-pet/upload-photo")) {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, photoId: "photo-fixture" }) });
+      return;
+    }
+    if (url.includes("/my-pet/generate") && !url.includes("generate-status") && route.request().method() === "POST") {
+      generates += 1;
+      if (generates === 2 && holdSecondGenerate.gate) await holdSecondGenerate.gate;
+      const file = generates === 1 ? PREVIEW_FILE : PREVIEW_FILE_2;
+      const renderId = generates === 1
+        ? "33333333-3333-4333-8333-333333333331"
+        : "33333333-3333-4333-8333-333333333332";
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(designBody(file, renderId)) });
+      return;
+    }
+    if (url.includes("/my-pet/cap-status")) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          allowed: true,
+          perListingCount: 1,
+          perListingLimit: 3,
+          perListingRemaining: 2,
+          emailBonusAvailable: false,
+          emailBonusApplied: false,
+        }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, renders: [] }) });
+  });
+  await page.goto(`${FIXTURE_ORIGIN}/products/tee`);
+  await expect(page.locator("[data-appai-my-pet-open]")).toBeVisible();
+  return {
+    generates: () => generates,
+  };
+}
+
+async function generateOnFixture(page: Page) {
+  await page.locator("[data-appai-my-pet-open]").click();
+  await page.locator("#appai-my-pet-file-input").setInputFiles({
+    name: "pet.png",
+    mimeType: "image/png",
+    buffer: TINY_PNG,
+  });
+}
+
+async function expectSeparateRevertLink(page: Page) {
+  const link = page.locator("[data-appai-my-pet-revert]");
+  await expect(link).toBeVisible();
+  await expect(link).toHaveText("Buy the original design instead");
+  const inside = await link.evaluate((el) => !!(el.closest("[data-appai-my-pet-open]") || el.closest(".appai-my-pet__caption")));
+  expect(inside).toBe(false);
+  const besideButton = await link.evaluate((el) => !!el.previousElementSibling?.matches("[data-appai-my-pet-open]"));
+  expect(besideButton).toBe(true);
+}
+
+test.describe("My Pet revert link on production theme markup", () => {
+  test("a generated design whose file name omits the colour still shows the link, and a second generation still works", async ({ page }) => {
+    await installFixture(page, { gate: null });
+    await generateOnFixture(page);
+    const button = page.locator("[data-appai-my-pet-open]");
+    await expectSeparateRevertLink(page);
+    await expect(button).toBeEnabled();
+    await expect(button).toHaveText("Try another photo");
+
+    await button.click();
+    await page.locator("#appai-my-pet-file-input").setInputFiles({
+      name: "pet.png",
+      mimeType: "image/png",
+      buffer: TINY_PNG,
+    });
+    await expect(page.locator(".appai-progress")).toBeHidden({ timeout: 20_000 });
+    await expectSeparateRevertLink(page);
+    await expect(button).toBeEnabled();
+    await expect(button).toHaveText("Try another photo");
+
+    await page.locator("[data-appai-my-pet-revert]").click();
+    await expect(page.locator("[data-appai-my-pet-revert]")).toBeHidden();
+    await expect(page.locator("img.product-media__image")).toHaveAttribute("src", CATALOGUE_SRC);
+    await expect(button).toBeEnabled();
+    await button.click();
+    await expectSeparateRevertLink(page);
+    await expect(button).toBeEnabled();
+  });
+
+  test("replacing the block still attaches the link to the live My Pet button", async ({ page }) => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fixture = await installFixture(page, { gate });
+    await generateOnFixture(page);
+    await expectSeparateRevertLink(page);
+
+    await page.locator("[data-appai-my-pet-open]").click();
+    await expect(page.locator("#appai-my-pet-file-input")).toBeAttached();
+    const upload = page.locator("#appai-my-pet-file-input").setInputFiles({
+      name: "pet.png",
+      mimeType: "image/png",
+      buffer: TINY_PNG,
+    });
+    await expect.poll(() => fixture.generates()).toBe(2);
+    await page.evaluate(() => {
+      const current = document.querySelector(".appai-my-pet");
+      if (!current) return;
+      const fresh = current.cloneNode(true) as HTMLElement;
+      fresh.querySelector("[data-appai-my-pet-revert]")?.remove();
+      const open = fresh.querySelector("[data-appai-my-pet-open]");
+      if (open) {
+        open.textContent = "My Pet";
+        open.removeAttribute("data-appai-my-pet-inline-active");
+        open.removeAttribute("aria-disabled");
+      }
+      fresh.setAttribute("data-block-generation", "replaced");
+      current.replaceWith(fresh);
+    });
+    release();
+    await upload;
+    const link = page.locator('[data-block-generation="replaced"] [data-appai-my-pet-revert]');
+    await expect(link).toBeVisible();
+    const inside = await link.evaluate((el) => !!(el.closest("[data-appai-my-pet-open]") || el.closest(".appai-my-pet__caption")));
+    expect(inside).toBe(false);
+    await link.click();
+    await expect(link).toBeHidden();
+    await expect(page.locator("img.product-media__image")).toHaveAttribute("src", CATALOGUE_SRC);
+  });
+
+  test("reloading the production markup puts the link on the new block", async ({ page }) => {
+    await installFixture(page, { gate: null });
+    await generateOnFixture(page);
+    await expectSeparateRevertLink(page);
+    await page.reload();
+    await expectSeparateRevertLink(page);
+    await expect(page.locator("[data-appai-my-pet-open]")).toHaveCount(1);
   });
 });
