@@ -1266,6 +1266,9 @@ export default function CatalogueStudioPage() {
                     <option key={id} value={id}>{id}</option>
                   ))}
                 </select>
+                {candidate.data?.generation?.vision?.lowConfidence.humourOperator ? (
+                  <p className="text-xs text-muted-foreground">Vision was not sure of the humour operator. Choose one before promoting.</p>
+                ) : null}
               </Field>
               <Field label="Darkness">
                 <Input value={darkness} onChange={(e) => setDarkness(e.target.value)} placeholder="Not set" />
@@ -1280,6 +1283,9 @@ export default function CatalogueStudioPage() {
                     <option key={s.id} value={s.id}>{s.label}</option>
                   ))}
                 </select>
+                {candidate.data?.generation?.vision?.lowConfidence.style ? (
+                  <p className="text-xs text-muted-foreground">Vision was not sure of the style. Choose one before promoting.</p>
+                ) : null}
               </Field>
               <Field label="Surface">
                 <select className="h-9 w-full rounded-md border bg-background px-2" value={surface} onChange={(e) => setSurface(e.target.value)}>

@@ -35,6 +35,7 @@ import {
   type DirectOpenAIImagePath,
   type GenerationPlan,
 } from "./generation-providers";
+import { draftCatalogueImage, type CatalogueDraftResult } from "./catalogue-draft";
 import { writeLibraryObject, readLibraryObject, signedLibraryUrl } from "./mockup-library-store";
 import { packLayersForCompose, type PackGenerationContext } from "./pack-generation";
 import { isOwnerShopDomain } from "./platformAdmin";
@@ -496,6 +497,78 @@ async function recordDrawSpend(shop: string, candidateId: string, draw: Catalogu
   );
 }
 
+export type ConceptVisionDraft = Pick<CatalogueDraftResult, "style" | "humourOperator" | "truth" | "device" | "exactWording" | "lowConfidence" | "costUsd" | "model">;
+
+/** Vision fills the launch recipe. Species stays what was typed. Unsure tags stay blank. */
+export function conceptTagsFromVision(
+  input: { species: string; exactWords: string },
+  draft: ConceptVisionDraft | null,
+): {
+  artStyle: string;
+  humourOperator: string;
+  funnyTruth: string;
+  deviceText: string;
+  punchline: string;
+  species: string;
+  vision: NonNullable<CatalogueConceptGeneration["vision"]> | null;
+} {
+  const species = input.species;
+  const exactWords = input.exactWords.trim();
+  if (!draft) {
+    return {
+      artStyle: "",
+      humourOperator: "",
+      funnyTruth: "",
+      deviceText: "",
+      punchline: exactWords,
+      species,
+      vision: null,
+    };
+  }
+  return {
+    artStyle: draft.style,
+    humourOperator: draft.humourOperator,
+    funnyTruth: draft.truth,
+    deviceText: draft.device,
+    punchline: exactWords || draft.exactWording,
+    species,
+    vision: {
+      lowConfidence: draft.lowConfidence,
+      costUsd: draft.costUsd,
+      model: draft.model,
+    },
+  };
+}
+
+async function tagConceptDraw(
+  id: string,
+  shop: string,
+  artworkPath: string,
+  input: { species: string; exactWords: string },
+  generation: CatalogueConceptGeneration,
+) {
+  let draft: ConceptVisionDraft | null = null;
+  try {
+    const png = await readLibraryObject(artworkPath);
+    draft = await draftCatalogueImage(png);
+  } catch (err) {
+    console.warn("[catalogue-concept] vision draft failed:", (err as Error).message);
+  }
+  const tags = conceptTagsFromVision(input, draft);
+  const next: CatalogueConceptGeneration = { ...generation, vision: tags.vision };
+  await db.update(designCandidates).set({
+    artStyle: tags.artStyle,
+    humourOperator: tags.humourOperator,
+    funnyTruth: tags.funnyTruth,
+    deviceText: tags.deviceText,
+    punchline: tags.punchline,
+    species: tags.species,
+    generation: next,
+    updatedAt: new Date(),
+  }).where(and(eq(designCandidates.id, id), eq(designCandidates.shopDomain, shop)));
+  return next;
+}
+
 function generationFrom(input: CatalogueConceptInput, draw: CatalogueConceptDraw, referencePaths: string[]): CatalogueConceptGeneration {
   return {
     concept: input.concept,
@@ -600,6 +673,7 @@ export async function createCatalogueConcepts(args: {
           });
         });
         await recordDrawSpend(shop, id, rendered.draw, rendered.plan, Date.now() - started);
+        await tagConceptDraw(id, shop, rendered.draw.artworkPath, { species: input.species, exactWords: input.exactWords }, generation);
         created.push({
           id,
           studioPath: `/admin/catalogue-studio?candidate=${id}`,
@@ -698,6 +772,7 @@ export async function redrawCatalogueConcept(args: {
           })
           .where(and(eq(designCandidates.id, row.id), eq(designCandidates.shopDomain, shop)));
         await recordDrawSpend(shop, row.id, rendered.draw, rendered.plan, Date.now() - started);
+        row.generation = await tagConceptDraw(row.id, shop, rendered.draw.artworkPath, { species: drawing.species, exactWords: drawing.exactWords }, next);
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
         break;

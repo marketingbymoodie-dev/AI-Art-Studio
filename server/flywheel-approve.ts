@@ -3,7 +3,7 @@
  * Promote does not render, vectorize, or write the title.
  */
 import { eq } from "drizzle-orm";
-import { requireRecipe, type ApprovalRecipe } from "./catalogue-approval";
+import { approvalSource, requireRecipe, type ApprovalRecipe } from "./catalogue-approval";
 export type { ApprovalRecipe };
 import { catalogueShopAllowed } from "@shared/operatorCatalogue";
 import { designCandidates, productTypes } from "@shared/schema";
@@ -50,7 +50,7 @@ export async function approveCatalogueCandidate(recipe: ApprovalRecipe): Promise
   writerError: string;
 }> {
   const [stored] = await db.select().from(designCandidates).where(eq(designCandidates.id, recipe.candidateId)).limit(1);
-  const checked = requireRecipe(recipe, stored?.source);
+  const checked = requireRecipe(recipe, approvalSource(stored?.source, stored?.generation));
   const requestedType = Number(recipe.productTypeId);
   const garment = Number.isInteger(requestedType) && requestedType > 0
     ? { id: requestedType }

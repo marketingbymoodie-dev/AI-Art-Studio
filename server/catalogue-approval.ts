@@ -1,3 +1,4 @@
+import { parseCatalogueConceptGeneration } from "@shared/catalogueConcept";
 import {
   darknessLevel,
   deviceStructureId,
@@ -35,9 +36,15 @@ function clip(value: string, max: number): string {
   return value.replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-/** Catalogue imports are source manual. Generation fields are not part of that artwork. */
+/** A concept draw is stored as generated, but it never runs the flywheel writer. */
+export function approvalSource(source: string | null | undefined, generation: unknown): string | null | undefined {
+  if (parseCatalogueConceptGeneration(generation)) return "catalogue-concept";
+  return source;
+}
+
+/** Catalogue imports and concept draws do not have the flywheel writer fields. */
 export function generationFieldsRequired(source: string | null | undefined): boolean {
-  return source !== "manual";
+  return source !== "manual" && source !== "catalogue-concept";
 }
 
 /** Every missing input, not just the first. Publish shows the whole list before it spends. */

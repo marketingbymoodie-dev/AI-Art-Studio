@@ -60,6 +60,12 @@ export type CatalogueConceptGeneration = {
   referencePaths?: string[];
   /** Signed for the open candidate. Not stored. */
   referenceUrls?: string[];
+  /** Vision suggestions for the latest draw. Unsure style or humour is left blank. */
+  vision?: {
+    lowConfidence: { style: boolean; humourOperator: boolean };
+    costUsd: number | null;
+    model: string;
+  } | null;
   draws: CatalogueConceptDraw[];
 };
 
@@ -91,6 +97,23 @@ export function parseCatalogueConceptGeneration(value: unknown): CatalogueConcep
     ...(Array.isArray(row.referencePaths)
       ? { referencePaths: row.referencePaths.filter((path): path is string => typeof path === "string" && path.length > 0) }
       : {}),
+    ...catalogueConceptVision(row.vision),
     draws,
+  };
+}
+
+function catalogueConceptVision(value: CatalogueConceptGeneration["vision"]): { vision: NonNullable<CatalogueConceptGeneration["vision"]> } | Record<string, never> {
+  if (!value || typeof value !== "object") return {};
+  const confidence = value.lowConfidence;
+  if (!confidence || typeof confidence !== "object") return {};
+  return {
+    vision: {
+      lowConfidence: {
+        style: confidence.style === true,
+        humourOperator: confidence.humourOperator === true,
+      },
+      costUsd: typeof value.costUsd === "number" ? value.costUsd : null,
+      model: typeof value.model === "string" ? value.model : "",
+    },
   };
 }
