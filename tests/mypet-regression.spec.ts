@@ -34,6 +34,16 @@ function colourKey(src: string) {
   return match ? match[1] || "base" : file;
 }
 
+function colourSlug(name: string) {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+}
+
+function sameColourKey(a: string, b: string) {
+  if (a === b) return true;
+  const grey = a === "sport-grey" || a === "light-grey";
+  return grey && (b === "sport-grey" || b === "light-grey");
+}
+
 function renderIdFromSrc(src: string) {
   const match = src.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
   return match ? match[0].toLowerCase() : "";
@@ -173,6 +183,70 @@ async function settledHeroRenderId(page: Page) {
   const state = await heroState(page);
   if (!state || state.spinner || !state.complete) return "";
   return renderIdFromSrc(state.src);
+}
+
+async function settledHeroColourKey(page: Page) {
+  const state = await heroState(page);
+  if (!state || state.spinner || !state.complete) return "";
+  return colourKey(state.src);
+}
+
+async function rememberRenderColours(page: Page) {
+  const colours = new Map<string, string>();
+  await page.route("**/my-pet/renders**", async (route) => {
+    const response = await route.fetch();
+    let json: { renders?: { renderId?: string; colorName?: string }[] } = {};
+    try {
+      json = await response.json();
+    } catch {
+      json = {};
+    }
+    for (const row of json.renders || []) {
+      if (row.renderId && row.colorName) colours.set(String(row.renderId).toLowerCase(), row.colorName);
+    }
+    await route.fulfill({ response });
+  });
+  return colours;
+}
+
+// The hero colour has to be the one asked for, and stay there. A later
+// resolve must not be able to turn a wrong shirt into a pass.
+async function expectSettledHeroColour(page: Page, slug: string, renderId = "") {
+  let held = 0;
+  const deadline = Date.now() + 12_000;
+  let last = "";
+  while (Date.now() < deadline) {
+    const state = await heroState(page);
+    const key = state && !state.spinner && state.complete ? colourKey(state.src) : "";
+    const id = state ? renderIdFromSrc(state.src) : "";
+    last = key || (state?.spinner ? "spinner" : "empty");
+    if (key && sameColourKey(key, slug) && (!renderId || id === renderId)) {
+      held += 1;
+      if (held >= 3) return;
+    } else {
+      held = 0;
+    }
+    await page.waitForTimeout(200);
+  }
+  throw new Error(`hero colour stayed ${last}, wanted ${slug}`);
+}
+
+async function colourOptionNames(page: Page) {
+  const picker = await mainPicker(page);
+  return picker.evaluate((root) => {
+    const size = /^(S|M|L|XL|2XL|3XL)$/;
+    return Array.from(root.querySelectorAll('fieldset input[type="radio"]'))
+      .map((input) => (input as HTMLInputElement).value)
+      .filter((value) => value && !size.test(value));
+  });
+}
+
+async function clickOtherColour(page: Page, avoid: string[]) {
+  const names = await colourOptionNames(page);
+  const next = names.find((name) => !avoid.some((skip) => sameColourKey(colourSlug(name), colourSlug(skip))));
+  if (!next) throw new Error(`no colour other than ${avoid.join(", ")}`);
+  await clickColour(page, next);
+  return next;
 }
 
 async function clickColour(page: Page, name: string) {
@@ -356,6 +430,7 @@ test.describe("My Pet on Pet Stage", () => {
   });
 
   test("Your designs thumbnails show within 1s and each design uses the selected colour", async ({ page }) => {
+    const savedColours = await rememberRenderColours(page);
     await openStore(page, LETTING);
     await waitForSavedDesign(page);
     const startColour = await checkedColour(page);
@@ -377,7 +452,6 @@ test.describe("My Pet on Pet Stage", () => {
       if (await active.count()) await expect(active.first()).not.toHaveText(SIZE_LABEL);
     }
 
-    const colour = await checkedColour(page);
     const order = await thumbs.count();
     for (let i = 0; i < order; i++) {
       const thumb = thumbs.nth(i);
@@ -389,12 +463,117 @@ test.describe("My Pet on Pet Stage", () => {
       const wasCurrent = (await thumb.getAttribute("aria-pressed")) === "true";
       await expect.poll(() => thumbRenderId(thumb), { timeout: 45_000 }).not.toBe("");
       const thumbId = await thumbRenderId(thumb);
+      const savedName = savedColours.get(thumbId) || "";
+      expect(savedName, "saved design has a colour").not.toBe("");
       const before = await settledHeroRenderId(page);
       await thumb.click({ force: true });
       await expect.poll(() => settledHeroRenderId(page), { timeout: 8_000 }).toBe(thumbId);
-      expect(await checkedColour(page)).toBe(colour);
+      await expectSettledHeroColour(page, colourSlug(savedName), thumbId);
+      expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(savedName))).toBe(true);
       if (!wasCurrent) expect(thumbId).not.toBe(before);
     }
+  });
+
+  test("a saved design paints the hero in that design's colour", async ({ page }) => {
+    const savedColours = await rememberRenderColours(page);
+    await openStore(page, LETTING);
+    await waitForSavedDesign(page);
+    await page.getByRole("button", { name: /Your designs/ }).click();
+    const other = page.locator('.appai-my-pet-designs__thumb[aria-pressed="false"]').first();
+    await expect(other).toBeVisible({ timeout: 5_000 });
+    await expect.poll(() => thumbRenderId(other), { timeout: 45_000 }).not.toBe("");
+    const thumbId = await thumbRenderId(other);
+    const savedName = savedColours.get(thumbId) || "";
+    expect(savedName, "saved design has a colour").not.toBe("");
+    await page.keyboard.press("Escape");
+    const away = await clickOtherColour(page, [savedName]);
+    expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(away))).toBe(true);
+    await page.getByRole("button", { name: /Your designs/ }).click();
+    await other.click({ force: true });
+    await expectSettledHeroColour(page, colourSlug(savedName), thumbId);
+    expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(savedName))).toBe(true);
+  });
+
+  test("choosing a colour on a saved design updates the hero to that colour", async ({ page }) => {
+    await openStore(page, LETTING);
+    await waitForSavedDesign(page);
+    await page.getByRole("button", { name: /Your designs/ }).click();
+    const other = page.locator('.appai-my-pet-designs__thumb[aria-pressed="false"]').first();
+    await expect(other).toBeVisible({ timeout: 5_000 });
+    await expect.poll(() => thumbRenderId(other), { timeout: 45_000 }).not.toBe("");
+    const thumbId = await thumbRenderId(other);
+    const before = await checkedColour(page);
+    const next = (await colourOptionNames(page)).find((name) => !sameColourKey(colourSlug(name), colourSlug(before)));
+    expect(next, "a second colour exists").toBeTruthy();
+    // One turn: open the design, then tap the swatch while that switch is still
+    // in progress. A handler that ignores the swatch during the switch leaves
+    // the previous shirt on the hero.
+    await page.evaluate((colour) => {
+      const thumb = document.querySelector('.appai-my-pet-designs__thumb[aria-pressed="false"]');
+      if (thumb instanceof HTMLElement) thumb.click();
+      const picker = document.querySelector('variant-picker[data-template-product-match="true"]')
+        || document.querySelector("variant-picker");
+      const radio = picker?.querySelector(`input[type="radio"][value="${colour}"]`);
+      if (radio instanceof HTMLInputElement) radio.click();
+    }, next);
+    await expectSettledHeroColour(page, colourSlug(next!), thumbId);
+    expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(next!))).toBe(true);
+  });
+
+  test("add to cart resolves the colour shown on the hero", async ({ page }) => {
+    const savedColours = await rememberRenderColours(page);
+    await openStore(page, LETTING);
+    await waitForSavedDesign(page);
+    await page.getByRole("button", { name: /Your designs/ }).click();
+    const other = page.locator('.appai-my-pet-designs__thumb[aria-pressed="false"]').first();
+    await expect(other).toBeVisible({ timeout: 5_000 });
+    await expect.poll(() => thumbRenderId(other), { timeout: 45_000 }).not.toBe("");
+    const thumbId = await thumbRenderId(other);
+    const savedName = savedColours.get(thumbId) || "";
+    expect(savedName, "saved design has a colour").not.toBe("");
+    await page.keyboard.press("Escape");
+    await clickOtherColour(page, [savedName]);
+    await page.getByRole("button", { name: /Your designs/ }).click();
+    await other.click({ force: true });
+    await expectSettledHeroColour(page, colourSlug(savedName), thumbId);
+
+    const size = page.locator("[data-bmp-size-fieldset] input[type='radio']").first();
+    await expect(size).toBeAttached();
+    await size.locator("xpath=ancestor::label[1]").click();
+    await expectSettledHeroColour(page, colourSlug(savedName), thumbId);
+
+    let posted = "";
+    await page.route("**/my-pet/resolve-variant**", async (route) => {
+      try {
+        const body = route.request().postDataJSON() as { colorName?: string };
+        if (body?.colorName) posted = body.colorName;
+      } catch {
+        posted = posted;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ success: false, code: "test-hold" }),
+      });
+    });
+    await page.evaluate(() => {
+      const drop = (storage: Storage) => {
+        const keys: string[] = [];
+        for (let i = 0; i < storage.length; i++) {
+          const key = storage.key(i) || "";
+          if (key.indexOf("appai_my_pet_shadow_v1:") === 0) keys.push(key);
+        }
+        keys.forEach((key) => storage.removeItem(key));
+      };
+      drop(window.localStorage);
+      drop(window.sessionStorage);
+    });
+    await page.locator("product-form-component").getByRole("button", { name: "Add to cart" }).first().click();
+    await expect.poll(() => posted, { timeout: 20_000 }).not.toBe("");
+    const heroKey = await settledHeroColourKey(page);
+    expect(sameColourKey(colourSlug(posted), colourSlug(savedName))).toBe(true);
+    expect(sameColourKey(heroKey, colourSlug(savedName))).toBe(true);
+    expect(sameColourKey(colourSlug(posted), heroKey)).toBe(true);
   });
 
   test("leaving for the collection and browser back/forward keep the design", async ({ page }) => {

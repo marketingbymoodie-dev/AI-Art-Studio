@@ -1481,13 +1481,16 @@ async function collectExistingPreviewUrlsByColor(args: {
   const map: Record<string, string> = {};
   const colourNames: string[] = [];
   if (args.chosenColorName) colourNames.push(args.chosenColorName);
-  // Always include the chosen colour under its own name if we know it —
-  // the main previewPath IS the chosen-colour composite, so no probe
-  // needed and it's always present.
+  // The row's colour is the one the shopper saved. A later swatch change
+  // updates colorId and writes a slugged file; the original previewPath
+  // stays the generate-time shirt. Prefer the slugged file so the name
+  // and the pixels are the same colour.
   if (args.chosenColorName) {
     try {
+      const slugged = myPetPreviewPathForColor(args.renderId, args.chosenColorName);
+      const sluggedExists = await myPetObjectExists(slugged).catch(() => false);
       map[args.chosenColorName] = await signedMyPetUrl(
-        args.chosenPreviewPath,
+        sluggedExists ? slugged : args.chosenPreviewPath,
         STOREFRONT_PREVIEW_TTL_SECONDS,
       );
     } catch (err) {

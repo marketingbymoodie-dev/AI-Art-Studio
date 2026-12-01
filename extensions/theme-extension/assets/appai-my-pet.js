@@ -289,10 +289,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       sizeName: size,
     }).catch(function () {});
   }
-  // Make renderId active and remember the colour and size on screen.
-  // Opening a design keeps the swatch the shopper already selected, so the
-  // saved colour is that swatch, not the colour from when it was generated.
-  // Size is whatever they have actually picked, or blank.
+  // Make renderId active and remember the colour and size being shown.
+  // The colour is this design's saved colour, or a swatch the shopper just
+  // moved. Size is whatever they have actually picked, or blank.
   function activateStoredDesign(shopifyProductId, renderId, jobId, fallbackColor, fallbackSize) {
     var prev = readStoredRecord(shopifyProductId) || {};
     var choices = choicesFromRecord(prev);
@@ -1922,6 +1921,21 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (key === 'sport grey' || key === 'light grey') return ['sport grey', 'light grey'];
       return key ? [key] : [];
     }
+    function optionForColour(colorName) {
+      if (!colorName) return '';
+      var colours = allColorOptions(root);
+      var groups = colourAliasGroup(colorName);
+      var c;
+      var g;
+      for (c = 0; c < colours.length; c++) if (namesMatch(colours[c], colorName)) return colours[c];
+      for (c = 0; c < colours.length; c++) {
+        var optionGroups = colourAliasGroup(colours[c]);
+        for (g = 0; g < groups.length; g++) {
+          if (optionGroups.indexOf(groups[g]) !== -1) return colours[c];
+        }
+      }
+      return colorName;
+    }
     function urlForColourMap(map, colour) {
       if (!map || !colour) return '';
       if (map[colour]) return map[colour];
@@ -2202,12 +2216,23 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return '#' + hex(m[1]) + hex(m[2]) + hex(m[3]);
     }
 
+    function designColourName(item) {
+      if (!item) return '';
+      // The list row is the colour last saved for this design. A swatch
+      // change writes that row immediately. The stored choice covers a
+      // design the list has not named yet.
+      if (item.colorName) return item.colorName;
+      var saved = storedChoiceFor(shopifyProductId, item.renderId);
+      return saved.colorName || '';
+    }
+
     function designLabelPair(item) {
       var saved = storedChoiceFor(shopifyProductId, item.renderId);
       var active = item.renderId === state.renderId;
-      // The row follows the swatch on screen. A stored "Dark Heather" label
-      // from generate was still being read after the shopper moved to White.
-      var color = currentColourName() || saved.colorName || item.colorName || '';
+      var savedColour = designColourName(item);
+      // The open design follows the swatch. Every other design keeps the
+      // colour it was saved in, so its thumbnail is not the shirt on screen.
+      var color = active ? (currentColourName() || savedColour) : savedColour;
       // The generate row used to store the form's default size (S) when the
       // shopper had not picked one. Only a size they picked is labelled.
       var size = active ? currentSizeName() : (saved.sizeName || '');
@@ -2265,6 +2290,22 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       preloadUrl(url);
     }
 
+    function previewFileSlug(url) {
+      var file = String(url || '').split('?')[0].split('/').pop() || '';
+      try { file = decodeURIComponent(file); } catch (e) {}
+      var match = file.toLowerCase().match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-([a-z0-9-]+))?\.png/);
+      return match ? (match[1] || 'base') : '';
+    }
+
+    function urlMatchesColour(url, colorName) {
+      var slug = previewFileSlug(url);
+      var want = String(colorName || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      if (!slug || !want || slug === 'base') return false;
+      if (slug === want) return true;
+      var grey = slug === 'sport-grey' || slug === 'light-grey';
+      return grey && (want === 'sport-grey' || want === 'light-grey');
+    }
+
     function listedThumbUrl(renderId, colour) {
       if (!renderId || !colour) return '';
       var hit = state.listedThumbs && state.listedThumbs[listedThumbKey(renderId, colour)];
@@ -2290,8 +2331,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var active = item.renderId === state.renderId;
         var name = 'Design ' + (i + 1);
         var pair = designLabelPair(item);
-        var savedChoice = storedChoiceFor(shopifyProductId, item.renderId);
-        var labelColour = currentColourName() || savedChoice.colorName || item.colorName || '';
+        var savedColour = designColourName(item);
+        var labelColour = active ? (currentColourName() || savedColour) : savedColour;
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'appai-my-pet-designs__thumb';
@@ -2744,7 +2785,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       // The generation file belongs to res.colorName only. Using it while
       // another swatch is selected painted the white shirt under a grey label.
       var colour = colourOverride || currentColourName() || currentInlineColour() || '';
-      if (colour && res.colorName && namesMatch(res.colorName, colour) && res.previewUrl && !previewUrlForColour(colour)) {
+      if (colour && res.colorName && namesMatch(res.colorName, colour) && res.previewUrl && urlMatchesColour(res.previewUrl, colour) && !previewUrlForColour(colour)) {
         state.previewUrlByColor[colour] = res.previewUrl;
       }
       var activationUrl = colour ? (previewUrlForColour(colour) || listedThumbUrl(state.renderId, colour) || '') : '';
@@ -2808,7 +2849,17 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!t || t.token !== token || !url) return;
       t.url = url;
       if (colorName) t.colour = colorName;
+      // A swatch tapped while the cover is up has to replace the colour the
+      // cover was opened with. Leaving swapped set kept the previous shirt.
+      t.swapped = false;
       scheduleTransitionSwap(token);
+    }
+
+    function rememberDesignColour(renderId, colorName) {
+      if (!renderId || !colorName || !state.designs) return;
+      for (var i = 0; i < state.designs.length; i++) {
+        if (state.designs[i] && state.designs[i].renderId === renderId) state.designs[i].colorName = colorName;
+      }
     }
 
     function selectListedDesign(item, fromTarget) {
@@ -2829,10 +2880,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       cancelDesignHover(false);
       if (!isDesignSheet()) closeDesigns();
       var saved = storedChoiceFor(shopifyProductId, item.renderId);
-      // Opening a design keeps the swatch and size already on screen and
-      // paints this artwork on that colour. It does not move the swatch back
-      // to the colour from generate, and it does not check a size.
-      var colorName = currentColourName();
+      // Paint this design in the colour it was saved in. The swatch moves
+      // with it. A size the shopper has not picked stays unchecked.
+      var colorName = designColourName(item) || currentColourName();
+      if (colorName && state.selectColourOnly) colorName = state.selectColourOnly(colorName) || colorName;
       var sizeName = currentSizeName();
       if (colorName) noteColourSelection(colorName, false);
       var same = item.renderId === state.renderId
@@ -2877,7 +2928,12 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
       state.renderId = item.renderId;
       var cachedNow = readResolveCache(item.renderId);
-      var thumbNow = colorName ? (listedThumbUrl(item.renderId, colorName) || '') : '';
+      var listedNow = colorName ? (listedThumbUrl(item.renderId, colorName) || '') : '';
+      if (listedNow && !urlMatchesColour(listedNow, colorName)) listedNow = '';
+      var savedFile = '';
+      if (colorName && namesMatch(colorName, item.colorName || '')) savedFile = item.heroUrl || item.thumbnailUrl || '';
+      if (savedFile && !urlMatchesColour(savedFile, colorName)) savedFile = '';
+      var thumbNow = listedNow || savedFile || '';
       if (cachedNow && cachedNow.previewUrl) {
         state.previewUrlByColor = (cachedNow.previewUrlsByColor && typeof cachedNow.previewUrlsByColor === 'object')
           ? Object.assign({}, cachedNow.previewUrlsByColor)
@@ -2913,9 +2969,14 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           if (token && token === designSwitchToken) endDesignTransition(token, 'resolve-failed');
           return;
         }
-        activateStoredDesign(shopifyProductId, item.renderId, res.jobId || item.jobId, colorName, sizeName);
-        state.designSwitchColour = colorName || '';
-        state.designSwitchSize = sizeName || '';
+        // A swatch tapped after this click wins over the colour captured
+        // when the design was opened. Resolve must not paint the old shirt.
+        var colourNow = state.selectedColour || currentColourName() || colorName;
+        var sizeNow = currentSizeName();
+        activateStoredDesign(shopifyProductId, item.renderId, res.jobId || item.jobId, colourNow, sizeNow);
+        rememberDesignColour(item.renderId, colourNow);
+        state.designSwitchColour = colourNow || '';
+        state.designSwitchSize = sizeNow || '';
         if (state.designTransition && state.designTransition.token === token) {
           state.designTransition.colour = state.designSwitchColour;
           state.designTransition.sizeName = state.designSwitchSize;
@@ -2927,7 +2988,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           'stored size=' + (saved.sizeName || '(none)'),
           'selected colour=' + (selectedColour || '(none)'),
           'selected size=' + (selectedSize || '(none)'));
-        showResolvedDesign(res, state.designSwitchColour || selectedColour, true);
+        showResolvedDesign(res, colourNow || state.designSwitchColour || selectedColour, true);
         if (designsPop && !designsPop.hidden) fillDesigns(state.designs || []);
         revealHeroAboveSheet();
       }).catch(function () {
@@ -3116,6 +3177,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     // can't buy the stock design during the wait.
     (function restoreStoredRender() {
       state.applyExactVariant = applyExactVariant;
+      state.selectColourOnly = selectColourOnly;
       var stored = readStoredRender(shopifyProductId);
       if (!stored || !stored.renderId) return;
       if (stored.reverted || revertedFlagOn(shopifyProductId)) {
@@ -3264,6 +3326,30 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         radio.setAttribute('data-current-checked', 'true');
       }
 
+      // Check this colour and leave size alone. Dispatching change reloads
+      // the gallery and can check a size the shopper never picked.
+      function selectColourOnly(colorName) {
+        if (!colorName) return '';
+        var color = optionForColour(colorName);
+        var picker = productPicker();
+        var radio = findKindRadio(picker, 'colour', color, true);
+        if (!radio) {
+          noteColourSelection(color, false);
+          return color;
+        }
+        if (radio.checked && sameOption(radio.value, color)) {
+          noteColourSelection(radio.value, false);
+          return radio.value;
+        }
+        holdPageScroll(function () {
+          window.__appaiSelectingDefaultSize = true;
+          try { markRadio(radio, null); }
+          finally { window.__appaiSelectingDefaultSize = false; }
+        });
+        noteColourSelection(radio.value || color, true);
+        return radio.value || color;
+      }
+
       function applyExactVariant(colorName, sizeName) {
         if (!colorName) return null;
         if (!sizeName && window.__appaiRequireSize && !window.__appaiSizeChosen) return colorName;
@@ -3323,9 +3409,12 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
       function selectRestoredVariant(storedRender, res) {
         if (window.__appaiVariantOnLoad) return restoredColour();
-        var color = (storedRender && storedRender.colorName) || (res && res.colorName) || '';
+        var color = (res && res.colorName) || (storedRender && storedRender.colorName) || '';
         var size = (storedRender && storedRender.sizeName) || '';
-        if (!size) return color || restoredColour();
+        if (!size) {
+          if (color) selectColourOnly(color);
+          return color || restoredColour();
+        }
         if (!color) return applyExactVariant(restoredColour(), size) || restoredColour();
         var pair = resolveSavedCombo(root, color, size);
         if (pair && pair.swapped) showSwapToast(pair);
@@ -4964,7 +5053,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!colorName) return null;
       // Never borrow another colour's file. That painted Military Green with
       // the previous white composite while the label already said the new colour.
-      return urlForColourMap(state.previewUrlByColor, colorName) || null;
+      // An unsuffixed generate file is only one colour. Using it for a colour
+      // the shopper saved later left the old shirt under the new name.
+      var url = urlForColourMap(state.previewUrlByColor, colorName) || null;
+      if (url && !urlMatchesColour(url, colorName)) return null;
+      return url;
     }
 
     function looksLikeThumb(img) {
@@ -5780,7 +5873,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var surface = logCapture('swatch', event);
         if (surface === 'main-image' || surface === 'zoom-chrome' || surface === 'zoom-thumb') return;
         if (window.__appaiSelectingDefaultSize) return;
-        if (designTransitionActive()) return;
         if (!state.inlineApplied || !state.renderId) return;
         var hit = event.target && event.target.closest
           ? event.target.closest('button.slideshow-controls__thumbnail, button.dialog-thumbnails-list__thumbnail')
@@ -5854,6 +5946,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), event.type === 'click' ? 'colour-click' : 'colour-change');
         } else if (event.type === 'click' && intent.kind === 'size') {
           writeStoredVariantChoice(shopifyProductId, state.selectedColour || colorName, intent.sizeName || '', 'size-click');
+        }
+        if (intent.kind === 'color') rememberDesignColour(state.renderId, colorName);
+        if (intent.kind === 'color' && designTransitionActive() && state.designTransition) {
+          var pinned = previewUrlForColour(colorName) || url || '';
+          state.designTransition.colour = colorName;
+          if (pinned) pinDesignTransitionUrl(state.designTransition.token, colorName, pinned);
+          else state.designTransition.url = '';
         }
         if (designsPop && !designsPop.hidden) fillDesigns(state.designs || []);
         scheduleShadowWarm(intent.kind === 'size' ? 'size' : 'colour', {
@@ -8083,17 +8182,47 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return url;
     }
 
+    function colourShownOnHero() {
+      var hero = null;
+      try { hero = resolveActiveHero(); } catch (e) { return ''; }
+      if (!hero) return '';
+      var src = String(hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '');
+      if (!src || isCatalogCdn(src)) return '';
+      var map = state.previewUrlByColor || {};
+      var keys = Object.keys(map);
+      var matches = [];
+      for (var i = 0; i < keys.length; i++) {
+        if (map[keys[i]] && urlsMatch(src, map[keys[i]])) matches.push(keys[i]);
+      }
+      if (!matches.length) return '';
+      var checked = checkedProductOption('colour');
+      var iMatch;
+      for (iMatch = 0; iMatch < matches.length; iMatch++) if (namesMatch(matches[iMatch], checked)) return matches[iMatch];
+      for (iMatch = 0; iMatch < matches.length; iMatch++) if (namesMatch(matches[iMatch], state.selectedColour || '')) return matches[iMatch];
+      var colours = allColorOptions(root);
+      for (iMatch = 0; iMatch < matches.length; iMatch++) {
+        for (var c = 0; c < colours.length; c++) {
+          if (namesMatch(colours[c], matches[iMatch])) return colours[c];
+        }
+      }
+      return matches[0];
+    }
+
     function atcSelection() {
+      var shown = '';
+      try { shown = colourShownOnHero(); } catch (e) { shown = ''; }
       if (window.__appaiRequireSize && !window.__appaiSizeChosen) {
-        return { catalogId: '', colour: currentColourName() || '', sizeName: '' };
+        return { catalogId: '', colour: shown || currentColourName() || '', sizeName: '' };
       }
       var size = currentSizeName();
-      var checked = checkedProductOption('colour');
-      var colour = (state.inlineApplied && !state.reverted && state.selectedColour)
+      var colour = shown || ((state.inlineApplied && !state.reverted && state.selectedColour)
         ? state.selectedColour
-        : (currentColourName() || '');
+        : (currentColourName() || ''));
+      colour = optionForColour(colour);
+      // The shirt on screen is the colour that goes in the cart. A radio
+      // still sitting on the previous colour must not blank that variant
+      // or send the previous colour.
       var variant = findExactVariant(root, colour || null, size || null);
-      if (variant && colour && checked && !namesMatch(checked, colour)) variant = null;
       if (!variant || variant.id == null) {
         return { catalogId: '', colour: colour || '', sizeName: size || '' };
       }
