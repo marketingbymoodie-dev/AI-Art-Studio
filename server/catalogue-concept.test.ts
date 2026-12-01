@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { PETPOSTEROUS_STYLES } from "@shared/packs/petposterous";
 import { selectRenderer } from "./generation-providers";
 import { compressPrompt } from "./replit_integrations/image/client";
-import { assembleCatalogueConceptPrompt, catalogueApparelPlan, parseCatalogueConceptInput } from "./catalogue-concept";
+import { assembleCatalogueConceptPrompt, catalogueApparelPlan, catalogueConceptEstimateUsd, parseCatalogueConceptInput } from "./catalogue-concept";
+import { CATALOGUE_REFERENCE_IMAGE_TOKENS } from "@shared/catalogueConcept";
 
 const input = {
   concept: "The dog has taken the whole bed and left the person on the edge.",
@@ -45,6 +46,7 @@ describe("catalogue concept apparel plan", () => {
     expect(assembled.prompt).toContain("I LIVE HERE");
     expect(assembled.prompt).not.toContain("#FF00FF");
     expect(assembled.prompt).not.toContain("RELATIONSHIP:");
+    expect(assembled.prompt).not.toContain("REFERENCE USE");
     const again = compressPrompt(assembled.prompt, true, false, null, false, "3:4", false, true, true, true);
     expect(again).toBe(assembled.prompt);
   });
@@ -52,5 +54,27 @@ describe("catalogue concept apparel plan", () => {
   it("rejects a fifth draw and a humour that is a concept framework", () => {
     expect(() => parseCatalogueConceptInput({ ...input, draws: 5 })).toThrow(/1 to 4/);
     expect(() => parseCatalogueConceptInput({ ...input, humor: "pp-sleep-warfare" })).toThrow(/humour/i);
+  });
+
+  it("keeps a text-only draw unchanged and folds a reference into the prompt and the quote", () => {
+    expect(parseCatalogueConceptInput(input).referenceImages).toEqual([]);
+    expect(parseCatalogueConceptInput(input).referenceUse).toBeNull();
+    const png = "data:image/png;base64,aaaa";
+    expect(() => parseCatalogueConceptInput({ ...input, referenceImages: [png, png, png, png], referenceUse: "style" })).toThrow(/3/);
+    expect(() => parseCatalogueConceptInput({ ...input, referenceImages: [png] })).toThrow(/how to use/);
+    expect(parseCatalogueConceptInput({ ...input, referenceImages: [png], referenceUse: "starting" }).referenceUse).toBe("starting");
+
+    const seed = PETPOSTEROUS_STYLES[0]?.generationModel ?? null;
+    const plain = assembleCatalogueConceptPrompt(input, seed);
+    const withRef = assembleCatalogueConceptPrompt({ ...input, referenceUse: "composition", referenceImages: [png] }, seed);
+    expect(withRef.prompt).toContain("REFERENCE USE — MATCH COMPOSITION");
+    expect(withRef.prompt).toContain("Image 1: merchant reference.");
+    expect(withRef.prompt).not.toContain(png);
+    const textOnly = catalogueConceptEstimateUsd(plain.prompt, plain.path, 0);
+    const quoted = catalogueConceptEstimateUsd(plain.prompt, plain.path, 1);
+    const withImage = catalogueConceptEstimateUsd(withRef.prompt, withRef.path, 1);
+    expect(quoted - textOnly).toBeCloseTo((CATALOGUE_REFERENCE_IMAGE_TOKENS * plain.path.renderer.pricing.imageInPerM) / 1_000_000, 6);
+    expect(withImage - textOnly).toBeGreaterThan(0.008192);
+    expect(withImage - textOnly).toBeLessThan(0.01);
   });
 });

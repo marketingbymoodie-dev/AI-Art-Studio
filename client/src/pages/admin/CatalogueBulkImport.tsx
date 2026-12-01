@@ -15,6 +15,7 @@ import {
 import { PETPOSTEROUS_ART_STYLE_LAUNCH, petposterousArtStyle } from "@shared/petposterousArtStyles";
 import { PETPOSTEROUS_CONCEPT_FRAMEWORKS } from "@shared/petposterousCreative";
 import { formatCatalogueSpend } from "@shared/cataloguePublish";
+import { CATALOGUE_CONCEPT_MAX_REFERENCES, CATALOGUE_REFERENCE_USES, type CatalogueReferenceUse } from "@shared/catalogueConcept";
 import { apiFetch } from "@/lib/queryClient";
 import AdminLayout from "@/components/admin-layout";
 import { Button } from "@/components/ui/button";
@@ -85,7 +86,23 @@ type ConceptOptions = {
   humors?: Array<{ id: string; label: string }>;
   looks?: Array<{ id: string; label: string }>;
   aspects?: string[];
+  maxReferenceImages?: number;
+  referenceUses?: Array<{ id: CatalogueReferenceUse; label: string }>;
 };
+
+type ConceptCreated = {
+  id: string;
+  studioPath: string;
+  estimatedCostUsd: number | null;
+  actualCostUsd: number | null;
+  prompt: string;
+  artworkUrl?: string;
+  referenceUrls?: string[];
+  backgroundMethod?: "model" | "removed";
+  removalCostUsd?: number | null;
+};
+
+type ReferenceFile = { id: string; url: string; file: File };
 
 function ConceptDesign({ onCreated }: { onCreated: (path: string) => void }) {
   const [options, setOptions] = useState<ConceptOptions | null>(null);
@@ -98,10 +115,14 @@ function ConceptDesign({ onCreated }: { onCreated: (path: string) => void }) {
   const [garment, setGarment] = useState<"light" | "dark">("light");
   const [aspect, setAspect] = useState("3:4");
   const [draws, setDraws] = useState(1);
+  const [references, setReferences] = useState<ReferenceFile[]>([]);
+  const [referenceUse, setReferenceUse] = useState<CatalogueReferenceUse>("style");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<{ model: string; error: string; created: Array<{ id: string; studioPath: string; estimatedCostUsd: number | null; actualCostUsd: number | null; prompt: string }> } | null>(null);
+  const [result, setResult] = useState<{ model: string; error: string; created: ConceptCreated[] } | null>(null);
   const lock = useRef(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const referencesRef = useRef<ReferenceFile[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -111,10 +132,44 @@ function ConceptDesign({ onCreated }: { onCreated: (path: string) => void }) {
     }).catch(() => undefined);
     return () => {
       cancelled = true;
+      for (const image of referencesRef.current) URL.revokeObjectURL(image.url);
     };
   }, []);
 
   if (!options?.enabled) return null;
+
+  const maxReferences = options.maxReferenceImages || CATALOGUE_CONCEPT_MAX_REFERENCES;
+  const referenceUses = options.referenceUses?.length ? options.referenceUses : [...CATALOGUE_REFERENCE_USES];
+
+  function rememberReferences(next: ReferenceFile[]) {
+    referencesRef.current = next;
+    setReferences(next);
+  }
+
+  function addReferenceFiles(list: File[]) {
+    const room = maxReferences - referencesRef.current.length;
+    const accepted = list.filter((file) => /image\/(png|jpeg|webp)/.test(file.type)).slice(0, Math.max(0, room));
+    if (!accepted.length) {
+      if (list.length) setError(referencesRef.current.length >= maxReferences ? `Use up to ${maxReferences} reference images.` : "Use a PNG, JPG, or WebP.");
+      return;
+    }
+    const tooBig = accepted.find((file) => file.size > 12 * 1024 * 1024);
+    if (tooBig) {
+      setError("Each reference image must be 12 MB or smaller.");
+      return;
+    }
+    setError("");
+    rememberReferences([
+      ...referencesRef.current,
+      ...accepted.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) })),
+    ]);
+  }
+
+  function removeReference(id: string) {
+    const image = referencesRef.current.find((item) => item.id === id);
+    if (image) URL.revokeObjectURL(image.url);
+    rememberReferences(referencesRef.current.filter((item) => item.id !== id));
+  }
 
   async function generate() {
     if (lock.current) return;
@@ -124,6 +179,9 @@ function ConceptDesign({ onCreated }: { onCreated: (path: string) => void }) {
     setError("");
     setResult(null);
     try {
+      const referenceImages = referencesRef.current.length
+        ? await Promise.all(referencesRef.current.map((image) => fileToDataUrl(image.file)))
+        : [];
       const res = await apiFetch("/api/platform/catalogue-studio/concept", {
         method: "POST",
         body: JSON.stringify({
@@ -137,6 +195,7 @@ function ConceptDesign({ onCreated }: { onCreated: (path: string) => void }) {
           garment,
           aspect,
           draws,
+          ...(referenceImages.length ? { referenceImages, referenceUse } : {}),
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -156,7 +215,7 @@ function ConceptDesign({ onCreated }: { onCreated: (path: string) => void }) {
       <h2 className="text-sm font-medium">New design from concept</h2>
       <p className="text-xs text-muted-foreground">
         {options.model ? `Model ${options.model}. ` : ""}
-        Each draw is a pending candidate. Nothing is published. Estimated is the text-input quote. Actual is the provider usage total, including the image.
+        Each draw is a pending candidate. Nothing is published. Estimated is the text-input quote{references.length ? ", plus the reference images" : ""}. Actual is the provider usage total, including the image{references.length ? " and any background removal" : ""}.
       </p>
       <label className="block text-xs">
         Concept
@@ -209,6 +268,48 @@ function ConceptDesign({ onCreated }: { onCreated: (path: string) => void }) {
           Draws
           <input className="mt-1 h-8 w-full rounded border bg-background px-2" type="number" min={1} max={4} value={draws} onChange={(e) => setDraws(Math.min(4, Math.max(1, Number(e.target.value) || 1)))} />
         </label>
+        <label className="block text-xs">
+          Reference use
+          <select className="mt-1 h-8 w-full rounded border bg-background px-2" value={referenceUse} onChange={(e) => setReferenceUse(e.target.value as CatalogueReferenceUse)} data-testid="catalogue-concept-reference-use">
+            {referenceUses.map((row) => <option key={row.id} value={row.id}>{row.label}</option>)}
+          </select>
+        </label>
+      </div>
+      <div
+        className="rounded border border-dashed p-3 text-xs"
+        data-testid="catalogue-concept-reference-drop"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          addReferenceFiles([...event.dataTransfer.files]);
+        }}
+      >
+        <p>Reference image, optional. PNG, JPG, or WebP. Up to {maxReferences}.</p>
+        <button type="button" className="mt-2 underline" onClick={() => fileInput.current?.click()}>Choose images</button>
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          className="hidden"
+          data-testid="catalogue-concept-reference"
+          onChange={(event) => {
+            addReferenceFiles([...(event.target.files || [])]);
+            event.target.value = "";
+          }}
+        />
+        {references.length ? (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {references.map((image) => (
+              <div key={image.id} className="relative">
+                <img src={image.url} alt="" className="h-16 w-16 rounded bg-[#808080] object-contain" />
+                <button type="button" className="absolute right-0 top-0 rounded bg-background p-0.5" aria-label="Remove reference image" onClick={() => removeReference(image.id)}>
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </div>
       <Button type="button" size="sm" disabled={busy} onClick={() => void generate()}>
         {busy ? "Generating" : `Generate ${draws} ${draws === 1 ? "draw" : "draws"}`}
@@ -220,9 +321,16 @@ function ConceptDesign({ onCreated }: { onCreated: (path: string) => void }) {
           {result.error ? <p>{result.error}</p> : null}
           {result.created.map((row, index) => (
             <div key={row.id}>
+              <div className="flex flex-wrap items-start gap-2">
+                {(row.referenceUrls || []).map((url) => (
+                  <img key={url} src={url} alt="Reference" className="h-24 w-24 rounded bg-[#808080] object-contain" />
+                ))}
+                {row.artworkUrl ? <img src={row.artworkUrl} alt={`Draw ${index + 1}`} className="h-24 w-24 rounded bg-[#808080] object-contain" /> : null}
+              </div>
               <p>
                 Draw {index + 1}: estimated {row.estimatedCostUsd == null ? "—" : formatCatalogueSpend(row.estimatedCostUsd)}
                 {" · "}actual {row.actualCostUsd == null ? "—" : formatCatalogueSpend(row.actualCostUsd)}
+                {row.backgroundMethod === "removed" ? ` · background removal ${row.removalCostUsd == null ? "—" : formatCatalogueSpend(row.removalCostUsd)}` : row.backgroundMethod === "model" ? " · background from the model" : ""}
                 {" · "}
                 <Link href={row.studioPath}>Open</Link>
               </p>

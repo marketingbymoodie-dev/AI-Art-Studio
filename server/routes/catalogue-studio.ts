@@ -10,6 +10,7 @@ import {
   catalogueConceptShopAllowed,
   createCatalogueConcepts,
   liveApparelGenerationModel,
+  presentCatalogueConceptGeneration,
   redrawCatalogueConcept,
 } from "../catalogue-concept";
 import { catalogueMyPetTestArtworkPath, runCatalogueMyPetTest } from "../catalogue-my-pet-test";
@@ -647,7 +648,7 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
           darknessLevel: stored.darknessLevel,
           filename,
         },
-        generation: fixture || !stored ? null : parseCatalogueConceptGeneration(stored.generation),
+        generation: fixture || !stored ? null : await presentCatalogueConceptGeneration(stored.generation),
         conceptEnabled: catalogueConceptShopAllowed(req.shopDomain),
         myPetTestEnabled: catalogueConceptShopAllowed(req.shopDomain),
         publishPrefs: fixture || !stored ? null : {
