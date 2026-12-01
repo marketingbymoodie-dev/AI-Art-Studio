@@ -65,6 +65,8 @@ describe("Replicate background removal client", () => {
     expect(result).toEqual({
       id: "bria-prediction",
       url: "data:image/png;base64,AQID",
+      provider: "bria",
+      costUsd: 0.018,
     });
   });
 
@@ -114,7 +116,7 @@ describe("Replicate background removal client", () => {
     const result = await removeBackground({ imageBuffer: Buffer.from([9, 8, 7]) });
 
     expect(versions.length).toBe(2);
-    expect(result.url).toBe("data:image/png;base64,BAUG");
+    expect(result).toMatchObject({ url: "data:image/png;base64,BAUG", provider: "851labs", costUsd: 0.00048 });
   });
 });
 

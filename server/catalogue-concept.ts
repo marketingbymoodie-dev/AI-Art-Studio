@@ -9,9 +9,14 @@ import { randomUUID } from "crypto";
 import { and, eq, like } from "drizzle-orm";
 import {
   CATALOGUE_CONCEPT_ASPECTS,
+  CATALOGUE_CONCEPT_MAX_REFERENCES,
+  CATALOGUE_REFERENCE_IMAGE_TOKENS,
+  CATALOGUE_REFERENCE_USES,
+  catalogueReferenceInstruction,
   parseCatalogueConceptGeneration,
   type CatalogueConceptDraw,
   type CatalogueConceptGeneration,
+  type CatalogueReferenceUse,
 } from "@shared/catalogueConcept";
 import { resolveStyleGenerationForProduct } from "@shared/decorBackgroundFill";
 import { PETPOSTEROUS_CATALOGUE_SHOP, PETSTAGE_CATALOGUE_SHOP, catalogueShopDomain } from "@shared/operatorCatalogue";
@@ -23,16 +28,20 @@ import { countPunchlineWords } from "@shared/stylePackProfiles";
 import { db } from "./db";
 import { recordGenerationEvent } from "./generation-events";
 import {
+  readCredential,
   resolveGenerationPlan,
   selectRenderer,
   styleGenForPlan,
   type DirectOpenAIImagePath,
   type GenerationPlan,
 } from "./generation-providers";
-import { writeLibraryObject } from "./mockup-library-store";
+import { writeLibraryObject, readLibraryObject, signedLibraryUrl } from "./mockup-library-store";
 import { packLayersForCompose, type PackGenerationContext } from "./pack-generation";
 import { isOwnerShopDomain } from "./platformAdmin";
 import { compressPrompt, generateImageBase64 } from "./replit_integrations/image/client";
+import { estimateOpenAIImageCostUsd, ProviderRequestError, renderOpenAIImage } from "./openai-image-client";
+import { bufferFromRemoveBgResult, removeBackground } from "./replicate-bg-remover";
+import sharp from "sharp";
 
 export type CatalogueConceptInput = {
   concept: string;
@@ -44,6 +53,8 @@ export type CatalogueConceptInput = {
   garment: "light" | "dark";
   aspect: string;
   draws: number;
+  referenceUse: CatalogueReferenceUse | null;
+  referenceImages: string[];
 };
 
 export type CatalogueConceptCreated = {
@@ -53,6 +64,10 @@ export type CatalogueConceptCreated = {
   prompt: string;
   estimatedCostUsd: number | null;
   actualCostUsd: number | null;
+  artworkUrl?: string;
+  referenceUrls?: string[];
+  backgroundMethod?: "model" | "removed";
+  removalCostUsd?: number | null;
 };
 
 const inflight = new Map<string, Promise<unknown>>();
@@ -79,6 +94,8 @@ export function parseCatalogueConceptInput(body: unknown): CatalogueConceptInput
   const garment = row.garment === "dark" ? "dark" : row.garment === "light" ? "light" : "";
   const aspect = clip(row.aspect, 8) || "3:4";
   const draws = Math.round(Number(row.draws));
+  const referenceImages = parseReferenceImages(row.referenceImages);
+  const referenceUse = parseReferenceUse(row.referenceUse);
   if (!concept) throw new Error("Write the concept.");
   if (!species) throw new Error("Write the species.");
   if (!PETPOSTEROUS_PROMPT_PROFILE.humorOptions.some((option) => option.id === humor)) {
@@ -95,7 +112,58 @@ export function parseCatalogueConceptInput(body: unknown): CatalogueConceptInput
   if (garment !== "light" && garment !== "dark") throw new Error("Choose a light or dark garment.");
   if (!(CATALOGUE_CONCEPT_ASPECTS as readonly string[]).includes(aspect)) throw new Error("Choose an aspect.");
   if (!Number.isInteger(draws) || draws < 1 || draws > 4) throw new Error("Choose 1 to 4 draws.");
-  return { concept, species, humor, look: look.id, wordsMode, exactWords: wordsMode === "exact" ? exactWords : "", garment, aspect, draws };
+  if (referenceImages.length && !referenceUse) throw new Error("Choose how to use the reference image.");
+  return {
+    concept,
+    species,
+    humor,
+    look: look.id,
+    wordsMode,
+    exactWords: wordsMode === "exact" ? exactWords : "",
+    garment,
+    aspect,
+    draws,
+    referenceUse: referenceImages.length ? referenceUse : null,
+    referenceImages,
+  };
+}
+
+function parseReferenceUse(value: unknown): CatalogueReferenceUse | null {
+  return CATALOGUE_REFERENCE_USES.some((row) => row.id === value) ? (value as CatalogueReferenceUse) : null;
+}
+
+function parseReferenceImages(value: unknown): string[] {
+  if (value == null) return [];
+  if (!Array.isArray(value)) throw new Error("Reference images must be a list.");
+  if (value.length > CATALOGUE_CONCEPT_MAX_REFERENCES) {
+    throw new Error(`Use up to ${CATALOGUE_CONCEPT_MAX_REFERENCES} reference images.`);
+  }
+  return value.map((item, index) => {
+    const url = String(item || "");
+    if (!/^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(url)) {
+      throw new Error(`Reference image ${index + 1} must be a PNG, JPG, or WebP.`);
+    }
+    return url;
+  });
+}
+
+export async function prepareCatalogueReferences(dataUrls: string[]): Promise<Array<{ dataUrl: string; png: Buffer }>> {
+  const prepared = [];
+  for (const [index, dataUrl] of dataUrls.entries()) {
+    const encoded = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    const source = Buffer.from(encoded, "base64");
+    if (!source.length || source.length > 12 * 1024 * 1024) {
+      throw new Error(`Reference image ${index + 1} must be 12 MB or smaller.`);
+    }
+    let png: Buffer;
+    try {
+      png = await sharp(source).rotate().resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true }).png().toBuffer();
+    } catch {
+      throw new Error(`Reference image ${index + 1} could not be read.`);
+    }
+    prepared.push({ dataUrl: `data:image/png;base64,${png.toString("base64")}`, png });
+  }
+  return prepared;
 }
 
 /** Apparel plan for a style generation_model, using the same resolver as the storefront. */
@@ -212,8 +280,11 @@ export function assembleCatalogueConceptPrompt(input: CatalogueConceptInput, gen
   }),
     "",
   );
+  const withReference = input.referenceImages?.length && input.referenceUse
+    ? `${wrapped}\n\n${catalogueReferenceInstruction(input.referenceUse, input.referenceImages.length)}`
+    : wrapped;
   const prompt = compressPrompt(
-    wrapped,
+    withReference,
     true,
     false,
     null,
@@ -224,12 +295,14 @@ export function assembleCatalogueConceptPrompt(input: CatalogueConceptInput, gen
     true,
     true,
   );
-  return { prompt, wrapped, model: selectRenderer(path).model, plan, path };
+  return { prompt, wrapped: withReference, model: selectRenderer(path).model, plan, path };
 }
 
-function textEstimateUsd(prompt: string, path: DirectOpenAIImagePath): number {
-  const tokens = Math.max(1, Math.ceil(prompt.length / 4));
-  const usd = (tokens * path.renderer.pricing.textInPerM) / 1_000_000;
+export function catalogueConceptEstimateUsd(prompt: string, path: DirectOpenAIImagePath, referenceCount = 0): number {
+  const textTokens = Math.max(1, Math.ceil(prompt.length / 4));
+  const imageTokens = Math.max(0, referenceCount) * CATALOGUE_REFERENCE_IMAGE_TOKENS;
+  const pricing = path.renderer.pricing;
+  const usd = (textTokens * pricing.textInPerM + imageTokens * pricing.imageInPerM) / 1_000_000;
   return Math.round(usd * 1e6) / 1e6;
 }
 
@@ -271,6 +344,7 @@ async function renderOne(
   generationModel: string | null,
 ): Promise<{ draw: CatalogueConceptDraw; model: string; plan: GenerationPlan }> {
   const assembled = assembleCatalogueConceptPrompt(input, generationModel);
+  const refs = input.referenceImages || [];
   const started = Date.now();
   let result: Awaited<ReturnType<typeof generateImageBase64>>;
   try {
@@ -278,6 +352,7 @@ async function renderOne(
       prompt: assembled.wrapped,
       aspectRatio: input.aspect,
       isApparel: true,
+      inputImageUrl: refs.length ? refs : undefined,
       generationModel: styleGenForPlan(
         resolveStyleGenerationForProduct({ generationModel, generationQuality: "medium" }, "apparel", { isApparel: true }),
         assembled.plan,
@@ -287,44 +362,102 @@ async function renderOne(
       layered: true,
       packLayered: true,
       transparencyCheck: "enforce",
+      returnOpaque: refs.length > 0,
       generationPlan: assembled.plan,
     });
   } catch (err) {
-    void recordGenerationEvent(
-      {
-        kind: "image",
-        route: "catalogue-concept",
-        shopDomain: shop,
-        experienceProfile: PETPOSTEROUS_PROFILE_KEY,
-        stylePack: PETPOSTEROUS_PACK_SLUG,
-        productFamily: "apparel",
-        visualSystem: input.look,
-        plan: assembled.plan,
-      },
-      { success: false, durationMs: Date.now() - started, error: err },
-    );
-    throw err;
+    if (refs.length && err instanceof ProviderRequestError && err.category === "transparency_rejected") {
+      result = await opaqueReferenceEdit(assembled, input.aspect, refs);
+    } else {
+      void recordGenerationEvent(
+        {
+          kind: "image",
+          route: "catalogue-concept",
+          shopDomain: shop,
+          experienceProfile: PETPOSTEROUS_PROFILE_KEY,
+          stylePack: PETPOSTEROUS_PACK_SLUG,
+          productFamily: "apparel",
+          visualSystem: input.look,
+          plan: assembled.plan,
+        },
+        { success: false, durationMs: Date.now() - started, error: err },
+      );
+      throw err;
+    }
   }
   if (!result.data) throw new Error("The model returned no image.");
   if (result.meta?.provider !== "openai" || result.meta.model !== assembled.model) {
     throw new Error("The draw did not stay on the Petposterous OpenAI model.");
   }
-  const png = Buffer.from(result.data, "base64");
+  let png = Buffer.from(result.data, "base64");
+  let backgroundMethod: "model" | "removed" | undefined;
+  let removalCostUsd: number | null = null;
+  if (refs.length) {
+    backgroundMethod = "model";
+    removalCostUsd = 0;
+    if (result.meta.transparent !== true) {
+      const removed = await removeBackground({ imageBuffer: png });
+      png = await bufferFromRemoveBgResult(removed);
+      backgroundMethod = "removed";
+      removalCostUsd = removed.costUsd;
+    }
+  }
   if (png.length < 8 || png[0] !== 0x89 || png[1] !== 0x50) throw new Error("The model did not return a PNG.");
   const id = randomUUID();
   const artworkPath = `catalogue-concept/${id}.png`;
   await writeLibraryObject(artworkPath, png, "image/png");
-  const actual = result.meta.estimatedCostUsd;
+  const modelUsd = result.meta.estimatedCostUsd;
+  const removal = removalCostUsd ?? 0;
+  const actual = modelUsd == null && removal === 0 ? null : Math.round(((modelUsd ?? 0) + removal) * 1e6) / 1e6;
   const draw: CatalogueConceptDraw = {
     id,
     artworkPath,
     prompt: assembled.prompt,
     model: assembled.model,
-    estimatedCostUsd: textEstimateUsd(assembled.prompt, assembled.path),
+    estimatedCostUsd: catalogueConceptEstimateUsd(assembled.prompt, assembled.path, refs.length),
     actualCostUsd: actual,
+    ...(backgroundMethod ? { backgroundMethod, removalCostUsd } : {}),
     createdAt: new Date().toISOString(),
   };
   return { draw, model: assembled.model, plan: assembled.plan };
+}
+
+async function opaqueReferenceEdit(
+  assembled: ReturnType<typeof assembleCatalogueConceptPrompt>,
+  aspect: string,
+  refs: string[],
+): Promise<Awaited<ReturnType<typeof generateImageBase64>>> {
+  const apiKey = await readCredential(assembled.path.credential);
+  const renderer = selectRenderer(assembled.path);
+  const edited = await renderOpenAIImage({
+    apiKey,
+    credential: assembled.path.credential,
+    renderer,
+    prompt: assembled.prompt,
+    aspectRatio: aspect,
+    background: "opaque",
+    references: refs,
+  });
+  return {
+    mimeType: edited.mimeType,
+    data: edited.data,
+    meta: {
+      provider: "openai",
+      credentialRefId: assembled.path.credential.id,
+      credentialScope: assembled.path.credential.scope,
+      model: renderer.model,
+      quality: renderer.quality,
+      size: edited.size,
+      attempts: 1,
+      durationMs: edited.durationMs,
+      transparent: false,
+      transparentFraction: null,
+      usage: edited.usage,
+      estimatedCostUsd: estimateOpenAIImageCostUsd(edited.usage, renderer),
+      providerRequestId: edited.requestId,
+      providerMime: edited.mimeType,
+    },
+  };
 }
 
 async function recordDrawSpend(shop: string, candidateId: string, draw: CatalogueConceptDraw, plan: GenerationPlan, durationMs: number) {
@@ -363,7 +496,7 @@ async function recordDrawSpend(shop: string, candidateId: string, draw: Catalogu
   );
 }
 
-function generationFrom(input: CatalogueConceptInput, draw: CatalogueConceptDraw): CatalogueConceptGeneration {
+function generationFrom(input: CatalogueConceptInput, draw: CatalogueConceptDraw, referencePaths: string[]): CatalogueConceptGeneration {
   return {
     concept: input.concept,
     species: input.species,
@@ -373,8 +506,41 @@ function generationFrom(input: CatalogueConceptInput, draw: CatalogueConceptDraw
     exactWords: input.exactWords,
     garment: input.garment,
     aspect: input.aspect,
+    ...(input.referenceUse ? { referenceUse: input.referenceUse } : {}),
+    ...(referencePaths.length ? { referencePaths } : {}),
     draws: [draw],
   };
+}
+
+async function signPaths(paths: string[]): Promise<string[]> {
+  const urls: string[] = [];
+  for (const path of paths) {
+    try {
+      urls.push(await signedLibraryUrl(path));
+    } catch (err) {
+      console.warn("[catalogue-concept] could not sign", path, (err as Error).message);
+    }
+  }
+  return urls;
+}
+
+async function dataUrlsForPaths(paths: string[]): Promise<string[]> {
+  const urls: string[] = [];
+  for (const path of paths) {
+    const buf = await readLibraryObject(path);
+    urls.push(`data:image/png;base64,${buf.toString("base64")}`);
+  }
+  return urls;
+}
+
+async function storeReferences(images: Array<{ png: Buffer }>): Promise<string[]> {
+  const paths: string[] = [];
+  for (const image of images) {
+    const path = `catalogue-concept/refs/${randomUUID()}.png`;
+    await writeLibraryObject(path, image.png, "image/png");
+    paths.push(path);
+  }
+  return paths;
 }
 
 export async function createCatalogueConcepts(args: {
@@ -389,17 +555,21 @@ export async function createCatalogueConcepts(args: {
   const shop = catalogueShopDomain(args.shop);
   const input = parseCatalogueConceptInput(args.body);
   return once(args.requestId, shop, async () => {
+    const prepared = await prepareCatalogueReferences(input.referenceImages);
+    const referencePaths = await storeReferences(prepared);
+    const drawing = { ...input, referenceImages: prepared.map((image) => image.dataUrl) };
     const generationModel = await liveApparelGenerationModel();
     const { model } = catalogueApparelPlan(generationModel);
     const created: CatalogueConceptCreated[] = [];
+    const referenceUrls = await signPaths(referencePaths);
     let error = "";
-    for (let index = 0; index < input.draws; index++) {
+    for (let index = 0; index < drawing.draws; index++) {
       const started = Date.now();
       try {
-        const rendered = await renderOne(shop, input, generationModel);
+        const rendered = await renderOne(shop, drawing, generationModel);
         const id = randomUUID();
         const now = new Date();
-        const generation = generationFrom(input, rendered.draw);
+        const generation = generationFrom(drawing, rendered.draw, referencePaths);
         await db.transaction(async (tx) => {
           await tx.insert(designCandidates).values({
             id,
@@ -437,6 +607,10 @@ export async function createCatalogueConcepts(args: {
           prompt: rendered.draw.prompt,
           estimatedCostUsd: rendered.draw.estimatedCostUsd,
           actualCostUsd: rendered.draw.actualCostUsd,
+          artworkUrl: await signedLibraryUrl(rendered.draw.artworkPath).catch(() => ""),
+          referenceUrls,
+          backgroundMethod: rendered.draw.backgroundMethod,
+          removalCostUsd: rendered.draw.removalCostUsd ?? null,
         });
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
@@ -470,6 +644,7 @@ export async function redrawCatalogueConcept(args: {
     const saved = parseCatalogueConceptGeneration(row.generation);
     if (!saved) throw new Error("This candidate has no saved concept.");
     const body = (args.body && typeof args.body === "object" ? args.body : {}) as Record<string, unknown>;
+    const freshReferences = Array.isArray(body.referenceImages);
     const input = parseCatalogueConceptInput({
       concept: body.concept ?? saved.concept,
       species: body.species ?? saved.species,
@@ -480,31 +655,45 @@ export async function redrawCatalogueConcept(args: {
       garment: saved.garment,
       aspect: saved.aspect,
       draws: body.draws ?? 1,
+      referenceImages: freshReferences ? body.referenceImages : undefined,
+      referenceUse: freshReferences ? body.referenceUse ?? saved.referenceUse : undefined,
     });
+    const drawing = { ...input };
+    let referencePaths = saved.referencePaths || [];
+    if (freshReferences) {
+      const prepared = await prepareCatalogueReferences(input.referenceImages);
+      referencePaths = await storeReferences(prepared);
+      drawing.referenceImages = prepared.map((image) => image.dataUrl);
+    } else if (referencePaths.length) {
+      drawing.referenceImages = await dataUrlsForPaths(referencePaths);
+      drawing.referenceUse = saved.referenceUse || "style";
+    }
     const generationModel = await liveApparelGenerationModel();
     const { model } = catalogueApparelPlan(generationModel);
     const added: CatalogueConceptDraw[] = [];
     let error = "";
-    for (let index = 0; index < input.draws; index++) {
+    for (let index = 0; index < drawing.draws; index++) {
       const started = Date.now();
       try {
-        const rendered = await renderOne(shop, input, generationModel);
+        const rendered = await renderOne(shop, drawing, generationModel);
         added.push(rendered.draw);
         const next = parseCatalogueConceptGeneration(row.generation) || saved;
-        next.concept = input.concept;
-        next.species = input.species;
-        next.humor = input.humor;
-        next.look = input.look;
-        next.wordsMode = input.wordsMode;
-        next.exactWords = input.exactWords;
+        next.concept = drawing.concept;
+        next.species = drawing.species;
+        next.humor = drawing.humor;
+        next.look = drawing.look;
+        next.wordsMode = drawing.wordsMode;
+        next.exactWords = drawing.exactWords;
+        if (drawing.referenceUse) next.referenceUse = drawing.referenceUse;
+        if (referencePaths.length) next.referencePaths = referencePaths;
         next.draws = [...next.draws, rendered.draw];
         row.generation = next;
         await db
           .update(designCandidates)
           .set({
             generation: next,
-            species: input.species,
-            punchline: input.exactWords,
+            species: drawing.species,
+            punchline: drawing.exactWords,
             updatedAt: new Date(),
           })
           .where(and(eq(designCandidates.id, row.id), eq(designCandidates.shopDomain, shop)));
@@ -534,5 +723,13 @@ export function catalogueConceptOptions(generationModel: string | null) {
       .filter((look): look is NonNullable<typeof look> => !!look && look.compatibility.apparel !== "hidden")
       .map((look) => ({ id: look.id, label: look.label })),
     aspects: [...CATALOGUE_CONCEPT_ASPECTS],
+    maxReferenceImages: CATALOGUE_CONCEPT_MAX_REFERENCES,
+    referenceUses: CATALOGUE_REFERENCE_USES.map((row) => ({ id: row.id, label: row.label })),
   };
+}
+
+export async function presentCatalogueConceptGeneration(value: unknown): Promise<CatalogueConceptGeneration | null> {
+  const generation = parseCatalogueConceptGeneration(value);
+  if (!generation?.referencePaths?.length) return generation;
+  return { ...generation, referenceUrls: await signPaths(generation.referencePaths) } as CatalogueConceptGeneration & { referenceUrls: string[] };
 }

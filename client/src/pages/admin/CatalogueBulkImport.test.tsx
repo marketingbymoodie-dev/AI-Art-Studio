@@ -12,6 +12,7 @@ const draftFailuresFor = vi.hoisted(() => ({ current: [] as string[] }));
 const draftWording = vi.hoisted(() => ({ current: "" }));
 const fileStatuses = vi.hoisted(() => ({ current: new Map<string, number[]>() }));
 const openBatch = vi.hoisted(() => ({ current: null as { batchId: string; rows: unknown[] } | null }));
+const conceptGet = vi.hoisted(() => ({ current: { enabled: false } as { enabled: boolean; model?: string; humors?: Array<{ id: string; label: string }>; looks?: Array<{ id: string; label: string }>; aspects?: string[]; maxReferenceImages?: number } }));
 
 vi.mock("@/components/admin-layout", () => ({
   default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -35,6 +36,30 @@ vi.mock("@/lib/queryClient", () => ({
         lowConfidence: { style: false, humourOperator: false },
       }));
       return { ok: true, json: async () => ({ rows, failures: [] }) };
+    }
+    if (String(url).endsWith("/concept")) {
+      if (init?.method === "POST") {
+        return {
+          ok: true,
+          json: async () => ({
+            model: "gpt-image-2.5-flare",
+            error: "",
+            studioPath: "/admin/catalogue-studio?candidate=concept-1",
+            created: [{
+              id: "concept-1",
+              studioPath: "/admin/catalogue-studio?candidate=concept-1",
+              estimatedCostUsd: 0.01,
+              actualCostUsd: 0.04,
+              prompt: "prompt",
+              artworkUrl: "https://cdn.example/draw.png",
+              referenceUrls: body.referenceImages?.length ? ["https://cdn.example/ref.png"] : [],
+              backgroundMethod: body.referenceImages?.length ? "model" : undefined,
+              removalCostUsd: body.referenceImages?.length ? 0 : null,
+            }],
+          }),
+        };
+      }
+      return { ok: true, json: async () => conceptGet.current };
     }
     if (String(url).endsWith("/open")) {
       return { ok: true, json: async () => ({ batch: openBatch.current }) };
@@ -122,6 +147,7 @@ describe("catalogue import file inputs", () => {
     draftWording.current = "";
     fileStatuses.current = new Map();
     openBatch.current = null;
+    conceptGet.current = { enabled: false };
   });
 
   it("replaces the batch from a folder, appends new files, and drops a row", async () => {
@@ -462,5 +488,30 @@ describe("catalogue import file inputs", () => {
     expect(plans()).toHaveLength(0);
     const create = await screen.findByRole("button", { name: /Create 1 pending candidate/ });
     await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("sends a reference image with the concept and shows it beside the pending draw", async () => {
+    conceptGet.current = {
+      enabled: true,
+      model: "gpt-image-2.5-flare",
+      humors: [{ id: "witty", label: "Witty" }],
+      looks: [{ id: "editorial-deadpan", label: "Deadpan" }],
+      aspects: ["3:4"],
+      maxReferenceImages: 3,
+    };
+    render(<CatalogueBulkImportPage />);
+    expect(await screen.findByText("New design from concept")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Concept"), { target: { value: "a dog who owns the sofa" } });
+    fireEvent.change(screen.getByLabelText("Species"), { target: { value: "dog" } });
+    choose(screen.getByTestId("catalogue-concept-reference") as HTMLInputElement, [png("boxer-a.png")]);
+    expect(screen.getByRole("button", { name: "Remove reference image" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Generate 1 draw" }));
+    expect(await screen.findByText(/background from the model/)).toBeTruthy();
+    const posted = calls.filter((call) => call.url.endsWith("/concept") && call.body.requestId).at(-1);
+    expect(posted?.body.referenceUse).toBe("style");
+    expect(posted?.body.referenceImages).toHaveLength(1);
+    expect(String(posted?.body.referenceImages[0])).toMatch(/^data:image\/png;base64,/);
+    expect(screen.getByAltText("Draw 1")).toBeTruthy();
+    expect(screen.getByAltText("Reference")).toBeTruthy();
   });
 });
