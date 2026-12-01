@@ -2660,12 +2660,15 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
     function hoverPreviewUrlFor(item, res) {
       var colour = designColourName(item);
-      var url = colourFileFor(item, colour) || listedThumbUrl(item.renderId, colour) || '';
+      var listedHover = listedThumbUrl(item.renderId, colour);
+      if (listedHover && !urlMatchesColour(listedHover, colour)) listedHover = '';
+      var url = colourFileFor(item, colour) || listedHover || '';
       if (!url && item.thumbnailUrl && colour && urlMatchesColour(item.thumbnailUrl, colour)) url = item.thumbnailUrl;
       if (!url && item.heroUrl && colour && urlMatchesColour(item.heroUrl, colour)) url = item.heroUrl;
       if (!url && res) {
         var map = (res.previewUrlsByColor && typeof res.previewUrlsByColor === 'object') ? res.previewUrlsByColor : {};
         if (colour) url = urlForColourMap(map, colour) || '';
+        if (url && colour && !urlMatchesColour(url, colour)) url = '';
         if (!url && res.previewUrl && colour && urlMatchesColour(res.previewUrl, colour)) url = res.previewUrl;
       }
       return url || '';
@@ -2823,7 +2826,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (colour && res.colorName && namesMatch(res.colorName, colour) && res.previewUrl && urlMatchesColour(res.previewUrl, colour) && !previewUrlForColour(colour)) {
         state.previewUrlByColor[colour] = res.previewUrl;
       }
-      var activationUrl = colour ? (previewUrlForColour(colour) || listedThumbUrl(state.renderId, colour) || '') : '';
+      var listedForColour = colour ? listedThumbUrl(state.renderId, colour) : '';
+      if (listedForColour && !urlMatchesColour(listedForColour, colour)) listedForColour = '';
+      var activationUrl = colour ? (previewUrlForColour(colour) || listedForColour || '') : '';
       if (activationUrl && colour && !previewUrlForColour(colour)) state.previewUrlByColor[colour] = activationUrl;
       state.previewUrl = activationUrl || '';
       if (designTransitionActive()) {
@@ -4407,7 +4412,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var showing = heroShowsCustom(img, url);
       // Already the decoded file. A matching src attribute is not enough:
       // currentSrc can still be the previous colour until this file decodes.
-      if (showing && !dirty) return;
+      if (showing && !dirty) {
+        if (img.getAttribute('data-appai-my-pet-preview') !== 'true') img.setAttribute('data-appai-my-pet-preview', 'true');
+        return;
+      }
       // These previews are a few megabytes. Clearing src while that download
       // is in flight starts it over, so the visible shirt never changes.
       var sinceWrite = Date.now() - (img.__appaiAssertAt || 0);
