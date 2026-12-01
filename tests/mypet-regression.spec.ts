@@ -290,6 +290,30 @@ async function checkedColour(page: Page) {
   });
 }
 
+async function colourLabel(page: Page) {
+  const picker = await mainPicker(page);
+  return picker.evaluate((root) => {
+    const fields = Array.from(root.querySelectorAll("fieldset"));
+    for (const field of fields) {
+      const legend = field.querySelector("legend");
+      const text = (legend?.textContent || "").replace(/\s+/g, " ").trim();
+      if (!/colou?r/i.test(text)) continue;
+      const value = field.querySelector(".variant-option__swatch-value");
+      return (value?.textContent || text).replace(/\s+/g, " ").trim();
+    }
+    return "";
+  });
+}
+
+async function clickColourAndSave(page: Page, name: string) {
+  const saved = page.waitForResponse(
+    (res) => res.url().includes("/my-pet/selection") && res.request().method() === "POST" && res.ok(),
+    { timeout: 20_000 },
+  );
+  await clickColour(page, name);
+  await saved;
+}
+
 async function ensureWhiteThen(page: Page, nextColour: string) {
   const current = await checkedColour(page);
   if (current !== "White") await clickColour(page, "White");
@@ -500,6 +524,76 @@ test.describe("My Pet on Pet Stage", () => {
       expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(savedName))).toBe(true);
       if (!wasCurrent) expect(thumbId).not.toBe(before);
     }
+  });
+
+  test("each saved design keeps its own colour after another design's swatch changes", async ({ page }) => {
+    await openStore(page, LETTING);
+    await waitForSavedDesign(page);
+    await page.getByRole("button", { name: /Your designs/ }).click();
+    const thumbs = page.locator(".appai-my-pet-designs__thumb");
+    await expect(thumbs).toHaveCount(2, { timeout: 15_000 });
+    await expect.poll(() => thumbRenderId(thumbs.nth(0)), { timeout: 45_000 }).not.toBe("");
+    await expect.poll(() => thumbRenderId(thumbs.nth(1)), { timeout: 45_000 }).not.toBe("");
+    const firstId = await thumbRenderId(thumbs.nth(0));
+    const secondId = await thumbRenderId(thumbs.nth(1));
+    expect(secondId).not.toBe(firstId);
+
+    const names = await colourOptionNames(page);
+    const firstColour = names.find((name) => /white/i.test(name)) || names[0];
+    const secondColour = names.find((name) => /natural/i.test(name) && !sameColourKey(colourSlug(name), colourSlug(firstColour)))
+      || names.find((name) => !sameColourKey(colourSlug(name), colourSlug(firstColour)));
+    expect(secondColour, "product has two colours").toBeTruthy();
+
+    async function closeDesigns() {
+      const done = page.getByRole("button", { name: "Done" });
+      if (await done.isVisible().catch(() => false)) await done.click();
+    }
+
+    async function openDesign(id: string) {
+      const panel = page.locator(".appai-my-pet-designs-backdrop");
+      if (!(await panel.isVisible().catch(() => false))) {
+        await page.getByRole("button", { name: /Your designs/ }).click();
+      }
+      const count = await thumbs.count();
+      for (let i = 0; i < count; i++) {
+        if ((await thumbRenderId(thumbs.nth(i))) === id) {
+          await thumbs.nth(i).click({ force: true });
+          return thumbs.nth(i);
+        }
+      }
+      throw new Error(`no thumbnail for ${id}`);
+    }
+
+    await openDesign(firstId);
+    await closeDesigns();
+    await clickColourAndSave(page, firstColour);
+    await expectSettledHeroColour(page, colourSlug(firstColour), firstId);
+
+    await openDesign(secondId);
+    await closeDesigns();
+    await clickColourAndSave(page, secondColour!);
+    await expectSettledHeroColour(page, colourSlug(secondColour!), secondId);
+    await page.waitForTimeout(4_000);
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForSavedDesign(page);
+
+    async function expectOwnColour(id: string, colourName: string) {
+      const thumb = await openDesign(id);
+      await expect(thumb.locator(".appai-my-pet-designs__pair")).toContainText(new RegExp(colourName, "i"));
+      const src = await thumb.locator("img").first().evaluate((img) => {
+        const el = img as HTMLImageElement;
+        return el.currentSrc || el.getAttribute("src") || "";
+      });
+      expect(sameColourKey(colourKey(src), colourSlug(colourName)), `${id.slice(0, 8)} thumbnail`).toBe(true);
+      await expect.poll(() => settledHeroRenderId(page), { timeout: 45_000 }).toBe(id);
+      await expectSettledHeroColour(page, colourSlug(colourName), id);
+      expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(colourName))).toBe(true);
+      expect((await colourLabel(page)).toLowerCase()).toContain(colourName.toLowerCase());
+    }
+
+    await expectOwnColour(firstId, firstColour);
+    await expectOwnColour(secondId, secondColour!);
   });
 
   test("a saved design paints the hero in that design's colour", async ({ page }) => {
