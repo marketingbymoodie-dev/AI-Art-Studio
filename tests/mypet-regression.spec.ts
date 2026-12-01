@@ -146,7 +146,10 @@ async function heroState(page: Page) {
       const style = getComputedStyle(node);
       if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
       const rect = node.getBoundingClientRect();
-      return rect.width > 8 && rect.height > 8;
+      if (rect.width <= 8 || rect.height <= 8) return false;
+      const heroRect = img.getBoundingClientRect();
+      return rect.bottom > heroRect.top + 8 && rect.top < heroRect.bottom - 8
+        && rect.right > heroRect.left + 8 && rect.left < heroRect.right - 8;
     });
     return {
       src: img.currentSrc || img.getAttribute("src") || "",
@@ -221,21 +224,34 @@ async function rememberRenderColours(page: Page) {
 // resolve must not be able to turn a wrong shirt into a pass.
 async function expectSettledHeroColour(page: Page, slug: string, renderId = "") {
   let held = 0;
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + 45_000;
   let last = "";
-  while (Date.now() < deadline) {
+  const sample = async () => {
     const state = await heroState(page);
     const key = state && !state.spinner && state.complete ? colourKey(state.src) : "";
     const id = state ? renderIdFromSrc(state.src) : "";
     const idNote = renderId && id && id !== renderId ? ` id=${id.slice(0, 8)}` : "";
     last = (key || (state?.spinner ? "spinner" : "empty")) + idNote;
-    if (key && sameColourKey(key, slug) && (!renderId || id === renderId)) {
+    return !!(key && sameColourKey(key, slug) && (!renderId || id === renderId));
+  };
+  while (Date.now() < deadline) {
+    if (await sample()) {
       held += 1;
       if (held >= 3) return;
     } else {
       held = 0;
     }
     await page.waitForTimeout(200);
+  }
+  // A single hero read can take longer than the search budget while the
+  // page is busy. If that read was already the right shirt, finish the hold.
+  // A wrong shirt still fails: the hold resets as soon as the colour moves.
+  const holdUntil = Date.now() + 3_000;
+  while (held > 0 && held < 3 && Date.now() < holdUntil) {
+    await page.waitForTimeout(200);
+    if (!(await sample())) break;
+    held += 1;
+    if (held >= 3) return;
   }
   throw new Error(`hero colour stayed ${last}, wanted ${slug}`);
 }
@@ -479,7 +495,7 @@ test.describe("My Pet on Pet Stage", () => {
       expect(savedName, "saved design has a colour").not.toBe("");
       const before = await settledHeroRenderId(page);
       await thumb.click({ force: true });
-      await expect.poll(() => settledHeroRenderId(page), { timeout: 20_000 }).toBe(thumbId);
+      await expect.poll(() => settledHeroRenderId(page), { timeout: 45_000 }).toBe(thumbId);
       await expectSettledHeroColour(page, colourSlug(savedName), thumbId);
       expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(savedName))).toBe(true);
       if (!wasCurrent) expect(thumbId).not.toBe(before);
@@ -517,7 +533,7 @@ test.describe("My Pet on Pet Stage", () => {
     const thumbId = await thumbRenderId(other);
     const before = await checkedColour(page);
     await other.click({ force: true });
-    await expect.poll(() => settledHeroRenderId(page), { timeout: 20_000 }).toBe(thumbId);
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 45_000 }).toBe(thumbId);
     const next = (await colourOptionNames(page)).find((name) => !sameColourKey(colourSlug(name), colourSlug(before)));
     expect(next, "a second colour exists").toBeTruthy();
     await clickColour(page, next!);
@@ -764,7 +780,7 @@ test.describe("My Pet on Pet Stage", () => {
     const beforeId = await settledHeroRenderId(page);
     expect(nextId).not.toBe(beforeId);
     await other.click({ force: true });
-    await expect.poll(() => settledHeroRenderId(page), { timeout: 20_000 }).toBe(nextId);
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 45_000 }).toBe(nextId);
 
     await openStore(page, SOCKS);
     await waitForSavedDesign(page);

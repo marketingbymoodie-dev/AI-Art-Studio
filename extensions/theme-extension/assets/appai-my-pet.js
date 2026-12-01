@@ -3588,7 +3588,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (kids[i].classList && kids[i].classList.contains('appai-my-pet-hero-wait')) spin = kids[i];
       }
       if (!on) {
-        if (spin) spin.remove();
+        var waits;
+        try { waits = document.querySelectorAll('.appai-my-pet-hero-wait'); } catch (eWait) { waits = []; }
+        for (var w = 0; w < waits.length; w++) {
+          if (waits[w].parentNode) waits[w].parentNode.removeChild(waits[w]);
+        }
         return;
       }
       if (spin) return;
@@ -4901,6 +4905,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var live = state.designTransition;
         if (!live || live.token !== token) return;
         var hero = resolveActiveHero(live.colour);
+        var visible = findVisibleHeroImg();
+        if (visible && heroReady(visible, live.url)) hero = visible;
         if (live.url && hero && !heroReady(hero, live.url)) {
           if (!live.repaintAt || Date.now() - live.repaintAt > 250) {
             live.repaintAt = Date.now();
