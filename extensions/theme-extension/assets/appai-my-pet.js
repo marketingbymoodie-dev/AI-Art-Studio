@@ -3807,6 +3807,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return heroShowsCustom(resolveActiveHero(), url);
     }
 
+    // The src attribute can already name this colour while currentSrc is
+    // still the previous shirt. That attribute is not the shirt on screen.
+    function colourAlreadyShowing(img, url) {
+      if (!heroShowsCustom(img, url)) return false;
+      return !responsiveLeftovers(img);
+    }
+
     function markHeroDecoded(url) {
       var path = urlPath(url);
       if (!path) return;
@@ -4396,8 +4403,14 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       url = preferDecodedUrl(url);
       if (!galleryImgAllowed(img)) return;
       var same = srcAlready(img, url);
-      var dirty = !!(img.getAttribute('srcset') || img.getAttribute('sizes'));
-      if (same && !dirty) return;
+      var dirty = responsiveLeftovers(img);
+      var showing = heroShowsCustom(img, url);
+      // Already the decoded file. A matching src attribute is not enough:
+      // currentSrc can still be the previous colour.
+      if (showing && !dirty) return;
+      var inFlight = same && !dirty && img.__appaiAssertUrl && urlsMatch(img.__appaiAssertUrl, url)
+        && (Date.now() - (img.__appaiAssertAt || 0)) < 1200;
+      if (inFlight) return;
       pauseMediaObservers(img);
       try {
         stashHeroOriginals(img);
@@ -4413,6 +4426,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         detachPictureSources(img);
         if (state.colourPaint && state.colourPaint.url && urlsMatch(state.colourPaint.url, url)) {
           try { img.decoding = 'sync'; } catch (eDec) {}
+        }
+        // Assigning the same src does not fire load while the browser keeps
+        // the previous bitmap. Drop it so this colour's file actually paints.
+        if (same && !showing) {
+          try { img.removeAttribute('src'); } catch (eClear) {}
         }
         img.__appaiAssertUrl = url;
         img.__appaiAssertAt = Date.now();
@@ -4518,7 +4536,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           }
           return;
         }
-        if (srcAlready(pinned, url) && !pinned.getAttribute('srcset') && !pinned.getAttribute('sizes')) return;
+        if (colourAlreadyShowing(pinned, url)) return;
         if (heroAssertGiveUp(pinned, colorName)) return;
         applyPreviewSrc(pinned, url);
         state.inlineHero = pinned;
@@ -4554,7 +4572,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         // the guard observer would otherwise re-enter until the stack melts.
         // A different node (theme replacement) still gets written.
         if (el.__appaiAssertUrl === useUrl && (now - (el.__appaiAssertAt || 0)) < 250) continue;
-        if (srcAlready(el, useUrl) && !el.getAttribute('srcset') && !el.getAttribute('sizes')) continue;
+        if (colourAlreadyShowing(el, useUrl)) continue;
         if (previewWinning(el, useUrl)) {
           el.__appaiAssertUrl = useUrl;
           el.__appaiAssertAt = now;
@@ -5144,7 +5162,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (liveLocked.url) url = liveLocked.url;
         ownUrl = '';
       } else if (perColourSlides() && ownUrl) {
-        if (!srcAlready(img, ownUrl)) applyPreviewSrc(img, ownUrl);
+        if (!colourAlreadyShowing(img, ownUrl)) applyPreviewSrc(img, ownUrl);
         var liveNow = liveColourChoice();
         if (liveNow.colour && !namesMatch(own, liveNow.colour)) {
           img.style.visibility = '';
@@ -5182,8 +5200,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         tries += 1;
         var expected = want();
         if (perColourSlides() && ownUrl) {
-          if (!srcAlready(img, ownUrl)) applyPreviewSrc(img, ownUrl);
-        } else if (expected && !srcAlready(img, expected)) {
+          if (!colourAlreadyShowing(img, ownUrl)) applyPreviewSrc(img, ownUrl);
+        } else if (expected && !colourAlreadyShowing(img, expected)) {
           applyPreviewSrc(img, expected);
         }
         if (typeof img.decode === 'function' && srcAlready(img, expected)) {
@@ -5214,7 +5232,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (colour && map && map[colour]) expectedMedia = String(map[colour]);
       } catch (e) {}
       if (state.colourPaint && state.colourPaint.url && img === findVisibleHeroImg() && !perColourSlides()) {
-        if (!(srcAlready(img, state.colourPaint.url) && !img.getAttribute('srcset') && !img.getAttribute('sizes'))) {
+        if (!colourAlreadyShowing(img, state.colourPaint.url)) {
           applyPreviewSrc(img, state.colourPaint.url);
         }
         state.inlineHero = img;
@@ -5225,20 +5243,20 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (customGalleryLocked() && (img === state.inlineHero || img === findVisibleHeroImg())) {
         var liveImg = liveColourChoice();
         if (!liveImg.url) return false;
-        if (srcAlready(img, liveImg.url) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) return true;
+        if (colourAlreadyShowing(img, liveImg.url)) return true;
         applyPreviewSrc(img, liveImg.url);
         state.inlineHero = img;
         return true;
       }
       if (perColourSlides()) {
         if (!ownUrl) return false;
-        if (srcAlready(img, ownUrl) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) return true;
+        if (colourAlreadyShowing(img, ownUrl)) return true;
         applyPreviewSrc(img, ownUrl);
         return true;
       }
       if (!force && mediaId && expectedMedia && mediaId !== expectedMedia) return false;
       if (!mediaId && !isHeroCandidate(img)) return false;
-      if (srcAlready(img, url) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) return true;
+      if (colourAlreadyShowing(img, url)) return true;
       applyPreviewSrc(img, url);
       state.inlineHero = img;
       return true;
@@ -5358,7 +5376,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!url) return;
       lockProductGallery();
       var hero = shownGalleryImg() || findVisibleHeroImg();
-      if (hero && srcAlready(hero, url) && !hero.getAttribute('srcset') && !hero.getAttribute('sizes')) return;
+      if (hero && colourAlreadyShowing(hero, url)) return;
       setHeroWaiting(false);
       paintColourNow(colour, url);
     }
@@ -5679,7 +5697,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!hero) return;
       state.inlineHero = hero;
       if (own) {
-        if (srcAlready(hero, own) && !hero.getAttribute('srcset') && !hero.getAttribute('sizes')) return;
+        if (colourAlreadyShowing(hero, own)) return;
         applyPreviewSrc(hero, own);
         return;
       }
@@ -5750,9 +5768,25 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
     function rewriteOnColourAlt(img, colour) {
       if (!img || !colour || !img.getAttribute || !img.setAttribute) return;
-      var alt = String(img.getAttribute('alt') || '');
       var name = String(colour).trim();
       if (!name) return;
+      var shown = '';
+      try { shown = img.currentSrc || ''; } catch (eShown) {}
+      // "on White" must not land on a shirt whose file is still another colour.
+      if (!urlMatchesColour(shown, name)) {
+        if (img.__appaiAltWait === name) return;
+        img.__appaiAltWait = name;
+        var onLoad = function () {
+          img.removeEventListener('load', onLoad);
+          if (img.__appaiAltWait !== name) return;
+          img.__appaiAltWait = '';
+          rewriteOnColourAlt(img, name);
+        };
+        img.addEventListener('load', onLoad);
+        return;
+      }
+      img.__appaiAltWait = '';
+      var alt = String(img.getAttribute('alt') || '');
       if (new RegExp('\\bon\\s+' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'i').test(alt)) return;
       var next = /\bon\s+/i.test(alt) ? alt.replace(/\bon\s+.+$/i, 'on ' + name) : (alt ? alt + ' on ' + name : 'on ' + name);
       img.setAttribute('alt', next);
@@ -5903,7 +5937,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (live && !namesMatch(live, colour)) return;
         var heroes = galleryHeroImgs();
         for (var h = 0; h < heroes.length; h++) {
-          if (!srcAlready(heroes[h], url)) paintColourNow(colour, url);
+          if (!colourAlreadyShowing(heroes[h], url)) paintColourNow(colour, url);
         }
         setTimeout(tick, 400);
       };
@@ -6063,7 +6097,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         } else if (intent.kind === 'color' && url && event.type === 'change') {
           if (state.renderId && !state.reverted) lockProductGallery();
           var heroNow = shownGalleryImg() || findVisibleHeroImg() || state.inlineHero;
-          if (heroNow && !srcAlready(heroNow, url)) {
+          if (heroNow && !colourAlreadyShowing(heroNow, url)) {
             setHeroWaiting(false);
             state.colourPaint = { colour: colorName, url: url, started: Date.now(), seq: state.colourPaintSeq || 0 };
             paintColourNow(colorName, url);
@@ -6345,7 +6379,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var pinned = pinnedZoomHeroUrl(img);
         if (!pinned) return false;
         var pinColour = checkedProductOption('colour') || state.selectedColour || state.holdColour || '';
-        if (srcAlready(img, pinned) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) {
+        if (colourAlreadyShowing(img, pinned)) {
           if (pinColour) rewriteOnColourAlt(img, pinColour);
           return false;
         }
@@ -6364,7 +6398,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!colour || !state.previewUrlByColor) return false;
       var url = urlForColourMap(state.previewUrlByColor, colour);
       if (!url) return false;
-      if (srcAlready(img, url) && !img.getAttribute('srcset') && !img.getAttribute('sizes')) {
+      if (colourAlreadyShowing(img, url)) {
         rewriteOnColourAlt(img, colour);
         return false;
       }
@@ -6968,7 +7002,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
      */
     function swapOneSlideImage(img, url, color, mediaId, stash) {
       if (!galleryImgAllowed(img)) return false;
-      if (srcAlready(img, url) && !img.getAttribute('srcset') && !img.getAttribute('sizes') && !responsiveLeftovers(img)) return false;
+      if (colourAlreadyShowing(img, url)) return false;
       if (!img.hasAttribute('data-appai-my-pet-slide-original-src')) {
         img.setAttribute('data-appai-my-pet-slide-original-src', img.getAttribute('src') || '');
         var origSrcset = img.getAttribute('srcset');
@@ -7525,7 +7559,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             }
             return;
           }
-          if (srcAlready(hero, liveGuard.url) && !hero.getAttribute('srcset') && !hero.getAttribute('sizes')) return;
+          if (colourAlreadyShowing(hero, liveGuard.url)) return;
           reassertColourPreview('guard', liveGuard.colour, liveGuard.url);
           return;
         }
@@ -7538,7 +7572,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (ownColour && perColourSlides() && !customGalleryLocked()) {
           var ownUrl = previewUrlForColour(ownColour);
           var liveSlide = liveColourChoice();
-          if (ownUrl && !(srcAlready(hero, ownUrl) && !hero.getAttribute('srcset') && !hero.getAttribute('sizes'))) {
+          if (ownUrl && !colourAlreadyShowing(hero, ownUrl)) {
             reassertColourPreview('guard', ownColour, ownUrl);
           }
           var showingThis = hero === findVisibleHeroImg() || hero === state.inlineHero;
@@ -7573,9 +7607,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           : ((state.colourPaint && state.colourPaint.url && activeHero)
             ? state.colourPaint.url
             : (colorName ? state.previewUrlByColor[colorName] : null));
-        // Src already matches: no write, no log. srcset leftovers are
-        // stripped inside applyPreviewSrc with the observers paused.
-        if (expected && srcAlready(hero, expected) && !hero.getAttribute('srcset') && !hero.getAttribute('sizes')) return;
+        // Decoded file already matches: no write, no log. A matching src
+        // attribute can still be the previous shirt, so that is not enough.
+        if (expected && colourAlreadyShowing(hero, expected)) return;
         if (expected) {
           reassertColourPreview('guard', colorName, expected);
           myPetLog(TAG, 'inline hero guard re-asserted', colorName);

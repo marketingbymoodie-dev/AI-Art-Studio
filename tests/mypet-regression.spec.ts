@@ -316,16 +316,48 @@ async function clickColourAndSave(page: Page, name: string) {
   await saved;
 }
 
+function altNamesColour(alt: string, name: string) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\bon\\s+${escaped}\\s*$`, "i").test(alt);
+}
+
+// The visible shirt is the decoded file, not the Color label. The alt may
+// name that colour only once currentSrc does too, and it has to stay there.
+async function expectVisibleShirtColour(page: Page, name: string) {
+  const slug = colourSlug(name);
+  let held = 0;
+  const deadline = Date.now() + 20_000;
+  let last = "";
+  const sample = async () => {
+    const state = await heroState(page);
+    const key = state && !state.spinner && state.complete && state.preview ? colourKey(state.src) : "";
+    const altOk = !!(state && altNamesColour(state.alt, name));
+    last = `${key || (state?.spinner ? "spinner" : "empty")} alt=${JSON.stringify(state?.alt || "")}`;
+    return !!(key && sameColourKey(key, slug) && altOk);
+  };
+  while (Date.now() < deadline) {
+    if (await sample()) {
+      held += 1;
+      if (held >= 3) return;
+    } else {
+      held = 0;
+    }
+    await page.waitForTimeout(200);
+  }
+  const holdUntil = Date.now() + 3_000;
+  while (held > 0 && held < 3 && Date.now() < holdUntil) {
+    await page.waitForTimeout(200);
+    if (!(await sample())) break;
+    held += 1;
+    if (held >= 3) return;
+  }
+  throw new Error(`visible shirt stayed ${last}, wanted ${name}`);
+}
+
 async function ensureWhiteThen(page: Page, nextColour: string) {
   const current = await checkedColour(page);
   if (current !== "White") await clickColour(page, "White");
-  await expect
-    .poll(async () => {
-      const state = await heroState(page);
-      if (state.spinner || !state.complete || !state.preview) return "";
-      return colourKey(state.src);
-    }, { timeout: 20_000 })
-    .toBe("white");
+  await expectVisibleShirtColour(page, "White");
   await clickColour(page, nextColour);
   return "white";
 }
