@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 /**
  * Pet Stage My Pet regression. Uses the gitignored browser session in
@@ -159,6 +159,20 @@ async function mainPicker(page: Page) {
   const matched = page.locator('variant-picker[data-template-product-match="true"]').first();
   if (await matched.count()) return matched;
   return page.locator("variant-picker").first();
+}
+
+async function thumbRenderId(thumb: Locator) {
+  const src = await thumb.locator("img").first().evaluate((img) => {
+    const el = img as HTMLImageElement;
+    return el.currentSrc || el.getAttribute("src") || "";
+  });
+  return renderIdFromSrc(src || "");
+}
+
+async function settledHeroRenderId(page: Page) {
+  const state = await heroState(page);
+  if (!state || state.spinner || !state.complete) return "";
+  return renderIdFromSrc(state.src);
 }
 
 async function clickColour(page: Page, name: string) {
@@ -373,19 +387,13 @@ test.describe("My Pet on Pet Stage", () => {
       }
       await expect(thumb).toBeVisible();
       const wasCurrent = (await thumb.getAttribute("aria-pressed")) === "true";
-      const before = renderIdFromSrc((await heroState(page)).src);
+      await expect.poll(() => thumbRenderId(thumb), { timeout: 45_000 }).not.toBe("");
+      const thumbId = await thumbRenderId(thumb);
+      const before = await settledHeroRenderId(page);
       await thumb.click({ force: true });
-      await expect
-        .poll(async () => {
-          const state = await heroState(page);
-          if (!state || state.spinner || !state.complete) return "";
-          return renderIdFromSrc(state.src);
-        }, { timeout: 40_000 })
-        .not.toBe("");
-      const after = await heroState(page);
-      expect(renderIdFromSrc(after.src)).not.toBe("");
+      await expect.poll(() => settledHeroRenderId(page), { timeout: 8_000 }).toBe(thumbId);
       expect(await checkedColour(page)).toBe(colour);
-      if (!wasCurrent) expect(renderIdFromSrc(after.src)).not.toBe(before);
+      if (!wasCurrent) expect(thumbId).not.toBe(before);
     }
   });
 
@@ -566,13 +574,12 @@ test.describe("My Pet on Pet Stage", () => {
     await page.getByRole("button", { name: /Your designs/ }).click();
     const other = page.locator('.appai-my-pet-designs__thumb[aria-pressed="false"]').first();
     await expect(other).toBeVisible({ timeout: 5_000 });
-    const beforeId = renderIdFromSrc((await heroState(page)).src);
+    await expect.poll(() => thumbRenderId(other), { timeout: 45_000 }).not.toBe("");
+    const nextId = await thumbRenderId(other);
+    const beforeId = await settledHeroRenderId(page);
+    expect(nextId).not.toBe(beforeId);
     await other.click({ force: true });
-    await expect.poll(async () => {
-      const state = await heroState(page);
-      if (!state || state.spinner || !state.complete) return beforeId;
-      return renderIdFromSrc(state.src);
-    }, { timeout: 40_000 }).not.toBe(beforeId);
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 8_000 }).toBe(nextId);
 
     await openStore(page, SOCKS);
     await waitForSavedDesign(page);

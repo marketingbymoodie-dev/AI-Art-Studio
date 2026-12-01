@@ -2801,6 +2801,16 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }).catch(function () {});
     }
 
+    // The thumbnail already has this colour's image. Point the cover at it
+    // so the hero can settle before resolve-render comes back.
+    function pinDesignTransitionUrl(token, colorName, url) {
+      var t = state.designTransition;
+      if (!t || t.token !== token || !url) return;
+      t.url = url;
+      if (colorName) t.colour = colorName;
+      scheduleTransitionSwap(token);
+    }
+
     function selectListedDesign(item, fromTarget) {
       var targetLabel = fromTarget || 'click';
       if (!item || (state.restorePending && !state.inlineApplied && !state.previewUrl)) {
@@ -2867,17 +2877,27 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
       state.renderId = item.renderId;
       var cachedNow = readResolveCache(item.renderId);
+      var thumbNow = colorName ? (listedThumbUrl(item.renderId, colorName) || '') : '';
       if (cachedNow && cachedNow.previewUrl) {
         state.previewUrlByColor = (cachedNow.previewUrlsByColor && typeof cachedNow.previewUrlsByColor === 'object')
           ? Object.assign({}, cachedNow.previewUrlsByColor)
           : {};
-        state.previewUrl = (colorName && (previewUrlForColour(colorName) || listedThumbUrl(item.renderId, colorName))) || '';
+        state.previewUrl = (colorName && (previewUrlForColour(colorName) || thumbNow)) || '';
         if (state.previewUrl && colorName && !previewUrlForColour(colorName)) state.previewUrlByColor[colorName] = state.previewUrl;
         state.inlineApplied = true;
         if (state.previewUrl && colorName) {
           setHeroWaiting(false);
           paintColourNow(colorName, state.previewUrl);
+          pinDesignTransitionUrl(token, colorName, state.previewUrl);
         } else if (colorName) setHeroWaiting(true);
+      } else if (thumbNow && colorName) {
+        state.previewUrlByColor = {};
+        state.previewUrlByColor[colorName] = thumbNow;
+        state.previewUrl = thumbNow;
+        state.inlineApplied = true;
+        setHeroWaiting(false);
+        paintColourNow(colorName, thumbNow);
+        pinDesignTransitionUrl(token, colorName, thumbNow);
       } else {
         state.previewUrlByColor = {};
         state.previewUrl = '';
