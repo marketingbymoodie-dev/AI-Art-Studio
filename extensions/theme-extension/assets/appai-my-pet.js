@@ -27,6 +27,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
   // toward 95% until the design arrives. It never sits still.
   var MY_PET_PROGRESS_P50_MS = 22000;
   var MY_PET_PROGRESS_P90_MS = 52000;
+  // Spoken range is 30–40s. A clean first pass finishes near 38s, so the
+  // number stays until 40s and then yields. Past that the bar is still moving.
+  var MY_PET_PROGRESS_ESTIMATE_MS = 40000;
   function myPetProgressPct(elapsedMs) {
     var elapsed = Math.max(0, Number(elapsedMs) || 0);
     var pct;
@@ -50,10 +53,20 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     if (elapsed >= 12000) return 'Checking the pose\u2026';
     return 'Drawing your pet\u2026';
   }
+  function myPetProgressReassurance(elapsedMs) {
+    var elapsed = Math.max(0, Number(elapsedMs) || 0);
+    if (elapsed >= MY_PET_PROGRESS_ESTIMATE_MS) return 'Almost there, perfecting the details\u2026';
+    return 'Hang tight \u2014 this usually takes about 30\u201340 seconds.';
+  }
   try {
     window.__appaiMyPetProgressPct = myPetProgressPct;
     window.__appaiMyPetProgressCopy = myPetProgressCopy;
-    window.__appaiMyPetProgressMarks = { p50: MY_PET_PROGRESS_P50_MS, p90: MY_PET_PROGRESS_P90_MS };
+    window.__appaiMyPetProgressReassurance = myPetProgressReassurance;
+    window.__appaiMyPetProgressMarks = {
+      p50: MY_PET_PROGRESS_P50_MS,
+      p90: MY_PET_PROGRESS_P90_MS,
+      estimate: MY_PET_PROGRESS_ESTIMATE_MS,
+    };
   } catch (e) {}
 
   var myPetWakeSentinel = null;
@@ -9773,14 +9786,17 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var started = startedAt || Date.now();
       body.innerHTML =
         '<h3>Creating your design\u2026</h3>' +
+        '<p class="appai-my-pet-msg appai-progress-reassurance">' + myPetProgressReassurance(Date.now() - started) + '</p>' +
         '<p class="appai-my-pet-msg appai-progress-copy">' + myPetProgressCopy(Date.now() - started) + '</p>' +
         '<div class="appai-progress"><span></span></div>';
       var bar = body.querySelector('.appai-progress > span');
+      var reassurance = body.querySelector('.appai-progress-reassurance');
       var copy = body.querySelector('.appai-progress-copy');
       function paint() {
         if (!document.body.contains(body) || !body.querySelector('.appai-progress')) return false;
         var elapsed = Date.now() - started;
         if (bar) bar.style.width = myPetProgressPct(elapsed).toFixed(2) + '%';
+        if (reassurance) reassurance.textContent = myPetProgressReassurance(elapsed);
         if (copy) copy.textContent = myPetProgressCopy(elapsed);
         return true;
       }

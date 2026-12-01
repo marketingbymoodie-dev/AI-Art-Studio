@@ -631,6 +631,54 @@ test.describe("My Pet on Pet Stage", () => {
     expect(second).toBeGreaterThan(first);
     expect(second).toBeLessThan(100);
     await expect(page.getByText(/taking longer than usual/i)).toHaveCount(0);
+    await expect(page.locator(".appai-progress-reassurance")).toHaveText("Hang tight — this usually takes about 30–40 seconds.");
+    await expect(page.locator(".appai-progress-copy")).toHaveText(/Drawing your pet/);
+  });
+
+  test("the time reassurance shows at the start and yields once the run goes long", async ({ page }) => {
+    await stubCapAllowsAnother(page);
+    await page.route("**/my-pet/upload-photo**", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, photoId: "photo-reassurance" }),
+    }));
+    await page.route("**/my-pet/generate**", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, pending: true, jobId: "44444444-4444-4444-8444-444444444444" }),
+    }));
+    await openStore(page, SOCKS);
+    await waitForSavedDesign(page);
+    const words = await page.evaluate(() => {
+      const line = (window as unknown as { __appaiMyPetProgressReassurance?: (ms: number) => string }).__appaiMyPetProgressReassurance;
+      const marks = (window as unknown as { __appaiMyPetProgressMarks?: { estimate: number } }).__appaiMyPetProgressMarks;
+      if (!line || !marks) return null;
+      return { start: line(0), justUnder: line(marks.estimate - 1), past: line(marks.estimate) };
+    });
+    expect(words, "reassurance helper is on the page").not.toBeNull();
+    expect(words!.start).toBe("Hang tight — this usually takes about 30–40 seconds.");
+    expect(words!.justUnder).toBe(words!.start);
+    expect(words!.past).toBe("Almost there, perfecting the details…");
+    expect(words!.past).not.toMatch(/30|40|second/i);
+
+    await page.getByRole("button", { name: "Try another photo" }).click();
+    await page.locator("#appai-my-pet-file-input").setInputFiles({
+      name: "pet.png",
+      mimeType: "image/png",
+      buffer: TINY_PNG,
+    });
+    const reassurance = page.locator(".appai-progress-reassurance");
+    const stage = page.locator(".appai-progress-copy");
+    await expect(reassurance).toHaveText("Hang tight — this usually takes about 30–40 seconds.");
+    await expect(stage).toHaveText(/Drawing your pet/);
+    await page.evaluate(() => {
+      const now = Date.now();
+      Date.now = () => now + 41000;
+    });
+    await expect(reassurance).toHaveText("Almost there, perfecting the details…");
+    await expect(reassurance).not.toHaveText(/30|second/i);
+    await expect(stage).toHaveText(/Adding the final touches/);
+    await expect(stage).not.toHaveText(/30|second/i);
   });
 
   test("the wake lock is held during generation and released when it finishes", async ({ page }) => {
