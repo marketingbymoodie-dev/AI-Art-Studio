@@ -20,6 +20,7 @@ import {
   METAOBJECT_SCOPE_REFUSAL,
   mockupAlt,
   mockupFileName,
+  coloursWithoutReadyImage,
   variantMediaAssignments,
   printableSizeNames,
   sortApparelSizeNames,
@@ -139,6 +140,22 @@ describe("flywheel promote decisions", () => {
     ]);
     expect(assigned.missing).toEqual(["Red"]);
     expect(assigned.updates.map((row) => row.mediaId)).not.toContain("gid://shopify/MediaImage/grey");
+  });
+
+  it("does not treat a failed media record as the colour's image", () => {
+    const gaps = coloursWithoutReadyImage({
+      title: "Story Time T-Shirt",
+      handle: "story-time-t-shirt",
+      colours: ["Black", "White", "Bay"],
+      media: [
+        { id: "gid://shopify/MediaImage/black", alt: "Story Time T-Shirt on Black", filename: "", status: "FAILED", hasImage: false },
+        { id: "gid://shopify/MediaImage/white", alt: "Story Time T-Shirt on White", filename: "story-time-t-shirt-white-front.jpg", status: "READY", hasImage: true },
+        { id: "gid://shopify/MediaImage/bay-old", alt: "Story Time T-Shirt on Bay", filename: "", status: "FAILED", hasImage: false },
+        { id: "gid://shopify/MediaImage/bay", alt: "Story Time T-Shirt on Bay", filename: "story-time-t-shirt-bay-front.jpg", status: "READY", hasImage: true },
+      ],
+    });
+    expect(gaps.failed).toEqual(["Black"]);
+    expect(gaps.pending).toEqual([]);
   });
 
   it("lays the print file on full bleed", () => {

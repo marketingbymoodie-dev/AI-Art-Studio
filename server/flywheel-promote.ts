@@ -20,6 +20,7 @@ import {
   sortCatalogueColours,
   mockupAlt,
   mockupFileName,
+  coloursWithoutReadyImage,
   variantMediaAssignments,
   colorPatternMetaobjectFields,
   METAOBJECT_SCOPE_REFUSAL,
@@ -398,6 +399,7 @@ export async function linkCatalogueVariantMockups(args: {
         nodes {
           id
           alt
+          status
           ... on MediaImage { image { url } }
         }
       }
@@ -411,34 +413,38 @@ export async function linkCatalogueVariantMockups(args: {
     }
   }`;
   let assigned: { updates: Array<{ id: string; mediaId: string }>; missing: string[] } = { updates: [], missing: [] };
-  let seenMedia = "";
-  for (let attempt = 0; attempt < 8; attempt++) {
+  let gaps = { failed: [] as string[], pending: [] as string[] };
+  for (let attempt = 0; attempt < 20; attempt++) {
     const data = await adminGql(args.shop, args.token, query, { id: productGid });
     const product = data?.product;
     if (!product) throw new Error("Shopify returned no product to attach mockups to.");
-    const media = (product.media?.nodes || []).map((node: { id?: string; alt?: string | null; image?: { url?: string | null } | null }) => ({
-      id: String(node.id || ""),
-      alt: String(node.alt || ""),
-      filename: fileNameFromMediaUrl(String(node.image?.url || "")),
-    })).filter((item: { id: string }) => item.id);
+    const title = String(product.title || "");
+    const handle = String(product.handle || "");
+    const records = (product.media?.nodes || []).map((node: { id?: string; alt?: string | null; status?: string | null; image?: { url?: string | null } | null }) => {
+      const imageUrl = String(node.image?.url || "");
+      return {
+        id: String(node.id || ""),
+        alt: String(node.alt || ""),
+        filename: fileNameFromMediaUrl(imageUrl),
+        status: String(node.status || ""),
+        hasImage: imageUrl.length > 0,
+      };
+    }).filter((item: { id: string }) => item.id);
     const variants = (product.variants?.nodes || []).map((node: { id?: string; selectedOptions?: Array<{ name?: string; value?: string }> }) => ({
       id: String(node.id || ""),
       colour: String(node.selectedOptions?.find((option) => /^colou?r$/i.test(String(option.name || "")))?.value || ""),
     })).filter((variant: { id: string; colour: string }) => variant.id && variant.colour);
-    assigned = variantMediaAssignments({
-      title: String(product.title || ""),
-      handle: String(product.handle || ""),
-      variants,
-      media,
-    });
-    seenMedia = media.map((item: { alt: string; filename: string }) => `${item.alt || "(no alt)"} | ${item.filename || "(no file)"}`).join("; ");
-    const colourCount = new Set(variants.map((variant: { colour: string }) => variant.colour.toLowerCase())).size;
-    if (!assigned.missing.length && assigned.updates.length) break;
-    if (media.length >= colourCount) break;
+    const colours = [...new Set(variants.map((variant: { colour: string }) => variant.colour))];
+    gaps = coloursWithoutReadyImage({ title, handle, colours, media: records });
+    if (gaps.failed.length) break;
+    const ready = records.filter((item: { status: string; hasImage: boolean }) => item.status.toUpperCase() === "READY" && item.hasImage);
+    assigned = variantMediaAssignments({ title, handle, variants, media: ready });
+    if (!gaps.pending.length && !assigned.missing.length && assigned.updates.length) break;
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
-  if (assigned.missing.length || !assigned.updates.length) {
-    throw new Error(`No mockup media for ${assigned.missing.join(", ") || "the ticked colours"}. Media on the product: ${seenMedia || "none"}.`);
+  const missingNames = [...gaps.failed, ...gaps.pending, ...assigned.missing.filter((name) => !gaps.failed.includes(name) && !gaps.pending.includes(name))];
+  if (missingNames.length || !assigned.updates.length) {
+    throw new Error(`No image for ${missingNames.join(", ") || "the ticked colours"}.`);
   }
   for (let i = 0; i < assigned.updates.length; i += 50) {
     const chunk = assigned.updates.slice(i, i + 50);
