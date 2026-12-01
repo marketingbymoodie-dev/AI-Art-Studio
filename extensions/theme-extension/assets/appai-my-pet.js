@@ -2517,30 +2517,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         urls[item.renderId] = url;
         preloadUrl(url);
       }
-      var colour = currentColourName();
-      if (colour) {
-        for (var c = 0; c < list.length; c++) {
-          (function (item) {
-            if (!item || !item.renderId) return;
-            var known = listedThumbUrl(item.renderId, colour);
-            if (known) {
-              rememberListedThumb(item.renderId, colour, known);
-              return;
-            }
-            postJson('my-pet/recomposite', { renderId: item.renderId, colorName: colour }).then(function (res) {
-              if (!res || !res.ok || !res.previewUrl) return;
-              rememberListedThumb(item.renderId, res.colorName || colour, res.previewUrl);
-              if (state.renderId === item.renderId) {
-                state.previewUrlByColor = state.previewUrlByColor || {};
-                if (!urlForColourMap(state.previewUrlByColor, res.colorName || colour)) {
-                  state.previewUrlByColor[res.colorName || colour] = res.previewUrl;
-                }
-              }
-              if (designsPop && !designsPop.hidden) fillDesigns(state.designs || []);
-            }).catch(function () {});
-          })(list[c]);
-        }
-      }
       try {
         var keep = {};
         var keepIds = Object.keys(urls);
@@ -10266,6 +10242,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     function selectColor(body, colorName, clickedBtn) {
       if (!colorName || !state.renderId) return;
       state.swatchColor = colorName;
+      writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'modal-colour');
       // Aria-current update — selector FIX in staging-86 (swatch-color, not
       // the old "swatch" selector that silently never matched).
       var allBtns = body.querySelectorAll('[data-action="swatch-color"]');

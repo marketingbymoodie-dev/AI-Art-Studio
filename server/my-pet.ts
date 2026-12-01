@@ -1200,7 +1200,9 @@ export async function recompositeMyPetRender(args: { shop: string; deviceKey: st
         `jobUpdate=${afterJobUpdate - afterSign}ms total=${afterJobUpdate - started}ms ` +
         `mapSize=${Object.keys(previewUrlsByColor).length}`,
     );
-    await rememberRenderSelection(render.id, color.name, null);
+    // A colour file is not a saved choice. Warming one design's other
+    // colours, or another design's thumbnail, must not overwrite colorId.
+    // The shopper's swatch saves through updateMyPetSelection.
     rememberColourUrl(previewUrlsByColor, args.colorName, color, previewUrl);
     return { previewUrl, colorName: color.name, previewUrlsByColor };
   }
@@ -1247,7 +1249,6 @@ export async function recompositeMyPetRender(args: { shop: string; deviceKey: st
       `total=${afterJobUpdate - started}ms ` +
       `mapSize=${Object.keys(previewUrlsByColor).length}`,
   );
-  await rememberRenderSelection(render.id, color.name, null);
   rememberColourUrl(previewUrlsByColor, args.colorName, color, previewUrl);
 
   return { previewUrl, colorName: color.name, previewUrlsByColor };
