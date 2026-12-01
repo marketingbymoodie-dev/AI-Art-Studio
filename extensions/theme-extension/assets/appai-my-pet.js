@@ -2306,6 +2306,28 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return grey && (want === 'sport-grey' || want === 'light-grey');
     }
 
+    function colourFileFor(item, colorName) {
+      if (!item) return '';
+      var names = [];
+      if (item.colorName) names.push(item.colorName);
+      if (colorName && !namesMatch(colorName, item.colorName || '')) names.push(colorName);
+      var urls = [];
+      var n;
+      for (n = 0; n < names.length; n++) {
+        var listed = listedThumbUrl(item.renderId, names[n]);
+        if (listed) urls.push(listed);
+      }
+      if (item.heroUrl) urls.push(item.heroUrl);
+      if (item.thumbnailUrl && item.thumbnailUrl !== item.heroUrl) urls.push(item.thumbnailUrl);
+      var u;
+      for (u = 0; u < urls.length; u++) {
+        for (n = 0; n < names.length; n++) {
+          if (urlMatchesColour(urls[u], names[n])) return urls[u];
+        }
+      }
+      return '';
+    }
+
     function listedThumbUrl(renderId, colour) {
       if (!renderId || !colour) return '';
       var hit = state.listedThumbs && state.listedThumbs[listedThumbKey(renderId, colour)];
@@ -2917,9 +2939,12 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         revealHeroAboveSheet();
         lockProductGallery();
         if (state.previewUrlByColor) swapVariantSlides(state.previewUrlByColor);
-        var sameUrl = previewUrlForColour(colorName);
-        if (sameUrl) paintColourNow(colorName, sameUrl);
-        else if (colorName) {
+        var sameUrl = previewUrlForColour(colorName) || colourFileFor(item, colorName);
+        if (sameUrl) {
+          state.previewUrlByColor = state.previewUrlByColor || {};
+          if (!previewUrlForColour(colorName)) state.previewUrlByColor[colorName] = sameUrl;
+          paintColourNow(colorName, sameUrl);
+        } else if (colorName) {
           setHeroWaiting(true);
           swapInlineColor(colorName);
         }
@@ -2928,12 +2953,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
       state.renderId = item.renderId;
       var cachedNow = readResolveCache(item.renderId);
-      var listedNow = colorName ? (listedThumbUrl(item.renderId, colorName) || '') : '';
-      if (listedNow && !urlMatchesColour(listedNow, colorName)) listedNow = '';
-      var savedFile = '';
-      if (colorName && namesMatch(colorName, item.colorName || '')) savedFile = item.heroUrl || item.thumbnailUrl || '';
-      if (savedFile && !urlMatchesColour(savedFile, colorName)) savedFile = '';
-      var thumbNow = listedNow || savedFile || '';
+      var thumbNow = colourFileFor(item, colorName);
       if (cachedNow && cachedNow.previewUrl) {
         state.previewUrlByColor = (cachedNow.previewUrlsByColor && typeof cachedNow.previewUrlsByColor === 'object')
           ? Object.assign({}, cachedNow.previewUrlsByColor)
@@ -2959,6 +2979,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         state.previewUrl = '';
         state.inlineApplied = true;
         holdMissingColours();
+        if (colorName) swapInlineColor(colorName);
       }
       var pending = cachedNow
         ? Promise.resolve(cachedNow)

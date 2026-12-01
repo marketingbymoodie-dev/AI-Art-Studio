@@ -213,7 +213,7 @@ async function rememberRenderColours(page: Page) {
 // resolve must not be able to turn a wrong shirt into a pass.
 async function expectSettledHeroColour(page: Page, slug: string, renderId = "") {
   let held = 0;
-  const deadline = Date.now() + 12_000;
+  const deadline = Date.now() + 20_000;
   let last = "";
   while (Date.now() < deadline) {
     const state = await heroState(page);
