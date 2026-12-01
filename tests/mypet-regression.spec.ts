@@ -1281,6 +1281,72 @@ test.describe("My Pet on Pet Stage", () => {
     await expect.poll(async () => page.locator(".sticky-add-to-cart__bar").getAttribute("data-stuck"), { timeout: 8_000 }).toBe("false");
   });
 
+  test("the original-design link is present before and after a new design", async ({ page }) => {
+    const revert = page.getByRole("button", { name: "Buy the original design instead" });
+    const pressCopy = "Sign up to the Petposterous Press for 2 more custom designs. Exclusive deals and early access to new products included.";
+    await openStore(page, LETTING);
+    await expect(revert).toBeVisible();
+
+    await page.route("**/my-pet/cap-status**", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        allowed: false,
+        perListingCount: 2,
+        perListingLimit: 2,
+        perListingRemaining: 0,
+        emailBonusAvailable: true,
+        emailBonusApplied: false,
+        message: pressCopy,
+      }),
+    }));
+    await openStore(page, LETTING);
+    const press = page.locator("[data-appai-my-pet-press]");
+    await expect(press).toBeVisible();
+    await expect(press).toHaveText(pressCopy);
+    await expect(revert).toBeVisible();
+    const overflow = await page.locator(".appai-my-pet__caption").evaluate((el) => getComputedStyle(el).textOverflow);
+    expect(overflow).not.toBe("ellipsis");
+
+    await page.unroute("**/my-pet/cap-status**");
+    await stubCapAllowsAnother(page);
+    let finish = false;
+    await page.route("**/my-pet/upload-photo**", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, photoId: "photo-revert-link" }),
+    }));
+    await page.route("**/my-pet/generate**", async (route) => {
+      const url = route.request().url();
+      if (url.includes("generate-status")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(finish ? DONE_DESIGN : { ok: true, pending: true, jobId: DONE_DESIGN.jobId }),
+        });
+        return;
+      }
+      const body = route.request().postDataJSON() as { runId?: string };
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, pending: true, jobId: body.runId || DONE_DESIGN.jobId }),
+      });
+    });
+    await openStore(page, LETTING);
+    await expect(revert).toBeVisible();
+    await page.getByRole("button", { name: "Try another photo" }).click();
+    await page.locator("#appai-my-pet-file-input").setInputFiles({
+      name: "pet.png",
+      mimeType: "image/png",
+      buffer: TINY_PNG,
+    });
+    await expect(page.locator(".appai-progress")).toBeVisible();
+    finish = true;
+    await expect(page.locator(".appai-progress")).toBeHidden({ timeout: 20_000 });
+    await expect(revert).toBeVisible();
+  });
+
   test("only Buy the original design instead reverts the gallery", async ({ page }) => {
     await openStore(page, SOCKS);
     await waitForSavedDesign(page);

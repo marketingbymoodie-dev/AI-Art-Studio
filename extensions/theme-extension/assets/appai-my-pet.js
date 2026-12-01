@@ -1530,6 +1530,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (hasDesign) {
         openBtn.textContent = 'Try another photo';
         openBtn.setAttribute('data-appai-my-pet-inline-active', '1');
+        // The hero swap is the only other place that reveals this link.
+        // A saved design that has not painted yet still needs the way back
+        // to the catalogue product.
+        showRevertLink();
       }
       state.captionPainted = true;
       paintPlus();
@@ -1755,23 +1759,27 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         return;
       }
       var message = formatAttemptsMessage(capStatus);
-      var press = message === 'Sign up to the Petposterous Press for 2 more custom designs.'
-        && capStatus.emailBonusAvailable
-        && !capStatus.emailBonusApplied;
+      // The server sentence is longer than the short fallback. Both are the
+      // same signup. Matching only the short line left the long one as plain
+      // text, which the caption then cut off with an ellipsis.
+      var press = capStatus.emailBonusAvailable
+        && !capStatus.emailBonusApplied
+        && String(message || '').indexOf('Sign up to the Petposterous Press') === 0;
       if (press) {
         caption.classList.remove('appai-shimmer');
-        if (!caption.querySelector('[data-appai-my-pet-press]')) {
+        var pressBtn = caption.querySelector('[data-appai-my-pet-press]');
+        if (!pressBtn) {
           caption.textContent = '';
-          var pressBtn = document.createElement('button');
+          pressBtn = document.createElement('button');
           pressBtn.type = 'button';
           pressBtn.className = 'appai-my-pet__press';
           pressBtn.setAttribute('data-appai-my-pet-press', '1');
-          pressBtn.textContent = message;
           pressBtn.addEventListener('click', function () {
             maybePromptEmailSave({ force: true, trigger: 'try-another-photo' });
           });
           caption.appendChild(pressBtn);
         }
+        if (pressBtn.textContent !== message) pressBtn.textContent = message;
       } else {
         caption.textContent = message;
       }
@@ -3279,6 +3287,12 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             if (keepUrl) activateInlinePreviewWithRetry(keepUrl);
           } else if (!ok && !state.inlineApplied && openBtn) openBtn.textContent = openBtnOriginalLabel;
           clearRestoreChrome();
+          var paintedUrl = (state.selectedColour && previewUrlForColour(state.selectedColour)) || state.previewUrl || '';
+          if (state.renderId && !state.reverted && paintedUrl && !heroPaintedSaved(paintedUrl)) {
+            setHeroWaiting(true);
+            var missedHero = findVisibleHeroImg() || findProductHeroImg();
+            if (missedHero) applyPreviewSrc(missedHero, paintedUrl);
+          }
           if (state.capStatus) renderAttemptsCaption(state.capStatus);
         };
         if (ok && window.requestAnimationFrame) {
@@ -3287,7 +3301,29 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           apply();
         }
       }
-      var timer = setTimeout(function () { finishRestore(false); }, 8000);
+      var restoreStarted = Date.now();
+      function armRestoreGiveUp() {
+        timer = setTimeout(function () {
+          if (finished) return;
+          var pendingUrl = (state.selectedColour && previewUrlForColour(state.selectedColour)) || state.previewUrl || '';
+          if (heroPaintedSaved(pendingUrl)) {
+            setHeroWaiting(false);
+            finishRestore(true);
+            return;
+          }
+          if (state.renderId && !state.reverted && (Date.now() - restoreStarted) < 35000) {
+            setHeroWaiting(true);
+            var keepHero = findVisibleHeroImg() || findProductHeroImg();
+            if (keepHero && pendingUrl) applyPreviewSrc(keepHero, pendingUrl);
+            else if (state.selectedColour && state.inlineApplied) swapInlineColor(state.selectedColour);
+            armRestoreGiveUp();
+            return;
+          }
+          finishRestore(false);
+        }, 8000);
+      }
+      var timer = null;
+      armRestoreGiveUp();
 
       function restoredColour() {
         var restoreInfo = currentVariantInfo(root);
@@ -3482,35 +3518,44 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
       function waitForHero(url, fromCache) {
         var askedFresh = !fromCache;
+        var started = Date.now();
         function tick() {
           if (finished) return;
           showRestoreBadge();
           lockRestoreButtons();
+          var liveUrl = url || (state.selectedColour && previewUrlForColour(state.selectedColour)) || state.previewUrl || '';
           var hero = findVisibleHeroImg() || findProductHeroImg();
           if (state.inlineHero && document.body.contains(state.inlineHero)) {
             var visibleNow = findVisibleHeroImg();
             hero = visibleNow || state.inlineHero;
           }
           if (hero) state.inlineHero = hero;
+          // currentSrc is still the catalogue file until this decode finishes.
+          // Finishing on the src attribute used to clear the wait too early.
+          if (heroPaintedSaved(liveUrl)) {
+            setHeroWaiting(false);
+            finishRestore(true);
+            return;
+          }
+          setHeroWaiting(true);
           var src = hero ? String(hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '') : '';
           // The theme's variant HTML swaps this node for the catalogue photo
           // after the first paint. Pin the saved preview again. A rejected
           // decode used to mark the whole restore as failed.
-          if (hero && url && !urlsMatch(src, url)) {
+          if (hero && liveUrl && !urlsMatch(src, liveUrl)) {
             if (state.renderId && stored.renderId && state.renderId !== stored.renderId) {
               finishRestore(true);
               return;
             }
-            applyPreviewSrc(hero, url);
+            applyPreviewSrc(hero, liveUrl);
           }
-          src = hero ? String(hero.currentSrc || (hero.getAttribute && hero.getAttribute('src')) || '') : '';
-          if (hero && url && urlsMatch(src, url) && hero.complete && hero.naturalWidth > 0) {
-            finishRestore(true);
-            return;
-          }
-          if (!askedFresh && fromCache && hero && hero.complete && src && !urlsMatch(src, url)) {
+          if (!askedFresh && fromCache && hero && hero.complete && src && liveUrl && !urlsMatch(src, liveUrl) && (Date.now() - started) > 1500) {
             askedFresh = true;
             fetchFresh();
+            return;
+          }
+          if (Date.now() - started > 35000) {
+            finishRestore(false);
             return;
           }
           setTimeout(tick, 120);
@@ -3591,7 +3636,28 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       for (var i = 0; i < urls.length; i++) decodeHeroUrl(urls[i]);
     }
 
+    // The visible pixels are the saved design only when currentSrc is that
+    // file and it has decoded. The preview flag is set at that moment, not
+    // when the src attribute is written while the catalogue photo is still up.
+    function heroPaintedSaved(url) {
+      var hero = findVisibleHeroImg() || findProductHeroImg();
+      if (!hero || !url || !heroShowsCustom(hero, url)) return false;
+      if (!(hero.complete && hero.naturalWidth > 0)) return false;
+      if (hero.getAttribute('data-appai-my-pet-preview') !== 'true') {
+        hero.setAttribute('data-appai-my-pet-preview', 'true');
+      }
+      return true;
+    }
+
+    function restoreHeroReady() {
+      var url = (state.selectedColour && previewUrlForColour(state.selectedColour)) || state.previewUrl || '';
+      return heroPaintedSaved(url);
+    }
+
     function setHeroWaiting(on) {
+      // A restore used to drop this spinner while the catalogue photo was
+      // still the visible shirt. Hold it until that photo has been replaced.
+      if (!on && state.restorePending && !restoreHeroReady()) on = true;
       var host = mediaHoldContainer(findVisibleHeroImg() || state.inlineHero);
       if (!host) return;
       if (host.style && getComputedStyle(host).position === 'static') host.style.position = 'relative';
