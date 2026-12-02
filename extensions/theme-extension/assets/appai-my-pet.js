@@ -2280,9 +2280,15 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return saved.colorName || '';
     }
 
+    // A reverted design is still in state.renderId so it can be opened again.
+    // It is not the open design: its thumbnail keeps the colour it was saved in.
+    function designRowOpen(renderId) {
+      return !!(renderId && renderId === state.renderId && state.inlineApplied && !state.reverted);
+    }
+
     function designLabelPair(item) {
       var saved = storedChoiceFor(shopifyProductId, item.renderId);
-      var active = item.renderId === state.renderId;
+      var active = designRowOpen(item && item.renderId);
       var savedColour = designColourName(item);
       // The open design follows the swatch. Every other design keeps the
       // colour it was saved in, so its thumbnail is not the shirt on screen.
@@ -2408,7 +2414,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var ordered = designsInMadeOrder(list);
       for (var i = 0; i < ordered.length; i++) {
         var item = ordered[i];
-        var active = item.renderId === state.renderId;
+        var active = designRowOpen(item.renderId);
         var name = 'Design ' + (i + 1);
         var pair = designLabelPair(item);
         var savedColour = designColourName(item);
@@ -2973,12 +2979,16 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       clearTimeout(state.hoverTimer);
       cancelDesignHover(false);
       if (!isDesignSheet()) closeDesigns();
+      // The catalogue colour is the photo on screen before this click moves
+      // the swatch. A later revert puts that photo back. Opening does not
+      // write a colour onto the design.
+      rememberCatalogueColour();
       var saved = storedChoiceFor(shopifyProductId, item.renderId);
       // Paint this design in the colour it was saved in. The swatch moves
       // with it. A size the shopper has not picked stays unchecked.
-      // openedColour is that colour at the click. The resolve stores this
-      // value. It does not read the swatch again, so a swatch left on the
-      // previous view is not saved onto this design.
+      // openedColour is that colour at the click. The resolve paints it and
+      // does not write it, so a swatch left on the previous view is not
+      // saved onto this design.
       var openedColour = designColourName(item) || currentColourName();
       var colorName = openedColour;
       if (colorName && state.selectColourOnly) colorName = state.selectColourOnly(colorName) || colorName;
@@ -3067,13 +3077,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           if (token && token === designSwitchToken) endDesignTransition(token, 'resolve-failed');
           return;
         }
-        // A later swatch click is saved by the swatch handler. This resolve
-        // stores the colour captured at the click, not whatever is checked now.
-        // The paint uses the swatch name chosen for that same click so the
-        // file lookup matches the radio.
+        // A later swatch click is saved by the swatch handler. Opening paints
+        // the colour captured at the click and does not write a colour.
         var sizeNow = currentSizeName();
-        activateStoredDesign(shopifyProductId, item.renderId, res.jobId || item.jobId, openedColour, sizeNow);
-        rememberDesignColour(item.renderId, openedColour);
+        writeStoredRender(shopifyProductId, item.renderId, res.jobId || item.jobId, '', sizeNow);
         state.designSwitchColour = colorName || openedColour || '';
         state.designSwitchSize = sizeNow || '';
         if (state.designTransition && state.designTransition.token === token) {
@@ -4897,6 +4904,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       // The file the server just wrote belongs to genRes.colorName only.
       // Storing it under the swatch name painted the new colour's label on
       // the previous colour's shirt.
+      rememberCatalogueColour();
       var colour = (genRes && genRes.colorName) || currentColourName() || '';
       var activationUrl = (colour && urlForColourMap(state.previewUrlByColor, colour)) || (genRes && genRes.previewUrl) || '';
       state.previewUrlByColor = state.previewUrlByColor || {};
@@ -5785,8 +5793,17 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       state.galleryLocked = false;
       var gallery = mainMediaGallery();
       if (gallery) gallery.removeAttribute('data-appai-gallery-lock');
-      var show = productSlideshow();
-      if (show && show.__appaiSelectLocked) {
+      var shows = [];
+      var mainShow = productSlideshow();
+      if (mainShow) shows.push(mainShow);
+      var locked = [];
+      try { locked = document.querySelectorAll('slideshow-component'); } catch (eLock) { locked = []; }
+      for (var n = 0; n < locked.length; n++) {
+        if (locked[n].__appaiSelectLocked && shows.indexOf(locked[n]) === -1) shows.push(locked[n]);
+      }
+      for (var s = 0; s < shows.length; s++) {
+        var show = shows[s];
+        if (!show || !show.__appaiSelectLocked) continue;
         if (show.__appaiSelect) show.select = show.__appaiSelect;
         if (show.__appaiNext) show.next = show.__appaiNext;
         if (show.__appaiPrev) show.previous = show.__appaiPrev;
@@ -5919,6 +5936,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
       img.__appaiAltWait = '';
       var alt = String(img.getAttribute('alt') || '');
+      // Revert puts this back so the catalogue photo does not keep the
+      // saved design's colour in its alt.
+      if (!img.hasAttribute('data-appai-my-pet-original-alt')) {
+        img.setAttribute('data-appai-my-pet-original-alt', alt);
+      }
       if (new RegExp('\\bon\\s+' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'i').test(alt)) return;
       var next = /\bon\s+/i.test(alt) ? alt.replace(/\bon\s+.+$/i, 'on ' + name) : (alt ? alt + ' on ' + name : 'on ' + name);
       img.setAttribute('alt', next);
@@ -7471,6 +7493,12 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         else img.removeAttribute('sizes');
       } catch (e) {}
       restoreDetachedSources(img);
+      if (img.hasAttribute('data-appai-my-pet-original-alt')) {
+        var origAlt = img.getAttribute('data-appai-my-pet-original-alt');
+        if (origAlt) img.setAttribute('alt', origAlt);
+        else img.removeAttribute('alt');
+        img.removeAttribute('data-appai-my-pet-original-alt');
+      }
       img.removeAttribute('data-appai-my-pet-preview');
       img.removeAttribute('data-appai-my-pet-slide');
     }
@@ -7532,6 +7560,39 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       img.removeAttribute('data-appai-my-pet-preview');
     }
 
+    // The photo on screen while the catalogue is showing. Captured before a
+    // saved design moves the swatch or the slideshow. Revert scrolls back to
+    // this colour instead of whichever slide the design was painted on.
+    function rememberCatalogueColour() {
+      if (state.inlineApplied && !state.reverted) return;
+      var hero = findVisibleHeroImg() || findProductHeroImg();
+      var colour = '';
+      try { colour = (hero && mediaColourForImg(hero)) || ''; } catch (e) {}
+      if (!colour) colour = currentColourName() || '';
+      if (colour) state.catalogueColour = colour;
+    }
+
+    // Opening a design lets the theme fetch that colour's gallery. The
+    // response can arrive after revert and leave the design's slide on
+    // screen. Put the remembered catalogue colour back, including after
+    // that render. Never write it onto a design.
+    function settleCatalogueColour() {
+      var colour = state.catalogueColour || '';
+      if (!colour || !state.reverted || state.inlineApplied) return;
+      unlockProductGallery();
+      showColourSlide(colour);
+      if (state.selectColourOnly) state.selectColourOnly(colour);
+      syncDisplayedColour(colour);
+      // The form can still name the design's colour. Horizon then checks
+      // that radio again. Point it at the catalogue variant without a
+      // change event, so it does not fetch another gallery.
+      var variant = findExactVariant(root, colour, currentSizeName() || null);
+      var form = findMainProductForm(root);
+      var idInput = form ? form.querySelector('input[name="id"], select[name="id"]') : null;
+      if (variant && idInput && String(idInput.value) !== String(variant.id)) idInput.value = String(variant.id);
+      if (designsPop && !designsPop.hidden) fillDesigns(state.designs || []);
+    }
+
     function revertToOriginalDesign() {
       if (state.reverted && !state.inlineApplied) return;
       myPetLog(TAG, 'revert');
@@ -7542,6 +7603,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       clearHeroHold();
       state.reverted = true;
       state.inlineApplied = false;
+      var settleToken = (state.catalogueSettleToken = (state.catalogueSettleToken || 0) + 1);
       // The link can be clicked while the opening cover is still up. A later
       // transition tick must not paint the custom file back over the catalogue.
       var transition = state.designTransition;
@@ -7615,20 +7677,31 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         try { stickyImg.src = stickyImg.getAttribute('data-appai-my-pet-sticky-original-src'); } catch (e) {}
         stickyImg.removeAttribute('data-appai-my-pet-sticky-original-src');
       }
+      if (stickyImg && stickyImg.hasAttribute('data-appai-my-pet-original-alt')) {
+        var stickyAlt = stickyImg.getAttribute('data-appai-my-pet-original-alt');
+        if (stickyAlt) stickyImg.setAttribute('alt', stickyAlt);
+        else stickyImg.removeAttribute('alt');
+        stickyImg.removeAttribute('data-appai-my-pet-original-alt');
+      }
       live = findVisibleHeroImg() || findProductHeroImg() || live;
       if (!live || heroStillCustom(live)) {
         console.warn(TAG, 'revert: no live hero or no original-src stash to restore from');
       } else {
         myPetLog(TAG, 'revert: hero restored', srcTail(live.currentSrc || live.getAttribute('src') || ''));
-        // The catalogue photo can be a different colour from the swatch that
-        // was checked for the custom design. Move the swatch and the Color
-        // label to that photo. Do not save it onto a design.
-        var catalogueColour = mediaColourForImg(live);
-        if (catalogueColour) {
-          if (state.selectColourOnly) state.selectColourOnly(catalogueColour);
-          syncDisplayedColour(catalogueColour);
-        }
+        // The colour to restore was remembered when the shopper left the
+        // catalogue. The visible slide can be the saved design's colour,
+        // because opening scrolled there and that slide's stash is its own
+        // catalogue photo. Do not save this colour onto a design.
+        if (!state.catalogueColour) state.catalogueColour = mediaColourForImg(live) || '';
+        settleCatalogueColour();
+        [400, 1200, 2500, 5000].forEach(function (waitMs) {
+          setTimeout(function () {
+            if (state.catalogueSettleToken !== settleToken) return;
+            settleCatalogueColour();
+          }, waitMs);
+        });
       }
+      if (designsPop && !designsPop.hidden) fillDesigns(state.designs || []);
       // 3. Flip state flags — ATC intercept + variant listeners + observers
       //    all gate on inlineApplied/inlineHero.
       state.inlineHero = null;
@@ -7926,6 +7999,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         state.sectionLoadHook = true;
         document.addEventListener('shopify:section:load', function () {
           state.galleryGuardRoot = null;
+          if (state.reverted) {
+            settleCatalogueColour();
+            setTimeout(settleCatalogueColour, 50);
+            return;
+          }
           if (designTransitionActive()) {
             var heldColour = state.designTransition && state.designTransition.colour;
             if (heldColour && state.selectColourOnly) state.selectColourOnly(heldColour);
