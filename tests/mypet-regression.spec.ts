@@ -461,6 +461,14 @@ function sizeRadios(page: Page) {
 }
 
 test.describe("My Pet on Pet Stage", () => {
+  test.beforeEach(async ({ page }) => {
+    const js = path.join(path.dirname(fileURLToPath(import.meta.url)), "../extensions/theme-extension/assets/appai-my-pet.js");
+    await page.route("**/appai-my-pet.js*", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/javascript",
+      path: js,
+    }));
+  });
 
   test("fresh load keeps the saved design for 10s", async ({ page }) => {
     await openStore(page, SOCKS);
@@ -761,6 +769,94 @@ test.describe("My Pet on Pet Stage", () => {
     expect((await colourLabel(page)).toLowerCase()).toContain(catalogueName.toLowerCase());
   });
 
+  test("revert keeps the saved thumbnail colour and restores the catalogue colour both times", async ({ page }) => {
+    test.setTimeout(360_000);
+    await openStore(page, LETTING);
+    await waitForSavedDesign(page);
+    await page.getByRole("button", { name: /Your designs/ }).click();
+    const thumbs = page.locator(".appai-my-pet-designs__thumb");
+    await expect(thumbs.first()).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => thumbRenderId(thumbs.first()), { timeout: 45_000 }).not.toBe("");
+    const designId = await thumbRenderId(thumbs.first());
+
+    const names = await colourOptionNames(page);
+
+    async function closeDesigns() {
+      const done = page.getByRole("button", { name: "Done" });
+      if (await done.isVisible().catch(() => false)) await done.click();
+    }
+
+    async function designThumb() {
+      const panel = page.locator(".appai-my-pet-designs-backdrop");
+      if (!(await panel.isVisible().catch(() => false))) {
+        await page.getByRole("button", { name: /Your designs/ }).click();
+      }
+      let found = thumbs.first();
+      await expect.poll(async () => {
+        const count = await thumbs.count();
+        for (let i = 0; i < count; i++) {
+          if ((await thumbRenderId(thumbs.nth(i))) === designId) {
+            found = thumbs.nth(i);
+            return true;
+          }
+        }
+        return false;
+      }, { timeout: 20_000 }).toBe(true);
+      return found;
+    }
+
+    async function expectCatalogue(name: string) {
+      await expect.poll(async () => {
+        const state = await heroState(page);
+        if (!state || state.spinner || !state.complete || state.preview) return "";
+        if (renderIdFromSrc(state.src)) return "";
+        if (!altNamesColour(state.alt, name)) return "";
+        if (!sameColourKey(colourSlug(await checkedColour(page)), colourSlug(name))) return "";
+        if (!(await colourLabel(page)).toLowerCase().includes(name.toLowerCase())) return "";
+        return name;
+      }, { timeout: 20_000 }).toBe(name);
+    }
+
+    await closeDesigns();
+    await page.getByRole("button", { name: "Buy the original design instead" }).click();
+    await expect.poll(async () => {
+      const state = await heroState(page);
+      return !!(state && state.complete && !state.spinner && !state.preview && !renderIdFromSrc(state.src));
+    }, { timeout: 20_000 }).toBe(true);
+    const catalogueColour = await checkedColour(page);
+    expect(catalogueColour, "catalogue colour").not.toBe("");
+    const savedColour = names.find((name) => !sameColourKey(colourSlug(name), colourSlug(catalogueColour)));
+    expect(savedColour, "product has two colours").toBeTruthy();
+    await expectCatalogue(catalogueColour);
+
+    const thumb = await designThumb();
+    await thumb.click({ force: true });
+    await closeDesigns();
+    await expect.poll(() => settledHeroRenderId(page), { timeout: 45_000 }).toBe(designId);
+    await clickColourAndSave(page, savedColour!);
+    await expectSettledHeroColour(page, colourSlug(savedColour!), designId);
+
+    await page.getByRole("button", { name: "Buy the original design instead" }).click();
+    await expectCatalogue(catalogueColour);
+    const afterRevert = await designThumb();
+    await expect(afterRevert).toHaveAttribute("aria-pressed", "false");
+    await expect(afterRevert.locator(".appai-my-pet-designs__pair")).toContainText(new RegExp(savedColour!, "i"));
+    await expect.poll(async () => {
+      const src = await afterRevert.locator("img").first().evaluate((img) => {
+        const el = img as HTMLImageElement;
+        return el.currentSrc || el.getAttribute("src") || "";
+      });
+      return sameColourKey(colourKey(src), colourSlug(savedColour!));
+    }, { timeout: 20_000 }).toBe(true);
+
+    await afterRevert.click({ force: true });
+    await expectSettledHeroColour(page, colourSlug(savedColour!), designId);
+    expect(sameColourKey(colourSlug(await checkedColour(page)), colourSlug(savedColour!))).toBe(true);
+    expect((await colourLabel(page)).toLowerCase()).toContain(savedColour!.toLowerCase());
+    await page.getByRole("button", { name: "Buy the original design instead" }).click();
+    await expectCatalogue(catalogueColour);
+  });
+
   test("hovering a saved design previews that design's colour without moving the swatch", async ({ page }) => {
     test.setTimeout(240_000);
     await openStore(page, LETTING);
@@ -1016,6 +1112,7 @@ test.describe("My Pet on Pet Stage", () => {
     await doubleTapVisibleHero(page);
     await expect(page.locator("dialog[open]")).toBeVisible();
 
+    await expect.poll(async () => (await fitZoomState(page))?.width || 0, { timeout: 10_000 }).toBeGreaterThan(80);
     const zoomed = await fitZoomState(page);
     expect(zoomed, "fit zoom image").not.toBeNull();
     expect(renderIdFromSrc(zoomed!.src)).toBe(renderIdFromSrc(onScreen.src));
