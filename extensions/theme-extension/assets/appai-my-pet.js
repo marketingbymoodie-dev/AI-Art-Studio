@@ -2976,7 +2976,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var saved = storedChoiceFor(shopifyProductId, item.renderId);
       // Paint this design in the colour it was saved in. The swatch moves
       // with it. A size the shopper has not picked stays unchecked.
-      var colorName = designColourName(item) || currentColourName();
+      // openedColour is that colour at the click. The resolve stores this
+      // value. It does not read the swatch again, so a swatch left on the
+      // previous view is not saved onto this design.
+      var openedColour = designColourName(item) || currentColourName();
+      var colorName = openedColour;
       if (colorName && state.selectColourOnly) colorName = state.selectColourOnly(colorName) || colorName;
       var sizeName = currentSizeName();
       if (colorName) noteColourSelection(colorName, false);
@@ -3063,26 +3067,25 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           if (token && token === designSwitchToken) endDesignTransition(token, 'resolve-failed');
           return;
         }
-        // A swatch tapped after this click wins over the colour captured
-        // when the design was opened. Resolve must not paint the old shirt.
-        var colourNow = state.selectedColour || currentColourName() || colorName;
+        // A later swatch click is saved by the swatch handler. This resolve
+        // stores the colour captured at the click, not whatever is checked now.
+        // The paint uses the swatch name chosen for that same click so the
+        // file lookup matches the radio.
         var sizeNow = currentSizeName();
-        activateStoredDesign(shopifyProductId, item.renderId, res.jobId || item.jobId, colourNow, sizeNow);
-        rememberDesignColour(item.renderId, colourNow);
-        state.designSwitchColour = colourNow || '';
+        activateStoredDesign(shopifyProductId, item.renderId, res.jobId || item.jobId, openedColour, sizeNow);
+        rememberDesignColour(item.renderId, openedColour);
+        state.designSwitchColour = colorName || openedColour || '';
         state.designSwitchSize = sizeNow || '';
         if (state.designTransition && state.designTransition.token === token) {
           state.designTransition.colour = state.designSwitchColour;
           state.designTransition.sizeName = state.designSwitchSize;
         }
-        var selectedColour = currentColourName();
-        var selectedSize = currentSizeName();
         myPetLog(TAG, 'design select', item.renderId,
           'stored colour=' + (saved.colorName || '(none)'),
           'stored size=' + (saved.sizeName || '(none)'),
-          'selected colour=' + (selectedColour || '(none)'),
-          'selected size=' + (selectedSize || '(none)'));
-        showResolvedDesign(res, colourNow || state.designSwitchColour || selectedColour, true);
+          'opened colour=' + (openedColour || '(none)'),
+          'selected size=' + (sizeNow || '(none)'));
+        showResolvedDesign(res, colorName || openedColour, true);
         if (designsPop && !designsPop.hidden) fillDesigns(state.designs || []);
         revealHeroAboveSheet();
       }).catch(function () {
@@ -7617,6 +7620,14 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         console.warn(TAG, 'revert: no live hero or no original-src stash to restore from');
       } else {
         myPetLog(TAG, 'revert: hero restored', srcTail(live.currentSrc || live.getAttribute('src') || ''));
+        // The catalogue photo can be a different colour from the swatch that
+        // was checked for the custom design. Move the swatch and the Color
+        // label to that photo. Do not save it onto a design.
+        var catalogueColour = mediaColourForImg(live);
+        if (catalogueColour) {
+          if (state.selectColourOnly) state.selectColourOnly(catalogueColour);
+          syncDisplayedColour(catalogueColour);
+        }
       }
       // 3. Flip state flags — ATC intercept + variant listeners + observers
       //    all gate on inlineApplied/inlineHero.
