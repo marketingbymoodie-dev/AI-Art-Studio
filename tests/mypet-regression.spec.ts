@@ -1615,6 +1615,57 @@ function previewUrl(file: string) {
   return `${FIXTURE_ORIGIN}/renders/${file}`;
 }
 
+function colourRaceHtml() {
+  return `<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+  <div class="shopify-section" id="shopify-section-product" data-section-id="product">
+    <media-gallery class="spacing-style sticky-content media-gallery--carousel" data-presentation="carousel">
+      <slideshow-component class="product-media-gallery__slideshow--single-media slideshow--single-media" initial-slide="0" infinite style="--slideshow-timeline: --slide-0;">
+        <slideshow-container ref="slideshowContainer">
+          <slideshow-slides tabindex="-1" ref="scroller">
+            <slideshow-slide ref="slides[]" aria-hidden="false" slide-id="111" style="--slideshow-timeline: --slide-0; --product-media-fit: cover;">
+              <div class="product-media-container product-media-container--image">
+                <div class="product-media" style="--ratio: 1" data-media-id="111">
+                  <img class="product-media__image" alt="Blue" src="${CATALOGUE_SRC}" width="1200" height="1200" style="width:480px;height:480px;display:block" fetchpriority="high">
+                </div>
+              </div>
+            </slideshow-slide>
+          </slideshow-slides>
+        </slideshow-container>
+      </slideshow-component>
+    </media-gallery>
+    <variant-picker data-template-product-match="true">
+      <fieldset class="variant-option--swatches" data-option-name="Color">
+        <legend>Color <span class="variant-option__swatch-value">Blue</span></legend>
+        <label><input type="radio" name="Color" value="Blue" checked> Blue</label>
+        <label><input type="radio" name="Color" value="Green"> Green</label>
+        <label><input type="radio" name="Color" value="Red"> Red</label>
+      </fieldset>
+      <fieldset data-option-name="Size">
+        <legend>Size</legend>
+        <label><input type="radio" name="Size" value="M" checked> M</label>
+      </fieldset>
+    </variant-picker>
+    <form action="/cart/add" method="post">
+      <input type="hidden" name="id" value="111">
+      <button type="submit" name="add">Add to cart</button>
+    </form>
+    <div class="appai-my-pet" id="appai-my-pet-fixture" data-candidate-id="cand-1" data-product-id="9001" data-shop-domain="petposterous.myshopify.com" data-variants='[{"id":111,"option1":"Blue","option2":"M"},{"id":112,"option1":"Green","option2":"M"},{"id":113,"option1":"Red","option2":"M"}]' data-option-names="Color::Size" data-selected-variant="111" data-page-url="${FIXTURE_ORIGIN}/products/tee" data-preview-mode="inline">
+      <button type="button" class="appai-my-pet__designs" data-appai-my-pet-designs hidden>Your designs</button>
+      <button type="button" class="appai-my-pet__button" data-appai-my-pet-open>My Pet</button>
+      <p class="appai-my-pet__plus" data-appai-my-pet-plus hidden></p>
+      <div class="appai-my-pet__meta">
+        <p class="appai-my-pet__caption" data-subtitle="See your pet on this design">See your pet on this design</p>
+      </div>
+    </div>
+  </div>
+  <script src="${FIXTURE_ORIGIN}/assets/appai-my-pet.js" defer></script>
+</body>
+</html>`;
+}
+
 function fixtureHtml() {
   const variants = JSON.stringify([{ id: 111, option1: "Black", option2: "M" }]).replace(/"/g, "&quot;");
   return `<!doctype html>
@@ -1817,6 +1868,155 @@ test.describe("My Pet revert link on production theme markup", () => {
     await link.click();
     await expect(link).toBeHidden();
     await expect(page.locator("img.product-media__image")).toHaveAttribute("src", CATALOGUE_SRC);
+  });
+
+  test("the first revert after a recolour keeps the swatch colour before the selection save finishes", async ({ page }) => {
+    const catalogue = "Blue";
+    const swatch = "Green";
+    const renderId = "22222222-2222-4222-8222-222222222222";
+    const jobId = "11111111-1111-4111-8111-111111111111";
+    const fileFor = (name: string) => `${FIXTURE_ORIGIN}/renders/${renderId}-${colourSlug(name)}.png`;
+    let published = false;
+    let serverColour = catalogue;
+    let selectionStarted = 0;
+    let selectionDone = false;
+    let releaseSelection = () => {};
+    const selectionGate = new Promise<void>((resolve) => { releaseSelection = resolve; });
+
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem("appai-fixture-booted")) return;
+      localStorage.clear();
+      sessionStorage.setItem("appai-fixture-booted", "1");
+    });
+    await page.route(`${FIXTURE_ORIGIN}/products/tee`, (route) => route.fulfill({
+      status: 200,
+      contentType: "text/html",
+      body: colourRaceHtml(),
+    }));
+    await page.route(`${FIXTURE_ORIGIN}/assets/appai-my-pet.js`, (route) => route.fulfill({
+      status: 200,
+      contentType: "application/javascript",
+      path: FIXTURE_JS,
+    }));
+    await page.route(`${FIXTURE_ORIGIN}/renders/**`, (route) => route.fulfill({
+      status: 200,
+      contentType: "image/png",
+      body: TINY_PNG,
+    }));
+    await page.route("**/my-pet/renders**", (route) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        renders: published ? [{
+          renderId,
+          jobId,
+          colorName: serverColour,
+          createdAt: "2026-12-02T00:00:00.000Z",
+          thumbnailUrl: fileFor(serverColour),
+          heroUrl: fileFor(serverColour),
+          previewUrl: fileFor(serverColour),
+        }] : [],
+      }),
+    }));
+    await page.route("**/my-pet/selection**", async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+        return;
+      }
+      selectionStarted += 1;
+      await selectionGate;
+      selectionDone = true;
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+    });
+    await page.route("**/apps/appai/**", async (route) => {
+      const url = route.request().url();
+      if (url.includes("/my-pet/renders") || url.includes("/my-pet/selection")) {
+        await route.fallback();
+        return;
+      }
+      if (url.includes("/my-pet/upload-photo")) {
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, photoId: "photo-colour-race" }) });
+        return;
+      }
+      if (url.includes("/my-pet/generate") && !url.includes("generate-status") && route.request().method() === "POST") {
+        published = true;
+        const body = {
+          ok: true,
+          pending: false,
+          jobId,
+          renderId,
+          previewUrl: fileFor(catalogue),
+          previewUrlsByColor: { Blue: fileFor("Blue"), Green: fileFor("Green"), Red: fileFor("Red") },
+          colorName: catalogue,
+          colourNames: ["Blue", "Green", "Red"],
+        };
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+        return;
+      }
+      if (url.includes("/my-pet/cap-status")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ ok: true, allowed: true, perListingCount: 0, perListingLimit: 3, perListingRemaining: 3 }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+    });
+
+    await page.goto(`${FIXTURE_ORIGIN}/products/tee`);
+    await expect(page.locator('variant-picker input[value="Blue"]')).toBeChecked();
+    await generateOnFixture(page);
+    await expect(page.locator("[data-appai-my-pet-revert]")).toBeVisible();
+    // The revert link is shown before the design transition finishes. The
+    // swatch handler is installed when that transition ends.
+    await expect.poll(async () => {
+      const cover = await page.locator(".appai-my-pet-opening, .appai-my-pet-hero-wait").count();
+      if (cover) return false;
+      return page.locator("img.product-media__image").evaluate((el) => {
+        const image = el as HTMLImageElement;
+        return image.complete && image.naturalWidth > 0 && (image.currentSrc || image.getAttribute("src") || "").includes("22222222-2222-4222-8222-222222222222");
+      });
+    }).toBe(true);
+    await page.waitForTimeout(500);
+    await page.locator('variant-picker input[value="Green"]').click();
+    await expect.poll(() => selectionStarted).toBeGreaterThan(0);
+    expect(selectionDone).toBe(false);
+
+    await page.locator("[data-appai-my-pet-revert]").click();
+    await expect.poll(async () => page.locator('variant-picker input[name="Color"]:checked').inputValue()).toBe(catalogue);
+    await expect(page.locator("img.product-media__image")).toHaveAttribute("src", CATALOGUE_SRC);
+    expect(selectionDone).toBe(false);
+
+    await page.locator("[data-appai-my-pet-designs]").click();
+    const thumb = page.locator(".appai-my-pet-designs__thumb");
+    await expect(thumb).toBeVisible();
+    await expect(thumb).toHaveAttribute("aria-pressed", "false");
+    await expect(thumb.locator(".appai-my-pet-designs__pair")).toContainText(new RegExp(swatch, "i"));
+    await expect.poll(async () => {
+      const src = await thumb.locator("img").first().evaluate((img) => {
+        const el = img as HTMLImageElement;
+        return el.currentSrc || el.getAttribute("src") || "";
+      });
+      return colourKey(src);
+    }).toBe(colourSlug(swatch));
+    expect(selectionDone).toBe(false);
+
+    serverColour = swatch;
+    releaseSelection();
+    await expect.poll(() => selectionDone).toBe(true);
+    await page.locator(".appai-my-pet-designs__done").click();
+    await page.locator("[data-appai-my-pet-designs]").click();
+    await expect(thumb).toHaveAttribute("aria-pressed", "false");
+    await expect(thumb.locator(".appai-my-pet-designs__pair")).toContainText(new RegExp(swatch, "i"));
+    await expect.poll(async () => {
+      const src = await thumb.locator("img").first().evaluate((img) => {
+        const el = img as HTMLImageElement;
+        return el.currentSrc || el.getAttribute("src") || "";
+      });
+      return colourKey(src);
+    }).toBe(colourSlug(swatch));
   });
 
   test("reloading the production markup puts the link on the new block", async ({ page }) => {

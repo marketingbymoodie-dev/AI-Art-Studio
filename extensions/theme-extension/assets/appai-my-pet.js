@@ -266,6 +266,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     writeStoredRecord(shopifyProductId, prev);
     myPetLog(TAG, on ? 'revert stored' : 'revert cleared', renderStorageKey(shopifyProductId));
   }
+  // Colour from a swatch click, until the design list reports that colour.
+  // The selection save is still in flight in that window, and a list fetched
+  // then still names the generate colour.
+  var pendingSelectionColour = {};
   function writeStoredVariantChoice(shopifyProductId, colorName, sizeName, reason) {
     var prev = readStoredRecord(shopifyProductId);
     if (!prev || !prev.renderId) return;
@@ -281,6 +285,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     if (size) prev.sizeName = size;
     else delete prev.sizeName;
     writeStoredRecord(shopifyProductId, prev);
+    if (colour) pendingSelectionColour[prev.renderId] = colour;
     myPetLog(TAG, 'design pref write render=' + prev.renderId +
       ' colour=' + colour + ' size=' + size + ' reason=' + (reason || ''));
     postJson('my-pet/selection', {
@@ -2119,6 +2124,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         rendersRefreshFlight = listDone.then(function (list) {
           rendersRefreshFlight = null;
           if (list && list.length) {
+            keepPendingSelectionColour(list);
             state.designs = list;
             preloadDesignThumbs(list);
           }
@@ -2172,6 +2178,21 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return checkedProductOption('size') || '';
     }
 
+    // A swatch click updates this browser before the selection save returns.
+    // A list fetched in that window still names the generate colour. Keep the
+    // click until a list comes back naming it. Revert does not write a colour.
+    function keepPendingSelectionColour(list) {
+      if (!list) return;
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i];
+        if (!item || !item.renderId) continue;
+        var pending = pendingSelectionColour[item.renderId];
+        if (!pending) continue;
+        if (item.colorName && namesMatch(item.colorName, pending)) delete pendingSelectionColour[item.renderId];
+        else item.colorName = pending;
+      }
+    }
+
     function refreshDesignList() {
       if (!designsBtn) return;
       warmCachedDesignThumbs();
@@ -2181,6 +2202,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
       getJson('my-pet/renders', { productId: shopifyProductId }).then(function (res) {
         var list = res && res.ok && Array.isArray(res.renders) ? res.renders : [];
+        keepPendingSelectionColour(list);
         state.designs = list;
         if (list.length < 1) {
           designsBtn.hidden = true;
@@ -2273,8 +2295,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     function designColourName(item) {
       if (!item) return '';
       // The list row is the colour last saved for this design. A swatch
-      // change writes that row immediately. The stored choice covers a
-      // design the list has not named yet.
+      // click keeps its colour on that row until the selection save is in
+      // the list. The stored choice covers a design the list has not named yet.
       if (item.colorName) return item.colorName;
       var saved = storedChoiceFor(shopifyProductId, item.renderId);
       return saved.colorName || '';
