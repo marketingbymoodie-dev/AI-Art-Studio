@@ -2222,104 +2222,128 @@ function colourMapFor(renderId: string) {
   return map;
 }
 
+// Two saved designs on a six-colour tee, every colour file already on the
+// server. Storage bodies are held for a simulated Slow 4G transfer time.
+async function installMobileFixture(page: Page, options: { resolveHold?: (renderId: string) => number } = {}) {
+  const heroes: Record<string, Buffer> = {};
+  const thumbs: Record<string, Buffer> = {};
+  for (const colour of MOBILE_COLOURS) {
+    heroes[colourSlug(colour.name)] = solidPng(600, colour.rgb);
+    thumbs[colourSlug(colour.name)] = solidPng(32, colour.rgb);
+  }
+  const hold = (bytes: number) => new Promise<void>((resolve) => setTimeout(resolve, SLOW4G_LATENCY_MS + bytes / SLOW4G_BYTES_PER_MS));
+  const downloads: Array<{ kind: "hero" | "thumb"; url: string; at: number; cors: boolean }> = [];
+  const recomposites: Array<{ renderId: string; colorName: string; at: number }> = [];
+  const selections: Array<{ renderId: string; colorName: string; at: number }> = [];
+  const started = Date.now();
+
+  await page.addInitScript(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    const w = window as unknown as { __appaiLongTasks: number[] };
+    w.__appaiLongTasks = [];
+    try {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) w.__appaiLongTasks.push(Math.round(entry.duration));
+      }).observe({ type: "longtask", buffered: true });
+    } catch {}
+  });
+  await page.route(`${FIXTURE_ORIGIN}/products/tee`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: mobileFixtureHtml() }));
+  await page.route(`${FIXTURE_ORIGIN}/assets/appai-my-pet.js`, (route) => route.fulfill({ status: 200, contentType: "text/javascript", path: FIXTURE_JS }));
+  await page.route(`${FIXTURE_ORIGIN}/cdn/**`, async (route) => {
+    await hold(TINY_PNG.length);
+    await route.fulfill({ status: 200, contentType: "image/png", body: TINY_PNG });
+  });
+  await page.route(`${STORAGE_ORIGIN}/**`, async (route) => {
+    const url = route.request().url();
+    const slug = colourKey(url);
+    const thumb = url.includes("/render/image/");
+    const body = (thumb ? thumbs : heroes)[slug];
+    if (!body) {
+      await route.fulfill({ status: 404, body: "" });
+      return;
+    }
+    downloads.push({ kind: thumb ? "thumb" : "hero", url, at: Date.now() - started, cors: !!route.request().headers().origin });
+    await hold(body.length);
+    await route.fulfill({ status: 200, contentType: "image/png", headers: { "access-control-allow-origin": "*" }, body });
+  });
+  await page.route("**/apps/appai/**", async (route) => {
+    const url = route.request().url();
+    await hold(600);
+    if (url.includes("/my-pet/renders")) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          renders: [
+            { renderId: DESIGN_B, jobId: "11111111-1111-4111-8111-11111111111b", colorName: "Chambray", createdAt: "2026-12-02T10:00:00.000Z", heroUrl: heroUrlFor(DESIGN_B, "Chambray"), thumbnailUrl: thumbUrlFor(DESIGN_B, "Chambray"), previewUrl: heroUrlFor(DESIGN_B, "Chambray") },
+            { renderId: DESIGN_A, jobId: "11111111-1111-4111-8111-11111111111a", colorName: "Bay", createdAt: "2026-12-01T10:00:00.000Z", heroUrl: heroUrlFor(DESIGN_A, "Bay"), thumbnailUrl: thumbUrlFor(DESIGN_A, "Bay"), previewUrl: heroUrlFor(DESIGN_A, "Bay") },
+          ],
+        }),
+      });
+      return;
+    }
+    if (url.includes("/my-pet/resolve-render")) {
+      const renderId = new URL(url).searchParams.get("renderId") || "";
+      const colour = renderId === DESIGN_A ? "Bay" : "Chambray";
+      const extra = options.resolveHold ? options.resolveHold(renderId) : 0;
+      if (extra > 0) await new Promise<void>((resolve) => setTimeout(resolve, extra));
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          renderId,
+          jobId: `11111111-1111-4111-8111-11111111111${renderId === DESIGN_A ? "a" : "b"}`,
+          previewUrl: heroUrlFor(renderId, colour),
+          previewUrlsByColor: colourMapFor(renderId),
+          colorName: colour,
+          colourNames: MOBILE_COLOURS.map((c) => c.name),
+        }),
+      });
+      return;
+    }
+    if (url.includes("/my-pet/recomposite") && route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { renderId?: string; colorName?: string };
+      recomposites.push({ renderId: body.renderId || "", colorName: body.colorName || "", at: Date.now() - started });
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, renderId: body.renderId, colorName: body.colorName, previewUrl: heroUrlFor(body.renderId || "", body.colorName || "") }),
+      });
+      return;
+    }
+    if (url.includes("/my-pet/selection") && route.request().method() === "POST") {
+      const body = route.request().postDataJSON() as { renderId?: string; colorName?: string };
+      selections.push({ renderId: body.renderId || "", colorName: body.colorName || "", at: Date.now() - started });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+      return;
+    }
+    if (url.includes("/my-pet/cap-status")) {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, allowed: true, perListingCount: 2, perListingLimit: 3, perListingRemaining: 1 }) });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+  });
+  return { downloads, recomposites, selections, started };
+}
+
+function heroShowing(page: Page, needle: string) {
+  return page.evaluate((wanted) => {
+    const imgs = Array.from(document.querySelectorAll("img.product-media__image")) as HTMLImageElement[];
+    const hit = imgs.find((img) => (img.currentSrc || img.src || "").includes(wanted));
+    return !!(hit && hit.complete && hit.naturalWidth > 0);
+  }, needle);
+}
+
 test.describe("My Pet picker on a throttled phone", () => {
   const { defaultBrowserType: _browser, ...pixel7 } = devices["Pixel 7"];
   test.use({ ...pixel7, storageState: { cookies: [], origins: [] } });
 
   test("rows show real thumbnails within 3 s and never another design's colour", async ({ page, context }) => {
     test.setTimeout(240_000);
-    const heroes: Record<string, Buffer> = {};
-    const thumbs: Record<string, Buffer> = {};
-    for (const colour of MOBILE_COLOURS) {
-      heroes[colourSlug(colour.name)] = solidPng(600, colour.rgb);
-      thumbs[colourSlug(colour.name)] = solidPng(32, colour.rgb);
-    }
-    const hold = (bytes: number) => new Promise<void>((resolve) => setTimeout(resolve, SLOW4G_LATENCY_MS + bytes / SLOW4G_BYTES_PER_MS));
-    const downloads: Array<{ kind: "hero" | "thumb"; url: string; at: number; cors: boolean }> = [];
-    const recomposites: Array<{ renderId: string; colorName: string; at: number }> = [];
-    const started = Date.now();
-
-    await page.addInitScript(() => {
-      localStorage.clear();
-      sessionStorage.clear();
-      const w = window as unknown as { __appaiLongTasks: number[] };
-      w.__appaiLongTasks = [];
-      try {
-        new PerformanceObserver((list) => {
-          for (const entry of list.getEntries()) w.__appaiLongTasks.push(Math.round(entry.duration));
-        }).observe({ type: "longtask", buffered: true });
-      } catch {}
-    });
-    await page.route(`${FIXTURE_ORIGIN}/products/tee`, (route) => route.fulfill({ status: 200, contentType: "text/html", body: mobileFixtureHtml() }));
-    await page.route(`${FIXTURE_ORIGIN}/assets/appai-my-pet.js`, (route) => route.fulfill({ status: 200, contentType: "text/javascript", path: FIXTURE_JS }));
-    await page.route(`${FIXTURE_ORIGIN}/cdn/**`, async (route) => {
-      await hold(TINY_PNG.length);
-      await route.fulfill({ status: 200, contentType: "image/png", body: TINY_PNG });
-    });
-    await page.route(`${STORAGE_ORIGIN}/**`, async (route) => {
-      const url = route.request().url();
-      const slug = colourKey(url);
-      const thumb = url.includes("/render/image/");
-      const body = (thumb ? thumbs : heroes)[slug];
-      if (!body) {
-        await route.fulfill({ status: 404, body: "" });
-        return;
-      }
-      downloads.push({ kind: thumb ? "thumb" : "hero", url, at: Date.now() - started, cors: !!route.request().headers().origin });
-      await hold(body.length);
-      await route.fulfill({ status: 200, contentType: "image/png", headers: { "access-control-allow-origin": "*" }, body });
-    });
-    await page.route("**/apps/appai/**", async (route) => {
-      const url = route.request().url();
-      await hold(600);
-      if (url.includes("/my-pet/renders")) {
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            ok: true,
-            renders: [
-              { renderId: DESIGN_B, jobId: "11111111-1111-4111-8111-11111111111b", colorName: "Chambray", createdAt: "2026-12-02T10:00:00.000Z", heroUrl: heroUrlFor(DESIGN_B, "Chambray"), thumbnailUrl: thumbUrlFor(DESIGN_B, "Chambray"), previewUrl: heroUrlFor(DESIGN_B, "Chambray") },
-              { renderId: DESIGN_A, jobId: "11111111-1111-4111-8111-11111111111a", colorName: "Bay", createdAt: "2026-12-01T10:00:00.000Z", heroUrl: heroUrlFor(DESIGN_A, "Bay"), thumbnailUrl: thumbUrlFor(DESIGN_A, "Bay"), previewUrl: heroUrlFor(DESIGN_A, "Bay") },
-            ],
-          }),
-        });
-        return;
-      }
-      if (url.includes("/my-pet/resolve-render")) {
-        const renderId = new URL(url).searchParams.get("renderId") || "";
-        const colour = renderId === DESIGN_A ? "Bay" : "Chambray";
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            ok: true,
-            renderId,
-            jobId: `11111111-1111-4111-8111-11111111111${renderId === DESIGN_A ? "a" : "b"}`,
-            previewUrl: heroUrlFor(renderId, colour),
-            previewUrlsByColor: colourMapFor(renderId),
-            colorName: colour,
-            colourNames: MOBILE_COLOURS.map((c) => c.name),
-          }),
-        });
-        return;
-      }
-      if (url.includes("/my-pet/recomposite") && route.request().method() === "POST") {
-        const body = route.request().postDataJSON() as { renderId?: string; colorName?: string };
-        recomposites.push({ renderId: body.renderId || "", colorName: body.colorName || "", at: Date.now() - started });
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ ok: true, renderId: body.renderId, colorName: body.colorName, previewUrl: heroUrlFor(body.renderId || "", body.colorName || "") }),
-        });
-        return;
-      }
-      if (url.includes("/my-pet/cap-status")) {
-        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, allowed: true, perListingCount: 2, perListingLimit: 3, perListingRemaining: 1 }) });
-        return;
-      }
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
-    });
+    const { downloads, recomposites, started } = await installMobileFixture(page);
 
     const cdp = await context.newCDPSession(page);
     await cdp.send("Network.enable");
@@ -2410,11 +2434,7 @@ test.describe("My Pet picker on a throttled phone", () => {
     await expect.poll(async () => {
       const cover = await page.locator(".appai-my-pet-opening, .appai-my-pet-hero-wait").count();
       if (cover) return "cover";
-      return page.evaluate(() => {
-        const imgs = Array.from(document.querySelectorAll("img.product-media__image")) as HTMLImageElement[];
-        const hit = imgs.find((img) => (img.currentSrc || img.src || "").includes("bbbb2222-0000-4000-8000-00000000000b-chambray"));
-        return hit && hit.complete && hit.naturalWidth > 0 ? "hero" : "waiting";
-      });
+      return (await heroShowing(page, `${DESIGN_B}-chambray`)) ? "hero" : "waiting";
     }, { timeout: 30_000, intervals: [200] }).toBe("hero");
     console.log(`[mobile] hero painted ${Date.now() - tapAt} ms after tap`);
 
@@ -2450,5 +2470,79 @@ test.describe("My Pet picker on a throttled phone", () => {
     expect(new Set(heroPaths).size).toBe(heroPaths.length);
     // Before the per-root variants cache a single open was one 11–22 s task at 4x CPU.
     expect(longest).toBeLessThan(3_000);
+  });
+
+  // The hero swaps to the tapped design from its list thumbnail before the
+  // resolve answers. A swatch tapped in that window used to be painted over
+  // by the resolve (which repainted the colour captured at the tap) and
+  // saved onto the previous design, whose id the stored record still held.
+  test("a swatch tapped while a design is still resolving wins and is saved on that design", async ({ page }) => {
+    test.setTimeout(120_000);
+    let slowResolve = false;
+    const { recomposites, selections } = await installMobileFixture(page, {
+      resolveHold: (renderId) => (slowResolve && renderId === DESIGN_B ? 4_000 : 0),
+    });
+
+    await page.goto(`${FIXTURE_ORIGIN}/products/tee`);
+    const designsBtn = page.locator("[data-appai-my-pet-designs]");
+    await expect(designsBtn).toBeVisible({ timeout: 30_000 });
+    await expect(designsBtn).toHaveText("Your designs (2)");
+
+    const rows = page.locator(".appai-my-pet-designs__thumb");
+    const checkedColour = page.locator('variant-picker input[name="Color"]:checked');
+    const done = page.getByRole("button", { name: "Done" });
+    // The fixture has no stylesheet, so the sheet's Done button can sit below
+    // a full-size row image; a dispatched click does not need it in view.
+    const closeSheet = async () => { if (await done.isVisible().catch(() => false)) await done.dispatchEvent("click"); };
+    const coverGone = async () => (await page.locator(".appai-my-pet-opening, .appai-my-pet-hero-wait").count()) === 0;
+
+    // Design A first, so the swatch handler is installed and the stored
+    // record names A — the state a shopper is in when they open a second design.
+    await designsBtn.tap();
+    await expect(rows).toHaveCount(2);
+    await rows.nth(0).dispatchEvent("click");
+    await closeSheet();
+    await expect.poll(async () => (await coverGone()) && (await heroShowing(page, `${DESIGN_A}-bay`)), { timeout: 30_000 }).toBe(true);
+    await expect(checkedColour).toHaveValue("Bay");
+    await page.waitForTimeout(1_000);
+
+    slowResolve = true;
+    // The list preloads a resolve into sessionStorage; drop it so this open
+    // goes to the (held) server like a design opened from a fresh tab.
+    await page.evaluate((id) => sessionStorage.removeItem(`appai_my_pet_resolve_v1:${id}`), DESIGN_B);
+    await designsBtn.tap();
+    const tapAt = Date.now();
+    await rows.nth(1).dispatchEvent("click");
+    await expect(checkedColour).toHaveValue("Chambray");
+    await closeSheet();
+    await page.locator('variant-picker input[value="Black"]').dispatchEvent("click");
+    await expect(checkedColour).toHaveValue("Black");
+    expect(Date.now() - tapAt, "swatch tapped before the resolve answered").toBeLessThan(3_500);
+
+    // Past the resolve: the swatch, hero and saved colour all say Black.
+    await page.waitForTimeout(5_000);
+    await expect(checkedColour).toHaveValue("Black");
+    await expect.poll(() => heroShowing(page, `${DESIGN_B}-black`), { timeout: 20_000 }).toBe(true);
+    await page.waitForTimeout(1_500);
+    await expect(checkedColour).toHaveValue("Black");
+    // The slide on screen (other slides hold the other colours' files).
+    const visibleHero = () => page.evaluate(() => {
+      const slide = document.querySelector('slideshow-slide[aria-hidden="false"]');
+      const img = slide ? (slide.querySelector("img.product-media__image") as HTMLImageElement | null) : null;
+      return img && img.complete && img.naturalWidth > 0 ? (img.currentSrc || img.src || "").split("/").pop() || "" : "";
+    });
+    expect(await visibleHero()).toContain(`${DESIGN_B}-black`);
+
+    const blackWrites = selections.filter((s) => s.colorName === "Black");
+    expect(blackWrites.length).toBeGreaterThan(0);
+    expect(blackWrites.map((s) => s.renderId), "Black saved on Design B only").toEqual(blackWrites.map(() => DESIGN_B));
+    expect(selections.filter((s) => s.renderId === DESIGN_A && s.colorName !== "Bay")).toEqual([]);
+    expect(recomposites.filter((r) => r.renderId === DESIGN_A)).toEqual([]);
+
+    await designsBtn.tap();
+    await expect(rows.nth(1)).toHaveAttribute("aria-pressed", "true");
+    await expect(rows.nth(1).locator(".appai-my-pet-designs__pair")).toContainText("Black");
+    await expect.poll(async () => colourKey(await rows.nth(1).locator("img").first().evaluate((img) => (img as HTMLImageElement).currentSrc || img.getAttribute("src") || ""))).toBe("black");
+    await expect(rows.nth(0).locator(".appai-my-pet-designs__pair")).toContainText("Bay");
   });
 });
