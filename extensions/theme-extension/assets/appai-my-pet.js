@@ -270,26 +270,33 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
   // The selection save is still in flight in that window, and a list fetched
   // then still names the generate colour.
   var pendingSelectionColour = {};
-  function writeStoredVariantChoice(shopifyProductId, colorName, sizeName, reason) {
+  // renderId is the design on screen. While a design open is still
+  // resolving, the record still names the previous design, and a swatch
+  // clicked in that window belongs to the one being opened.
+  function writeStoredVariantChoice(shopifyProductId, colorName, sizeName, reason, renderId) {
     var prev = readStoredRecord(shopifyProductId);
-    if (!prev || !prev.renderId) return;
+    var target = renderId || (prev && prev.renderId) || '';
+    if (!target) return;
+    prev = prev || {};
     var choices = choicesFromRecord(prev);
-    var own = choices[prev.renderId] || { colorName: '', sizeName: '' };
+    var own = choices[target] || { colorName: '', sizeName: '' };
     var colour = colorName || own.colorName || '';
     // Empty size clears a size. The variant on the form is often S before
     // the shopper picks one, and keeping that value labelled and preselected it.
     var size = sizeName || '';
-    choices[prev.renderId] = { colorName: colour, sizeName: size };
+    choices[target] = { colorName: colour, sizeName: size };
     prev.choices = choices;
-    if (colour) prev.colorName = colour;
-    if (size) prev.sizeName = size;
-    else delete prev.sizeName;
+    if (prev.renderId === target) {
+      if (colour) prev.colorName = colour;
+      if (size) prev.sizeName = size;
+      else delete prev.sizeName;
+    }
     writeStoredRecord(shopifyProductId, prev);
-    if (colour) pendingSelectionColour[prev.renderId] = colour;
-    myPetLog(TAG, 'design pref write render=' + prev.renderId +
+    if (colour) pendingSelectionColour[target] = colour;
+    myPetLog(TAG, 'design pref write render=' + target +
       ' colour=' + colour + ' size=' + size + ' reason=' + (reason || ''));
     postJson('my-pet/selection', {
-      renderId: prev.renderId,
+      renderId: target,
       colorName: colour,
       sizeName: size,
     }).catch(function () {});
@@ -2544,6 +2551,20 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (spin && spin.parentNode) spin.parentNode.removeChild(spin);
     }
 
+    // A row whose picture is on screen must not keep its spinner. The load
+    // listener covers the normal case; these checks catch a picture that
+    // became complete without that event reaching this row (seen once in
+    // ~6 throttled runs, row rebuilt while its file was still arriving).
+    function watchListedThumb(img, spin) {
+      var delays = [200, 600, 1500];
+      for (var d = 0; d < delays.length; d++) {
+        setTimeout(function () {
+          if (!spin || !spin.parentNode || !img || !img.isConnected) return;
+          if (img.complete && img.naturalWidth > 0) finishListedThumb(img, spin);
+        }, delays[d]);
+      }
+    }
+
     function fillDesigns(list) {
       var row = designsPop.querySelector('.appai-my-pet-designs__row');
       if (!row) return;
@@ -2587,6 +2608,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         frame.appendChild(img);
         frame.appendChild(spin);
         if (thumbSrc && img.complete && img.naturalWidth > 0) finishListedThumb(img, spin);
+        else watchListedThumb(img, spin);
         var zoom = document.createElement('span');
         zoom.className = 'appai-my-pet-designs__zoom';
         zoom.style.backgroundColor = shirt;
@@ -3225,6 +3247,16 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         // the colour captured at the click and does not write a colour.
         var sizeNow = currentSizeName();
         writeStoredRender(shopifyProductId, item.renderId, res.jobId || item.jobId, '', sizeNow);
+        // A swatch clicked while this resolve was in flight moved the
+        // transition's colour. Painting the colour captured at the tap put
+        // that swatch back and left the shopper's choice unpainted.
+        var tapped = colorName || openedColour || '';
+        var transitionColour = (state.designTransition && state.designTransition.token === token && state.designTransition.colour) || '';
+        var liveColour = (transitionColour && !namesMatch(transitionColour, tapped)) ? transitionColour : (state.selectedColour || '');
+        if (liveColour && !namesMatch(liveColour, tapped)) {
+          myPetLog(TAG, 'design select follows swatch', liveColour, 'tapped=' + (colorName || openedColour || '(none)'));
+          colorName = liveColour;
+        }
         state.designSwitchColour = colorName || openedColour || '';
         state.designSwitchSize = sizeNow || '';
         if (state.designTransition && state.designTransition.token === token) {
@@ -6341,6 +6373,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var intent = colorFromSwatchEvent(event);
         if (!intent || !intent.colorName) return;
         var colorName = intent.colorName;
+        // The design this choice belongs to: the one on screen, even while
+        // its open is still resolving and the stored record names the last one.
+        var ownRender = state.reverted ? '' : (state.renderId || '');
         // A section re-render fires change for the colour the theme just
         // fetched. During a design switch that colour is the previous shirt.
         // Treating it as a new choice painted the old colour back and saved it.
@@ -6385,7 +6420,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           if (state.renderId && !state.reverted) lockProductGallery();
           paintColourNow(colorName, url);
           holdVisibleCustom(colorName, url);
-          writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-click');
+          writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-click', ownRender);
           setTimeout(repaintVisibleCustom, 300);
           setTimeout(repaintVisibleCustom, 1200);
           watchColourVisible(swapStarted, colorName, url);
@@ -6404,13 +6439,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             state.colourPaint = { colour: colorName, url: url, started: Date.now(), seq: state.colourPaintSeq || 0 };
             paintColourNow(colorName, url);
           } else if (heroNow) rewriteOnColourAlt(heroNow, colorName);
-          writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-change');
+          writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), 'colour-change', ownRender);
         } else if (intent.kind === 'color' && !url) {
           setHeroWaiting(true);
           swapInlineColor(colorName);
-          writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), event.type === 'click' ? 'colour-click' : 'colour-change');
+          writeStoredVariantChoice(shopifyProductId, colorName, currentSizeName(), event.type === 'click' ? 'colour-click' : 'colour-change', ownRender);
         } else if (event.type === 'click' && intent.kind === 'size') {
-          writeStoredVariantChoice(shopifyProductId, state.selectedColour || colorName, intent.sizeName || '', 'size-click');
+          writeStoredVariantChoice(shopifyProductId, state.selectedColour || colorName, intent.sizeName || '', 'size-click', ownRender);
         }
         if (intent.kind === 'color') rememberDesignColour(state.renderId, colorName);
         if (intent.kind === 'color' && designTransitionActive() && state.designTransition) {
