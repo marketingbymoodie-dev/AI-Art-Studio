@@ -530,10 +530,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     var colors = allColorOptions(root);
     var sizes = allSizeOptions(root);
     if (colors.length < 2 || sizes.length < 2) return;
-    var variants = [];
-    var optionNames = [];
-    try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
-    try { optionNames = (root.getAttribute('data-option-names') || '').split('::'); } catch (e) {}
+    var parsed = rootVariants(root);
+    var variants = parsed.variants;
+    var optionNames = parsed.optionNames;
     function availableInAllColors(size) {
       for (var i = 0; i < colors.length; i++) {
         var found = false;
@@ -588,10 +587,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
    * and a size" refusal that was blocking the flow.
    */
   function findExactVariant(root, colorName, sizeId) {
-    var variants = [];
-    var optionNames = [];
-    try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
-    try { optionNames = (root.getAttribute('data-option-names') || '').split('::'); } catch (e) {}
+    var parsed = rootVariants(root);
+    var variants = parsed.variants;
+    var optionNames = parsed.optionNames;
     for (var i = 0; i < variants.length; i++) {
       var v = variants[i];
       if (v.available === false) continue;
@@ -647,7 +645,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     if (forms.length === 1) return forms[0];
     var variantIdSet = {};
     try {
-      var vs = JSON.parse(root.getAttribute('data-variants') || '[]');
+      var vs = rootVariants(root).variants;
       for (var i = 0; i < vs.length; i++) variantIdSet[String(vs[i].id)] = true;
     } catch (e) {}
     function formVariantIdInSet(form) {
@@ -758,11 +756,52 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
    * / digital / un-imaged variants) are skipped — those colours fall
    * back to the single-hero code path.
    */
-  function getMediaIdByColor(root) {
+  // data-variants is about 65 KB on a 54-variant tee. Every colour lookup
+  // used to parse it again; a design open spent 18 s of a 21 s profile in
+  // that parse on a phone. One parse per attribute value, shared by every
+  // reader. The value is re-read at most twice a second, and at once after
+  // the one writer in this file (applyCatalogueFulfillment).
+  var rootVariantCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var rootVariantLast = null;
+  function rootVariants(root) {
+    if (!root || !root.getAttribute) return { variants: [], optionNames: [], mediaIdByColor: null, colours: null, sizes: null };
+    var hit = rootVariantCache ? rootVariantCache.get(root) : (rootVariantLast && rootVariantLast.root === root ? rootVariantLast : null);
+    var now = Date.now();
+    if (hit && now - hit.checkedAt < 500) return hit;
+    var raw = root.getAttribute('data-variants') || '[]';
+    var names = root.getAttribute('data-option-names') || '';
+    if (hit && hit.raw === raw && hit.names === names) {
+      hit.checkedAt = now;
+      return hit;
+    }
     var variants = [];
-    var optionNames = [];
-    try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
-    try { optionNames = (root.getAttribute('data-option-names') || '').split('::'); } catch (e) {}
+    try { variants = JSON.parse(raw); } catch (e) { variants = []; }
+    if (!Array.isArray(variants)) variants = [];
+    var entry = {
+      root: root,
+      raw: raw,
+      names: names,
+      checkedAt: now,
+      variants: variants,
+      optionNames: names.split('::'),
+      mediaIdByColor: null,
+      colours: null,
+      sizes: null,
+    };
+    if (rootVariantCache) rootVariantCache.set(root, entry);
+    else rootVariantLast = entry;
+    return entry;
+  }
+  function invalidateRootVariants(root) {
+    if (rootVariantCache && root) rootVariantCache.delete(root);
+    rootVariantLast = null;
+  }
+
+  function getMediaIdByColor(root) {
+    var entry = rootVariants(root);
+    if (entry.mediaIdByColor) return entry.mediaIdByColor;
+    var variants = entry.variants;
+    var optionNames = entry.optionNames;
     var map = {};
     for (var i = 0; i < variants.length; i++) {
       var v = variants[i];
@@ -773,14 +812,14 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var color = findOptionValue(v, optionNames, ['color', 'colour']);
       if (color && !map[color]) map[color] = mediaId;
     }
+    entry.mediaIdByColor = map;
     return map;
   }
 
   function currentVariantInfo(root) {
-    var variants = [];
-    var optionNames = [];
-    try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
-    try { optionNames = (root.getAttribute('data-option-names') || '').split('::'); } catch (e) {}
+    var entry = rootVariants(root);
+    var variants = entry.variants;
+    var optionNames = entry.optionNames;
     var form = findMainProductForm(root);
     var idInput = form ? form.querySelector('input[name="id"], select[name="id"]') : null;
     var variantId = idInput ? idInput.value : root.getAttribute('data-selected-variant');
@@ -796,10 +835,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
   /** All colour option values across the base product's variants (preserves order, deduped). */
   function allColorOptions(root) {
-    var variants = [];
-    var optionNames = [];
-    try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
-    try { optionNames = (root.getAttribute('data-option-names') || '').split('::'); } catch (e) {}
+    var entry = rootVariants(root);
+    if (entry.colours) return entry.colours.slice();
+    var variants = entry.variants;
+    var optionNames = entry.optionNames;
     var seen = {};
     var out = [];
     for (var i = 0; i < variants.length; i++) {
@@ -808,15 +847,16 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       seen[name] = true;
       out.push(String(name));
     }
-    return out;
+    entry.colours = out;
+    return out.slice();
   }
 
   /** All size option values across the base product's variants (preserves order, deduped). */
   function allSizeOptions(root) {
-    var variants = [];
-    var optionNames = [];
-    try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
-    try { optionNames = (root.getAttribute('data-option-names') || '').split('::'); } catch (e) {}
+    var entry = rootVariants(root);
+    if (entry.sizes) return entry.sizes.slice();
+    var variants = entry.variants;
+    var optionNames = entry.optionNames;
     var seen = {};
     var out = [];
     for (var i = 0; i < variants.length; i++) {
@@ -827,7 +867,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       seen[key] = true;
       out.push(key);
     }
-    return out;
+    entry.sizes = out;
+    return out.slice();
   }
 
   var SIZE_RANK = ['xs', 's', 'm', 'l', 'xl', '2xl', '3xl', '4xl', '5xl'];
@@ -894,10 +935,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
   /** Find the first variant that matches the given colour (and current size if possible). */
   function variantForColor(root, colorName, preferSizeId) {
-    var variants = [];
-    var optionNames = [];
-    try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
-    try { optionNames = (root.getAttribute('data-option-names') || '').split('::'); } catch (e) {}
+    var parsed = rootVariants(root);
+    var variants = parsed.variants;
+    var optionNames = parsed.optionNames;
     var exact = null;
     var colorOnly = null;
     for (var i = 0; i < variants.length; i++) {
@@ -916,10 +956,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
   /** Find the first variant that matches the given size (and current colour if possible). */
   function variantForSize(root, sizeId, preferColorName) {
-    var variants = [];
-    var optionNames = [];
-    try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
-    try { optionNames = (root.getAttribute('data-option-names') || '').split('::'); } catch (e) {}
+    var parsed = rootVariants(root);
+    var variants = parsed.variants;
+    var optionNames = parsed.optionNames;
     var exact = null;
     var sizeOnly = null;
     for (var i = 0; i < variants.length; i++) {
@@ -1442,8 +1481,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
   function plusLabelForRoot(root, surchargeCents) {
     if (!surchargeCents) return '';
     var info = currentVariantInfo(root);
-    var variants = [];
-    try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
+    var variants = rootVariants(root).variants;
     var variant = null;
     for (var i = 0; i < variants.length; i++) {
       if (String(variants[i].id) === String(info.variantId)) { variant = variants[i]; break; }
@@ -1941,6 +1979,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
       if (!blocked) return;
       root.setAttribute('data-variants', JSON.stringify(variants));
+      invalidateRootVariants(root);
       myPetLog(TAG, 'unfulfillable variants blocked n=' + blocked);
       if (typeof state.reapplySwatches === 'function') state.reapplySwatches();
     }
@@ -2056,7 +2095,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         for (var i = 0; i < list.length; i++) {
           var item = list[i];
           if (!item || item.renderId !== renderId) continue;
-          if (item.thumbnailUrl && signedUrlUsable(item.thumbnailUrl)) return item.thumbnailUrl;
+          if (item.heroUrl && signedUrlUsable(item.heroUrl)) return item.heroUrl;
+          if (item.thumbnailUrl && !isThumbTransformUrl(item.thumbnailUrl) && signedUrlUsable(item.thumbnailUrl)) return item.thumbnailUrl;
         }
       }
       if (res && res.previewUrl && myPetStoragePath(res.previewUrl) === path && signedUrlUsable(res.previewUrl)) {
@@ -2117,21 +2157,16 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var resolveDone = getJson('my-pet/resolve-render', { renderId: renderId }).then(function (res) {
         return res && res.ok ? res : null;
       }, function () { return null; });
-      var listDone = rendersRefreshFlight || getJson('my-pet/renders', { productId: shopifyProductId }).then(function (res) {
-        return res && res.ok && Array.isArray(res.renders) ? res.renders : [];
-      }, function () { return []; });
+      // A re-sign needs new URLs, so the list is forced; concurrent
+      // re-signs share the one request through fetchDesignList.
       if (!rendersRefreshFlight) {
-        rendersRefreshFlight = listDone.then(function (list) {
+        rendersRefreshFlight = fetchDesignList(true).then(function (list) {
           rendersRefreshFlight = null;
-          if (list && list.length) {
-            keepPendingSelectionColour(list);
-            state.designs = list;
-            preloadDesignThumbs(list);
-          }
-          return list;
+          if (list && list.length) preloadDesignThumbs(list);
+          return list || [];
         }, function () { rendersRefreshFlight = null; return []; });
-        listDone = rendersRefreshFlight;
       }
+      var listDone = rendersRefreshFlight;
       Promise.all([resolveDone, listDone]).then(function (pair) {
         var res = pair[0];
         var list = pair[1] || [];
@@ -2153,17 +2188,27 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         paintResignedUrl(slot, fresh);
       }, function () { slot.started = false; });
     }
+    // Keyed by pathname: the same file under a newly signed token is the
+    // same picture, and a second list reply must not download it again.
+    var preloadedPaths = {};
     function preloadUrl(url) {
       if (!url || String(url).indexOf('http') !== 0) return;
       if (!signedUrlUsable(url)) {
         if (isMyPetSignedPreview(url)) resignPreviewUrl(url);
         return;
       }
+      var pathKey = '';
+      try { pathKey = urlPath(url); } catch (ePath) { pathKey = ''; }
+      if (pathKey) {
+        if (preloadedPaths[pathKey]) return;
+        preloadedPaths[pathKey] = true;
+      }
       try {
         var img = new Image();
         img.decoding = 'async';
         if (previewNeedsCors(url)) img.crossOrigin = 'anonymous';
         img.onerror = function () {
+          if (pathKey) delete preloadedPaths[pathKey];
           if (!isMyPetSignedPreview(url)) return;
           resignPreviewUrl(url);
         };
@@ -2193,6 +2238,38 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
     }
 
+    // One list request at a time, and a list fetched in the last few seconds
+    // is reused. Page load used to fetch it twice (caption, then cap-status),
+    // each reply carrying newly signed URLs, so every design's 3.6 MB hero
+    // was downloaded and decoded twice. A render the list does not know
+    // (just generated) always refetches.
+    var designListFlight = null;
+    var designListAt = 0;
+    var DESIGN_LIST_FRESH_MS = 8000;
+    function designListHas(renderId) {
+      var list = state.designs || [];
+      for (var i = 0; i < list.length; i++) if (list[i] && list[i].renderId === renderId) return true;
+      return false;
+    }
+    function fetchDesignList(force) {
+      if (designListFlight) return designListFlight;
+      var fresh = !force && Array.isArray(state.designs) && Date.now() - designListAt < DESIGN_LIST_FRESH_MS
+        && (!state.renderId || designListHas(state.renderId));
+      if (fresh) return Promise.resolve(state.designs);
+      designListFlight = getJson('my-pet/renders', { productId: shopifyProductId }).then(function (res) {
+        designListFlight = null;
+        var list = res && res.ok && Array.isArray(res.renders) ? res.renders : [];
+        designListAt = Date.now();
+        keepPendingSelectionColour(list);
+        state.designs = list;
+        return list;
+      }, function (err) {
+        designListFlight = null;
+        throw err;
+      });
+      return designListFlight;
+    }
+
     function refreshDesignList() {
       if (!designsBtn) return;
       warmCachedDesignThumbs();
@@ -2200,10 +2277,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         designsBtn.hidden = false;
         designsBtn.textContent = 'Your designs (1)';
       }
-      getJson('my-pet/renders', { productId: shopifyProductId }).then(function (res) {
-        var list = res && res.ok && Array.isArray(res.renders) ? res.renders : [];
-        keepPendingSelectionColour(list);
-        state.designs = list;
+      fetchDesignList(false).then(function (list) {
         if (list.length < 1) {
           designsBtn.hidden = true;
           closeDesigns();
@@ -2308,13 +2382,27 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return !!(renderId && renderId === state.renderId && state.inlineApplied && !state.reverted);
     }
 
+    // Colour of the open design's row. While a design opens, the theme
+    // re-renders the picker and for a moment no colour radio is checked;
+    // currentColourName() then read the previous design's variant from the
+    // form, which is how a Bay row briefly got a Chambray chip. The colour
+    // the open was started with, then the last swatch choice, come first.
+    function activeRowColour(item) {
+      var t = state.designTransition;
+      var name = '';
+      if (t && t.token === designSwitchToken && item && t.renderId === item.renderId && t.colour) name = t.colour;
+      else name = state.selectedColour || currentColourName() || '';
+      if (!name) return '';
+      return optionForColour(name) || name;
+    }
+
     function designLabelPair(item) {
       var saved = storedChoiceFor(shopifyProductId, item.renderId);
       var active = designRowOpen(item && item.renderId);
       var savedColour = designColourName(item);
       // The open design follows the swatch. Every other design keeps the
       // colour it was saved in, so its thumbnail is not the shirt on screen.
-      var color = active ? (currentColourName() || savedColour) : savedColour;
+      var color = active ? (activeRowColour(item) || savedColour) : savedColour;
       // The generate row used to store the form's default size (S) when the
       // shopper had not picked one. Only a size they picked is labelled.
       var size = active ? currentSizeName() : (saved.sizeName || '');
@@ -2342,13 +2430,33 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return copy;
     }
 
+    // A picker recomposite is only for the colour the row was saved in, or
+    // the colour the design is being opened in. Any other name is a stale
+    // form reading, and composing it is a server render nobody will see.
+    function thumbColourAllowed(item, colour) {
+      if (!item || !colour) return false;
+      if (namesMatch(colour, designColourName(item))) return true;
+      var t = state.designTransition;
+      return !!(t && t.token === designSwitchToken && t.renderId === item.renderId && namesMatch(t.colour, colour));
+    }
+
+    var listedThumbFlights = {};
     function requestListedThumb(renderId, colour, img, zoomImg) {
+      var key = listedThumbKey(renderId, colour);
+      if (listedThumbFlights[key]) return;
+      listedThumbFlights[key] = true;
       postJson('my-pet/recomposite', { renderId: renderId, colorName: colour }).then(function (res) {
+        delete listedThumbFlights[key];
         if (!res || !res.ok || !res.previewUrl) return;
-        if (!img || !img.isConnected) return;
+        // Remembered before the row check: a row rebuilt while this was in
+        // flight finds the file on its next fill instead of asking again.
+        rememberListedThumb(renderId, res.colorName || colour, res.previewUrl);
+        if (!img || !img.isConnected) {
+          if (designsPop && !designsPop.hidden) fillDesigns(state.designs || []);
+          return;
+        }
         assignImgSrc(img, res.previewUrl);
         if (zoomImg) assignImgSrc(zoomImg, res.previewUrl);
-        rememberListedThumb(renderId, res.colorName || colour, res.previewUrl);
         if (state.renderId === renderId) {
           state.previewUrlByColor = state.previewUrlByColor || {};
           var name = res.colorName || colour;
@@ -2358,7 +2466,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             paintColourNow(name, res.previewUrl);
           }
         }
-      }).catch(function () {});
+      }).catch(function () { delete listedThumbFlights[key]; });
     }
 
     function listedThumbKey(renderId, colour) {
@@ -2388,6 +2496,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return grey && (want === 'sport-grey' || want === 'light-grey');
     }
 
+    // The list's thumbnailUrl is a 256 px square for the picker. It must
+    // never be painted onto the hero or stored where a hero lookup reads.
+    function isThumbTransformUrl(url) {
+      return String(url || '').indexOf('/render/image/') !== -1;
+    }
+
+    // Full-size file for this row's colour, for the hero.
     function colourFileFor(item, colorName) {
       if (!item) return '';
       var names = [];
@@ -2400,7 +2515,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (listed) urls.push(listed);
       }
       if (item.heroUrl) urls.push(item.heroUrl);
-      if (item.thumbnailUrl && item.thumbnailUrl !== item.heroUrl) urls.push(item.thumbnailUrl);
+      if (item.thumbnailUrl && item.thumbnailUrl !== item.heroUrl && !isThumbTransformUrl(item.thumbnailUrl)) urls.push(item.thumbnailUrl);
       var u;
       for (u = 0; u < urls.length; u++) {
         for (n = 0; n < names.length; n++) {
@@ -2440,7 +2555,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var name = 'Design ' + (i + 1);
         var pair = designLabelPair(item);
         var savedColour = designColourName(item);
-        var labelColour = active ? (currentColourName() || savedColour) : savedColour;
+        var labelColour = active ? (activeRowColour(item) || savedColour) : savedColour;
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'appai-my-pet-designs__thumb';
@@ -2451,7 +2566,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var shirt = shirtHex(labelColour);
         frame.style.backgroundColor = shirt;
         frame.style.position = 'relative';
-        var thumbSrc = listedThumbUrl(item.renderId, labelColour);
+        // The row's own small square first: it is already the right colour
+        // and a fraction of the full composite. Full-size files only when
+        // the row is shown in another colour than the list saved.
+        var fullSrc = listedThumbUrl(item.renderId, labelColour);
+        var thumbSrc = (item.thumbnailUrl && labelColour && urlMatchesColour(item.thumbnailUrl, labelColour)) ? item.thumbnailUrl : fullSrc;
         var img = document.createElement('img');
         img.alt = '';
         img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
@@ -2460,8 +2579,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         spin.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;';
         spin.innerHTML = '<span style="width:18px;height:18px;border:2px solid rgba(0,0,0,.18);border-top-color:#1a1a1a;border-radius:50%;animation:appai-my-pet-restore-spin .8s linear infinite;"></span>';
         img.style.opacity = thumbSrc ? '1' : '0';
-        if (thumbSrc) assignImgSrc(img, thumbSrc);
+        // Listener before the src: a thumbnail already in memory can fire
+        // load as soon as the src is set, and a listener added after that
+        // left the spinner over a picture that was already showing.
         img.addEventListener('load', function () { finishListedThumb(img, spin); });
+        if (thumbSrc) assignImgSrc(img, thumbSrc);
         frame.appendChild(img);
         frame.appendChild(spin);
         if (thumbSrc && img.complete && img.naturalWidth > 0) finishListedThumb(img, spin);
@@ -2470,9 +2592,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         zoom.style.backgroundColor = shirt;
         var zoomImg = document.createElement('img');
         zoomImg.alt = '';
-        assignImgSrc(zoomImg, thumbSrc);
+        assignImgSrc(zoomImg, fullSrc || thumbSrc);
         zoom.appendChild(zoomImg);
-        if (!thumbSrc && labelColour && item.renderId) requestListedThumb(item.renderId, labelColour, img, zoomImg);
+        if (!thumbSrc && labelColour && item.renderId && thumbColourAllowed(item, labelColour)) requestListedThumb(item.renderId, labelColour, img, zoomImg);
         var title = document.createElement('span');
         title.className = 'appai-my-pet-designs__name';
         title.textContent = name;
@@ -2745,8 +2867,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var listedHover = listedThumbUrl(item.renderId, colour);
       if (listedHover && !urlMatchesColour(listedHover, colour)) listedHover = '';
       var url = colourFileFor(item, colour) || listedHover || '';
-      if (!url && item.thumbnailUrl && colour && urlMatchesColour(item.thumbnailUrl, colour)) url = item.thumbnailUrl;
       if (!url && item.heroUrl && colour && urlMatchesColour(item.heroUrl, colour)) url = item.heroUrl;
+      if (!url && item.thumbnailUrl && colour && !isThumbTransformUrl(item.thumbnailUrl) && urlMatchesColour(item.thumbnailUrl, colour)) url = item.thumbnailUrl;
       if (!url && res) {
         var map = (res.previewUrlsByColor && typeof res.previewUrlsByColor === 'object') ? res.previewUrlsByColor : {};
         if (colour) url = urlForColourMap(map, colour) || '';
@@ -5043,6 +5165,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     }
 
     function noteDesignGalleryMutation() {
+      holdScanDirty();
       var t = state.designTransition;
       if (!t || t.token !== designSwitchToken) return;
       t.lastMutationAt = Date.now();
@@ -5549,6 +5672,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!container || container === document || container === document.body) return;
       var observer = new MutationObserver(function (mutations) {
         if (state.mediaWriting) return;
+        for (var d = 0; d < mutations.length; d++) {
+          if (mutations[d].type === 'childList' && mutations[d].addedNodes && mutations[d].addedNodes.length) { holdScanDirty(); break; }
+        }
         if (designTransitionActive()) {
           noteDesignGalleryMutation();
           return;
@@ -6426,8 +6552,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
       var file = thumbImageFile(img);
       var alt = (img && img.getAttribute('alt')) || '';
-      var variants = [];
-      try { variants = JSON.parse(root.getAttribute('data-variants') || '[]'); } catch (e) {}
+      var variants = rootVariants(root).variants;
       var fileHit = '';
       var altHit = '';
       for (var i = 0; i < variants.length; i++) {
@@ -7017,12 +7142,35 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
     }
 
+    // Every swap used to re-scan every gallery node for every colour. Only
+    // colours whose held/clear state changed are touched now; a full scan
+    // runs when the gallery was re-rendered (see holdScanDirty) or after 4 s.
+    function holdScanDirty() {
+      state.holdScan = null;
+    }
+
     function holdMissingColours() {
       var colours = allColorOptions(root);
-      for (var i = 0; i < colours.length; i++) {
-        if (urlForColourMap(state.previewUrlByColor, colours[i])) clearColourPending(colours[i]);
-        else markColourPending(colours[i]);
+      var i;
+      var want = {};
+      for (i = 0; i < colours.length; i++) {
+        want[colours[i]] = urlForColourMap(state.previewUrlByColor, colours[i]) ? 'clear' : 'pending';
       }
+      var hosts = colourHosts();
+      var prev = state.holdScan;
+      var full = !prev || Date.now() - prev.at > 4000 || prev.hosts.length !== hosts.length;
+      if (!full) {
+        for (i = 0; i < hosts.length; i++) {
+          if (prev.hosts[i] !== hosts[i]) { full = true; break; }
+        }
+      }
+      for (i = 0; i < colours.length; i++) {
+        var colour = colours[i];
+        if (!full && prev.states[colour] === want[colour]) continue;
+        if (want[colour] === 'pending') markColourPending(colour);
+        else clearColourPending(colour);
+      }
+      state.holdScan = { at: Date.now(), hosts: hosts, states: want };
     }
 
     function mergeColourMap(extra) {
@@ -7043,12 +7191,29 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (!urlForColourMap(state.previewUrlByColor, colours[i])) missing.push(colours[i]);
       }
       logColourMap('render=' + String(renderId).slice(0, 8) + ' missing=' + (missing.join(', ') || '(none)'));
+      // The resolve map lists every colour file the server already has, so
+      // a missing colour here is a real compose. One request per colour at
+      // a time; the open path reaches this from more than one place.
+      state.colourFlights = state.colourFlights || {};
       for (var m = 0; m < missing.length; m++) {
         (function (colour) {
+          var flightKey = String(renderId) + '|' + colourNameKey(colour);
+          if (state.colourFlights[flightKey]) return;
+          state.colourFlights[flightKey] = true;
           postJson('my-pet/recomposite', { renderId: renderId, colorName: colour }).then(function (res) {
-            if (!generationCurrent(gen, renderId)) return;
+            delete state.colourFlights[flightKey];
             if (!res || !res.ok || !res.previewUrl) return;
             var name = res.colorName || colour;
+            // The file is this design's whichever generation asked for it.
+            // A swatch click while the request is in flight bumps the
+            // generation and is skipped above as a duplicate, so this reply
+            // must still paint when the design is the one open; only a
+            // different design or a revert makes it a thumbnail-only reply.
+            if (!generationCurrent(null, renderId) || (state.colourMapRenderId && state.colourMapRenderId !== renderId)) {
+              rememberListedThumb(renderId, name, res.previewUrl);
+              return;
+            }
+            state.previewUrlByColor = state.previewUrlByColor || {};
             state.previewUrlByColor[name] = res.previewUrl;
             mergeColourMap(res.previewUrlsByColor);
             clearColourPending(name);
@@ -7063,7 +7228,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
               if (designsPop && !designsPop.hidden) fillDesigns(state.designs || []);
             }
             myPetLog(TAG, 'colour map arrived', name);
-          }).catch(function () {});
+          }).catch(function () { delete state.colourFlights[flightKey]; });
         })(missing[m]);
       }
     }
