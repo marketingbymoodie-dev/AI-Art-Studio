@@ -247,6 +247,7 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "shipping_store_settings",   column: "free_shipping_countries", type: "TEXT NOT NULL DEFAULT 'US'" },
   { table: "shipping_store_settings",   column: "free_shipping_flat_cents", type: "INTEGER NOT NULL DEFAULT 495" },
   { table: "my_pet_settings",           column: "surcharge_cents",         type: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "my_pet_settings",           column: "press_code",              type: "TEXT" },
   { table: "published_products",        column: "price_surcharge_cents",   type: "INTEGER" },
   // Merchant own-key entitlement (unused until merchant own-key mode ships).
   { table: "merchants",                 column: "can_use_own_api_keys",    type: "BOOLEAN NOT NULL DEFAULT FALSE" },
@@ -2449,6 +2450,34 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
     `,
   },
   {
+    name: "my_pet_press_balances",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "my_pet_press_balances" (
+        "id" varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        "shop_domain" text NOT NULL,
+        "email_normalized" text NOT NULL,
+        "device_key" text NOT NULL,
+        "granted" integer NOT NULL,
+        "spent" integer NOT NULL DEFAULT 0,
+        "client_ip" text,
+        "context_product_id" text,
+        "klaviyo_status" text NOT NULL DEFAULT 'pending',
+        "created_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
+  {
+    name: "my_pet_press_redeem_attempts",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "my_pet_press_redeem_attempts" (
+        "id" serial PRIMARY KEY,
+        "shop_domain" text NOT NULL,
+        "client_ip" text NOT NULL DEFAULT '',
+        "created_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
+  {
     name: "my_pet_generation_runs",
     sql: `
       CREATE TABLE IF NOT EXISTS "my_pet_generation_runs" (
@@ -2592,6 +2621,21 @@ const INDEX_MIGRATIONS: { name: string; sql: string }[] = [
     name: "my_pet_email_captures_device_product_idx",
     sql: `CREATE INDEX IF NOT EXISTS "my_pet_email_captures_device_product_idx"
       ON "my_pet_email_captures" ("shop_domain", "device_key", "shopify_product_id")`,
+  },
+  {
+    name: "my_pet_press_balances_shop_email_uidx",
+    sql: `CREATE UNIQUE INDEX IF NOT EXISTS "my_pet_press_balances_shop_email_uidx"
+      ON "my_pet_press_balances" ("shop_domain", "email_normalized")`,
+  },
+  {
+    name: "my_pet_press_balances_shop_device_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "my_pet_press_balances_shop_device_idx"
+      ON "my_pet_press_balances" ("shop_domain", "device_key")`,
+  },
+  {
+    name: "my_pet_press_redeem_attempts_ip_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "my_pet_press_redeem_attempts_ip_idx"
+      ON "my_pet_press_redeem_attempts" ("shop_domain", "client_ip", "created_at")`,
   },
   {
     name: "catalogue_import_rows_batch_file_uidx",

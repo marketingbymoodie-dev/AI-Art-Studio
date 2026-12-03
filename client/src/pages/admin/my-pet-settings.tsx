@@ -38,6 +38,16 @@ type MyPetProductRow = {
   status: string;
 };
 
+type PressRedemptionRow = {
+  email: string;
+  granted: number;
+  spent: number;
+  createdAt: string;
+  klaviyoStatus: string;
+  deviceKeyShort: string;
+  contextProductId: string | null;
+};
+
 function MyPetPerProduct() {
   const { toast } = useToast();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -119,8 +129,11 @@ const STYLE_LABELS: Record<MyPetArtStyle, string> = {
 
 export default function MyPetSettingsPage() {
   const { toast } = useToast();
-  const { data, isLoading, isError } = useQuery<{ settings: MyPetSettings }>({
+  const { data, isLoading, isError } = useQuery<{ settings: MyPetSettings; pressCode?: string }>({
     queryKey: ["/api/admin/my-pet-settings"],
+  });
+  const { data: pressRedemptions } = useQuery<{ redemptions: PressRedemptionRow[] }>({
+    queryKey: ["/api/admin/my-pet-settings/press-redemptions"],
   });
 
   const [basePrompt, setBasePrompt] = useState("");
@@ -128,6 +141,7 @@ export default function MyPetSettingsPage() {
   const [capPerListing, setCapPerListing] = useState("2");
   const [capPerDay, setCapPerDay] = useState("20");
   const [capEmailBonus, setCapEmailBonus] = useState("2");
+  const [pressCode, setPressCode] = useState("");
   const [surcharge, setSurcharge] = useState("0.00");
   const [renderParams, setRenderParams] = useState<MyPetRenderParams>({ ...MY_PET_DEFAULT_RENDER_PARAMS });
 
@@ -138,6 +152,7 @@ export default function MyPetSettingsPage() {
     setCapPerListing(String(data.settings.caps.perListing));
     setCapPerDay(String(data.settings.caps.perDay));
     setCapEmailBonus(String(data.settings.caps.emailBonus));
+    setPressCode(data.pressCode || "");
     setSurcharge(((data.settings.surchargeCents || 0) / 100).toFixed(2));
     if (data.settings.renderParams) setRenderParams({ ...data.settings.renderParams });
   }, [data]);
@@ -152,6 +167,7 @@ export default function MyPetSettingsPage() {
           perDay: Number(capPerDay) || 0,
           emailBonus: Number(capEmailBonus) || 0,
         },
+        pressCode,
         renderParams,
         surchargeCents: Math.round(Number(surcharge) * 100) || 0,
       });
@@ -312,7 +328,7 @@ export default function MyPetSettingsPage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label>Email bonus (per product)</Label>
+                  <Label>Email bonus</Label>
                   <Input
                     type="number"
                     min={0}
@@ -320,6 +336,44 @@ export default function MyPetSettingsPage() {
                     onChange={(e) => setCapEmailBonus(e.target.value)}
                     data-testid="input-my-pet-cap-email-bonus"
                   />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Press code</CardTitle>
+                <CardDescription>
+                  Shown only on this page. Put the same code in the Klaviyo welcome email — it is never sent to the storefront.
+                  A redemption grants the Email bonus number once per email, as a balance on that browser. Spending it on any product is not switched on yet, and ticking the Press box still adds the bonus per product until that switch.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="max-w-xs space-y-1.5">
+                  <Label htmlFor="my-pet-press-code">Code</Label>
+                  <Input
+                    id="my-pet-press-code"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={pressCode}
+                    onChange={(e) => setPressCode(e.target.value)}
+                    data-testid="input-my-pet-press-code"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <p className="text-sm font-medium">Recent redemptions</p>
+                  {(pressRedemptions?.redemptions || []).length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No redemptions yet.</p>
+                  ) : (
+                    <ul className="text-sm space-y-1">
+                      {(pressRedemptions?.redemptions || []).map((row) => (
+                        <li key={`${row.email}-${row.createdAt}`}>
+                          {row.email} — {row.spent} of {row.granted} used — {row.klaviyoStatus} — {new Date(row.createdAt).toLocaleString()}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               </CardContent>
             </Card>

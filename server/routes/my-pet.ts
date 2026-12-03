@@ -38,6 +38,15 @@ import { storage } from "../storage";
 import { ensureValidOfflineAccessToken } from "../shopify-offline-token";
 import { setProductMyPetEnabled } from "../my-pet-metafields";
 import { fulfillableCatalogueVariantIds } from "../catalogue-variant-fulfillment";
+import { trackKlaviyoEvent } from "../klaviyo";
+import {
+  getMyPetPressCode,
+  listMyPetPressRedemptions,
+  normalizePressEmail,
+  parsePressCodeForSave,
+  redeemMyPetPressCode,
+  setMyPetPressCode,
+} from "../my-pet-press-code";
 
 function friendlyGenerateError(err: unknown): string {
   const category = generationErrorCategory(err);
@@ -71,7 +80,8 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       return res.status(403).json({ error: "My Pet settings are not available for this store" });
     }
     const settings = await getMyPetSettings(req.shopDomain);
-    res.json({ settings });
+    const pressCode = (await getMyPetPressCode(req.shopDomain)) || "";
+    res.json({ settings, pressCode });
   });
 
   app.put("/api/admin/my-pet-settings", isAuthenticated, async (req: any, res: Response) => {
@@ -79,11 +89,28 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       return res.status(403).json({ error: "My Pet settings are not available for this store" });
     }
     try {
-      const settings = await updateMyPetSettings(req.shopDomain, req.body || {});
-      res.json({ settings });
+      const body = req.body || {};
+      let nextPressCode: string | null | undefined;
+      if (Object.prototype.hasOwnProperty.call(body, "pressCode")) {
+        const parsed = parsePressCodeForSave(body.pressCode);
+        if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+        nextPressCode = parsed.code;
+      }
+      const settings = await updateMyPetSettings(req.shopDomain, body);
+      if (nextPressCode !== undefined) await setMyPetPressCode(req.shopDomain, nextPressCode);
+      const pressCode = (await getMyPetPressCode(req.shopDomain)) || "";
+      res.json({ settings, pressCode });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || "Could not save settings" });
     }
+  });
+
+  app.get("/api/admin/my-pet-settings/press-redemptions", isAuthenticated, async (req: any, res: Response) => {
+    if (!isMyPetSettingsShop(req.shopDomain)) {
+      return res.status(403).json({ error: "My Pet settings are not available for this store" });
+    }
+    const redemptions = await listMyPetPressRedemptions(req.shopDomain);
+    res.json({ redemptions });
   });
 
   app.get("/api/admin/my-pet-settings/products", isAuthenticated, async (req: any, res: Response) => {
@@ -298,9 +325,48 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
         pageUrl: String(pageUrl),
         colorName: colorName ? String(colorName) : undefined,
       });
+      if (marketingConsent) {
+        const typed = String(email).trim().toLowerCase();
+        const canonical = normalizePressEmail(typed);
+        if (canonical) {
+          await trackKlaviyoEvent({
+            metric: "Petposterous Press Subscribed",
+            email: typed,
+            uniqueId: `press-subscribe:${shop}:${canonical}`,
+            properties: { shop_domain: shop, source: "my_pet_press", normalized_email: canonical },
+          });
+        }
+      }
       res.json({ ok: true, deviceKey: signed });
     } catch (err: any) {
       res.json({ ok: false, code: "email_save_failed", error: err?.message || "Could not send email", deviceKey: signed });
+    }
+  });
+
+  app.post("/api/proxy/my-pet/redeem-press-code", myPetProxyAuth, async (req: Request, res: Response) => {
+    const shop = (req as any).proxyShop as string;
+    const email = String(req.body?.email || "");
+    const code = String(req.body?.code || "");
+    if (!shop || !email || !code) {
+      return res.status(400).json({ ok: false, error: "Email and code are required" });
+    }
+    const { deviceKey, signed } = ensureMyPetDeviceKeyFromProxy(req, res);
+    try {
+      const result = await redeemMyPetPressCode({
+        shop,
+        email,
+        code,
+        deviceKey,
+        clientIp: clientIpFromReq(req),
+        contextProductId: req.body?.productId ? String(req.body.productId) : null,
+      });
+      if (!result.ok) {
+        return res.status(result.status).json({ ok: false, error: result.error, deviceKey: signed });
+      }
+      return res.json({ ok: true, granted: result.granted, remaining: result.remaining, deviceKey: signed });
+    } catch (err: any) {
+      console.error("[my-pet] press redeem error:", err?.message || err);
+      return res.status(500).json({ ok: false, error: "Could not redeem that code", deviceKey: signed });
     }
   });
 

@@ -1616,6 +1616,11 @@ export const myPetSettings = pgTable("my_pet_settings", {
     ),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  /**
+   * Generic Press code. Admin settings only — never copied onto a storefront
+   * or cap-status payload. Null means redemption is off.
+   */
+  pressCode: text("press_code"),
 });
 export type MyPetSettingsRow = typeof myPetSettings.$inferSelect;
 
@@ -1708,6 +1713,41 @@ export const myPetEmailCaptures = pgTable("my_pet_email_captures", {
   index("my_pet_email_captures_device_product_idx").on(table.shopDomain, table.deviceKey, table.shopifyProductId),
 ]);
 export type MyPetEmailCapture = typeof myPetEmailCaptures.$inferSelect;
+
+/**
+ * One Press-code redemption per shop per normalized email.
+ * `granted` is a snapshot of the Email bonus at redeem time. `spent` is the
+ * shop-wide balance still to be wired into generation (not per product).
+ * `deviceKey` is the only browser that will be allowed to spend it.
+ */
+export const myPetPressBalances = pgTable("my_pet_press_balances", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  shopDomain: text("shop_domain").notNull(),
+  emailNormalized: text("email_normalized").notNull(),
+  deviceKey: text("device_key").notNull(),
+  granted: integer("granted").notNull(),
+  spent: integer("spent").notNull().default(0),
+  clientIp: text("client_ip"),
+  /** Product page they were on. Does not limit where the balance can be spent. */
+  contextProductId: text("context_product_id"),
+  /** sent | skipped | failed — Klaviyo is best-effort and never blocks the grant. */
+  klaviyoStatus: text("klaviyo_status").notNull().default("pending"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("my_pet_press_balances_shop_email_uidx").on(table.shopDomain, table.emailNormalized),
+  index("my_pet_press_balances_shop_device_idx").on(table.shopDomain, table.deviceKey),
+]);
+export type MyPetPressBalance = typeof myPetPressBalances.$inferSelect;
+
+/** Failed and successful redeem tries, for the per-IP hourly lock. The code is never stored. */
+export const myPetPressRedeemAttempts = pgTable("my_pet_press_redeem_attempts", {
+  id: serial("id").primaryKey(),
+  shopDomain: text("shop_domain").notNull(),
+  clientIp: text("client_ip").notNull().default(""),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("my_pet_press_redeem_attempts_ip_idx").on(table.shopDomain, table.clientIp, table.createdAt),
+]);
 
 // Design Products — permanent, browsable Shopify products merchants publish from a saved
 // My Designs studio design (generationJobs row). Unlike publishedProducts/customizerDesigns
