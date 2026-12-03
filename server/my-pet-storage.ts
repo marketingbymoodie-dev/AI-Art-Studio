@@ -84,13 +84,69 @@ export async function signedMyPetUrl(path: string, expiresInSec = 60 * 60): Prom
   return data.signedUrl;
 }
 
+/**
+ * Names of the objects in one folder whose name contains `search`. One
+ * list call replaces a probe per colour when the caller wants every colour
+ * file a render already has.
+ */
+export async function listMyPetObjectNames(dir: string, search: string, limit = 100): Promise<string[]> {
+  try {
+    const { data, error } = await supabase().storage.from(BUCKET).list(dir, { limit, search });
+    if (error || !data) return [];
+    return data.map((f) => f.name).filter((name) => !!name);
+  } catch {
+    return [];
+  }
+}
+
+/** Batch signing: one request for every path. Paths that fail are left out. */
+export async function signedMyPetUrls(paths: string[], expiresInSec = 60 * 60): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (!paths.length) return out;
+  const { data, error } = await supabase().storage.from(BUCKET).createSignedUrls(paths, expiresInSec);
+  if (error || !data) throw new Error(error?.message || "Could not sign the stored files");
+  for (const row of data) {
+    if (row.path && row.signedUrl && !row.error) out[row.path] = row.signedUrl;
+  }
+  return out;
+}
+
+// Image transforms are a Supabase plan feature. A render/image URL on a
+// project without them is an error page, not a smaller picture, so the
+// first thumbnail request of this process checks once and the answer is
+// kept for the rest of the process.
+let transformsAvailable: Promise<boolean> | null = null;
+let transformsProbedAt = 0;
+const TRANSFORM_RECHECK_MS = 10 * 60 * 1000;
+function probeTransforms(sampleUrl: string): Promise<boolean> {
+  if (!transformsAvailable || Date.now() - transformsProbedAt > TRANSFORM_RECHECK_MS) {
+    transformsProbedAt = Date.now();
+    transformsAvailable = (async () => {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const res = await fetch(sampleUrl, { signal: controller.signal });
+        clearTimeout(timer);
+        const type = res.headers.get("content-type") || "";
+        const ok = res.ok && type.startsWith("image/");
+        if (!ok) console.warn(`[my-pet] image transforms unavailable (status ${res.status}, ${type || "no type"}); list thumbnails use the full preview`);
+        return ok;
+      } catch (err) {
+        console.warn("[my-pet] image transform probe failed; list thumbnails use the full preview:", (err as Error)?.message);
+        return false;
+      }
+    })();
+  }
+  return transformsAvailable;
+}
+
 /** Square thumb for the designs picker. Falls back to the full preview when image transforms are off. */
-export async function signedMyPetThumbnail(path: string, expiresInSec = 60 * 60): Promise<string> {
+export async function signedMyPetThumbnail(path: string, expiresInSec = 60 * 60, size = 256): Promise<string> {
   try {
     const { data, error } = await supabase().storage.from(BUCKET).createSignedUrl(path, expiresInSec, {
-      transform: { width: 128, height: 128, resize: "cover" },
+      transform: { width: size, height: size, resize: "cover" },
     });
-    if (!error && data?.signedUrl) return data.signedUrl;
+    if (!error && data?.signedUrl && (await probeTransforms(data.signedUrl))) return data.signedUrl;
   } catch {
     /* transformations disabled — full preview is fine at 64px */
   }

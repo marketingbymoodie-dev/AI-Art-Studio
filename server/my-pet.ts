@@ -45,12 +45,12 @@ import {
 } from "@shared/myPetSettings";
 import { MyPetPoseRejectedError, myPetQualityRetryAllowed, myPetShopperRejectionMessage, parsePetMask, type PetMask } from "@shared/myPetQuality";
 import { db } from "./db";
-import { chooseMyPetPanelId, myPetCompositeColours, resolveMyPetCompositeColor, type MyPetColour, type MyPetColourPalette } from "./my-pet-panel";
+import { chooseMyPetPanelId, myPetCompositeColours, resolveMyPetCompositeColor, resolveNamedMyPetColour, type MyPetColour, type MyPetColourPalette } from "./my-pet-panel";
 import { lookupMyPetPrintifySubmission, type MyPetPrintifyCard } from "./my-pet-printify-retry";
 import { CREDENTIALS, REPLICATE_ROUTE_MODELS, readPlatformReplicateToken } from "./generation-providers";
 import { generationErrorCategory } from "./generation-events";
 import { readLibraryObject, renderCandidateOnPanel, signedLibraryUrl, softstyleType, writeLibraryObject } from "./mockup-library-store";
-import { decodeDataUrlOrBase64Image, getMyPetObject, myPetObjectExists, putMyPetObject, removeMyPetObjects, signedMyPetThumbnail, signedMyPetUrl } from "./my-pet-storage";
+import { decodeDataUrlOrBase64Image, getMyPetObject, listMyPetObjectNames, myPetObjectExists, putMyPetObject, removeMyPetObjects, signedMyPetThumbnail, signedMyPetUrl, signedMyPetUrls } from "./my-pet-storage";
 import { renderReplicateImageEdit } from "./replit_integrations/image/client";
 import { checkMyPetEdit, describeShopperPet } from "./my-pet-quality";
 import { storage } from "./storage";
@@ -1498,14 +1498,22 @@ async function collectExistingPreviewUrlsByColor(args: {
       console.warn(`[my-pet] restore: chosen-colour sign failed for render ${args.renderId.slice(0, 8)}:`, (err as Error)?.message);
     }
   }
-  // Probe the remaining candidate colours against storage in parallel.
+  // One folder listing names every colour file this render already has.
+  // The storefront only asks for a recomposite of a colour that is not in
+  // this map, so every existing file must be in it — not only the publish
+  // ticks. Before this, a tee with ten colours and two ticks cost seven
+  // recomposite POSTs on every design open.
   try {
+    const existingNames = new Set(await listMyPetObjectNames("my-pet/previews", `${args.renderId}-`));
     const [candidate] = await db.select().from(designCandidates).where(eq(designCandidates.id, args.candidateId));
     if (!candidate || candidate.shopDomain !== args.shop) return { urls: map, colourNames };
     const storedColors = Array.isArray(candidate.selectedColors)
       ? (candidate.selectedColors as Array<{ name: string; hex: string }>)
       : [];
     let names = storedColors.map((color) => color.name);
+    // Every colour this type can render, so a file written for a colour
+    // outside the ticks (a swatch the shopper tried) is listed too.
+    const renderable: string[] = [];
     if (args.shopifyProductId && candidate.panelId) {
       try {
         const eligible = await getEligibleCandidateForMyPet(args.shop, candidate.id);
@@ -1513,12 +1521,13 @@ async function collectExistingPreviewUrlsByColor(args: {
         const panelId = await panelIdForProductType(productType.id, eligible.panelId);
         const palette = await myPetColourPalette(productType.id, panelId, eligible);
         const composable = myPetCompositeColours({ ...palette, requestedName: args.chosenColorName });
+        for (const colour of [...palette.sceneColours, ...palette.libraryColours, ...palette.selectedColors]) {
+          const resolved = resolveNamedMyPetColour(colour.name, palette);
+          if (resolved?.name) renderable.push(resolved.name);
+        }
         if (composable.length) {
           names = composable.map((color) => color.name);
-          const missing = composable.filter((color) => {
-            const key = color.name.trim().toLowerCase();
-            return !Object.keys(map).some((have) => have.trim().toLowerCase() === key);
-          });
+          const missing = composable.filter((color) => !existingNames.has(myPetPreviewPathForColor(args.renderId, color.name).split("/").pop() || ""));
           queueColourPreviews({
             renderId: args.renderId,
             productTypeId: productType.id,
@@ -1539,24 +1548,20 @@ async function collectExistingPreviewUrlsByColor(args: {
       if (name && !colourNames.some((have) => have.trim().toLowerCase() === name.trim().toLowerCase())) colourNames.push(name);
     }
     const chosenLc = (args.chosenColorName || "").trim().toLowerCase();
-    const others = names
-      .filter((name) => name && name.trim().toLowerCase() !== chosenLc)
-      .map((name) => ({ name }));
-    const probed = await Promise.all(
-      others.map(async (c) => {
-        const path = myPetPreviewPathForColor(args.renderId, c.name);
-        const exists = await myPetObjectExists(path).catch(() => false);
-        if (!exists) return null;
-        try {
-          const url = await signedMyPetUrl(path, STOREFRONT_PREVIEW_TTL_SECONDS);
-          return { name: c.name, url };
-        } catch {
-          return null;
-        }
-      }),
-    );
-    for (const entry of probed) {
-      if (entry) map[entry.name] = entry.url;
+    const seenLc = new Set<string>();
+    const toSign: Array<{ name: string; path: string }> = [];
+    for (const name of [...names, ...renderable]) {
+      const lc = String(name || "").trim().toLowerCase();
+      if (!lc || lc === chosenLc || seenLc.has(lc)) continue;
+      seenLc.add(lc);
+      const path = myPetPreviewPathForColor(args.renderId, name);
+      if (existingNames.has(path.split("/").pop() || "")) toSign.push({ name, path });
+    }
+    if (toSign.length) {
+      const signed = await signedMyPetUrls(toSign.map((entry) => entry.path), STOREFRONT_PREVIEW_TTL_SECONDS).catch(() => ({} as Record<string, string>));
+      for (const entry of toSign) {
+        if (signed[entry.path]) map[entry.name] = signed[entry.path];
+      }
     }
   } catch (err) {
     console.warn(`[my-pet] restore: candidate lookup failed for render ${args.renderId.slice(0, 8)}:`, (err as Error)?.message);
@@ -1656,17 +1661,23 @@ export async function listMyPetRendersForDevice(args: {
         const colourPath = myPetPreviewPathForColor(row.id, row.colorId);
         if (await myPetObjectExists(colourPath).catch(() => false)) mockupPath = colourPath;
       }
+      // heroUrl is the full composite for the product image. thumbnailUrl
+      // is a 256 px square of the same file for the designs picker; the
+      // full 1254 px PNG is ~3.6 MB, which is what made the picker rows
+      // take ten seconds on a phone.
+      let heroUrl: string;
       let thumbnailUrl: string;
       try {
-        thumbnailUrl = await signedMyPetUrl(mockupPath, STOREFRONT_PREVIEW_TTL_SECONDS);
+        heroUrl = await signedMyPetUrl(mockupPath, STOREFRONT_PREVIEW_TTL_SECONDS);
+        thumbnailUrl = await signedMyPetThumbnail(mockupPath, STOREFRONT_PREVIEW_TTL_SECONDS);
       } catch {
         try {
-          thumbnailUrl = await signedLibraryUrl(`my-pet/edited/${row.id}.png`, STOREFRONT_PREVIEW_TTL_SECONDS);
+          heroUrl = await signedLibraryUrl(`my-pet/edited/${row.id}.png`, STOREFRONT_PREVIEW_TTL_SECONDS);
         } catch {
-          thumbnailUrl = await signedMyPetThumbnail(row.previewPath, STOREFRONT_PREVIEW_TTL_SECONDS);
+          heroUrl = await signedMyPetUrl(row.previewPath, STOREFRONT_PREVIEW_TTL_SECONDS);
         }
+        thumbnailUrl = heroUrl;
       }
-      const heroUrl = thumbnailUrl;
       return {
         renderId: row.id,
         jobId: row.jobId,
