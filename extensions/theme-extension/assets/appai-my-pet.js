@@ -11334,7 +11334,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
               // the cap caption so the "+2 more" is reflected immediately.
               if (withConsent) refreshCapStatus();
             } else {
-              if (status) status.textContent = (res && res.error) || 'Could not send email.';
+              if (status) status.textContent = res && res.code === 'email_save_failed'
+                ? "We couldn't send your email right now, please try again"
+                : ((res && res.error) || 'Could not send email.');
               if (sendBtn) sendBtn.disabled = false;
             }
           })

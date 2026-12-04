@@ -248,6 +248,9 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "shipping_store_settings",   column: "free_shipping_flat_cents", type: "INTEGER NOT NULL DEFAULT 495" },
   { table: "my_pet_settings",           column: "surcharge_cents",         type: "INTEGER NOT NULL DEFAULT 0" },
   { table: "my_pet_settings",           column: "press_code",              type: "TEXT" },
+  { table: "my_pet_settings",           column: "my_pet_email_from_name",  type: "TEXT" },
+  { table: "my_pet_settings",           column: "my_pet_email_from_address", type: "TEXT" },
+  { table: "my_pet_settings",           column: "my_pet_email_reply_to",   type: "TEXT" },
   { table: "published_products",        column: "price_surcharge_cents",   type: "INTEGER" },
   // Merchant own-key entitlement (unused until merchant own-key mode ships).
   { table: "merchants",                 column: "can_use_own_api_keys",    type: "BOOLEAN NOT NULL DEFAULT FALSE" },
@@ -2389,7 +2392,10 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
         "cap_email_bonus" integer NOT NULL DEFAULT 2,
         "render_params" jsonb NOT NULL DEFAULT '{"quality":"medium","background":"transparent","size":"1024x1536","outputFormat":"png","outputCompression":90,"moderation":"low"}'::jsonb,
         "created_at" timestamp DEFAULT NOW() NOT NULL,
-        "updated_at" timestamp DEFAULT NOW() NOT NULL
+        "updated_at" timestamp DEFAULT NOW() NOT NULL,
+        "my_pet_email_from_name" text,
+        "my_pet_email_from_address" text,
+        "my_pet_email_reply_to" text
       )
     `,
   },
@@ -3655,6 +3661,24 @@ export async function runStartupMigrations(): Promise<void> {
       errors++;
       console.error(`${tag} FAILED adding column ${m.table}.${m.column}: ${err.message ?? err}`);
     }
+  }
+
+  try {
+    const seeded = await pool.query(
+      `UPDATE my_pet_settings
+       SET my_pet_email_from_name = 'Petposterous',
+           my_pet_email_from_address = 'hello@notify.petposterous.com',
+           my_pet_email_reply_to = 'hello@petposterous.com',
+           updated_at = NOW()
+       WHERE lower(shop_domain) IN ('h7epay-gh.myshopify.com', 'petstage.myshopify.com')
+         AND my_pet_email_from_address IS NULL`,
+    );
+    applied++;
+    const seededRows = (seeded as { rowCount?: number }).rowCount ?? 0;
+    if (seededRows > 0) console.log(`${tag} my pet press sender seeded rows=${seededRows}`);
+  } catch (err: any) {
+    errors++;
+    console.error(`${tag} FAILED my pet press sender seed: ${err.message ?? err}`);
   }
 
   try {

@@ -143,6 +143,9 @@ export default function MyPetSettingsPage() {
   const [capEmailBonus, setCapEmailBonus] = useState("2");
   const [pressCode, setPressCode] = useState("");
   const [surcharge, setSurcharge] = useState("0.00");
+  const [emailFromName, setEmailFromName] = useState("");
+  const [emailFromAddress, setEmailFromAddress] = useState("");
+  const [emailReplyTo, setEmailReplyTo] = useState("");
   const [renderParams, setRenderParams] = useState<MyPetRenderParams>({ ...MY_PET_DEFAULT_RENDER_PARAMS });
 
   useEffect(() => {
@@ -154,6 +157,9 @@ export default function MyPetSettingsPage() {
     setCapEmailBonus(String(data.settings.caps.emailBonus));
     setPressCode(data.pressCode || "");
     setSurcharge(((data.settings.surchargeCents || 0) / 100).toFixed(2));
+    setEmailFromName(data.settings.emailFromName || "");
+    setEmailFromAddress(data.settings.emailFromAddress || "");
+    setEmailReplyTo(data.settings.emailReplyTo || "");
     if (data.settings.renderParams) setRenderParams({ ...data.settings.renderParams });
   }, [data]);
 
@@ -170,6 +176,9 @@ export default function MyPetSettingsPage() {
         pressCode,
         renderParams,
         surchargeCents: Math.round(Number(surcharge) * 100) || 0,
+        emailFromName,
+        emailFromAddress,
+        emailReplyTo,
       });
       return res.json();
     },
@@ -298,6 +307,29 @@ export default function MyPetSettingsPage() {
                   onChange={(e) => setSurcharge(e.target.value)}
                   data-testid="input-my-pet-surcharge"
                 />
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Press email</CardTitle>
+                <CardDescription>
+                  The save-link and Press sign-up email for this shop. Leave the address blank to use this shop’s default, then RESEND_FROM. Another shop is never sent as Petposterous.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <Label>From name</Label>
+                  <Input value={emailFromName} onChange={(e) => setEmailFromName(e.target.value)} data-testid="input-my-pet-email-from-name" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>From address</Label>
+                  <Input value={emailFromAddress} onChange={(e) => setEmailFromAddress(e.target.value)} data-testid="input-my-pet-email-from-address" />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Reply-to</Label>
+                  <Input value={emailReplyTo} onChange={(e) => setEmailReplyTo(e.target.value)} data-testid="input-my-pet-email-reply-to" />
+                </div>
               </CardContent>
             </Card>
 

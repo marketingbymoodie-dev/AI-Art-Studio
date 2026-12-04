@@ -44,6 +44,12 @@ import {
   type MyPetSettings,
 } from "@shared/myPetSettings";
 import { MyPetPoseRejectedError, myPetQualityRetryAllowed, myPetShopperRejectionMessage, parsePetMask, type PetMask } from "@shared/myPetQuality";
+import {
+  MyPetEmailSendError,
+  defaultMyPetEmailSender,
+  readMyPetEmailSenderPatch,
+  resolveMyPetEmailSender,
+} from "@shared/myPetEmailSender";
 import { db } from "./db";
 import { chooseMyPetPanelId, myPetCompositeColours, resolveMyPetCompositeColor, resolveNamedMyPetColour, type MyPetColour, type MyPetColourPalette } from "./my-pet-panel";
 import { lookupMyPetPrintifySubmission, type MyPetPrintifyCard } from "./my-pet-printify-retry";
@@ -130,6 +136,18 @@ function rowToSettings(row: MyPetSettingsRow): MyPetSettings {
     caps: { perListing: row.capPerListing, perDay: row.capPerDay, emailBonus: row.capEmailBonus },
     renderParams,
     surchargeCents: Math.max(0, Math.round(row.surchargeCents || 0)),
+    emailFromName: row.myPetEmailFromName || null,
+    emailFromAddress: row.myPetEmailFromAddress || null,
+    emailReplyTo: row.myPetEmailReplyTo || null,
+  };
+}
+
+function emailColumnsForShop(shopDomain: string) {
+  const fields = defaultMyPetEmailSender(shopDomain);
+  return {
+    myPetEmailFromName: fields.fromName,
+    myPetEmailFromAddress: fields.fromAddress,
+    myPetEmailReplyTo: fields.replyTo,
   };
 }
 
@@ -144,6 +162,7 @@ export async function getMyPetSettings(shopDomain: string): Promise<MyPetSetting
       styleTweaks: {},
       ...MY_PET_DEFAULT_CAPS_COLUMNS(),
       renderParams: { ...MY_PET_DEFAULT_RENDER_PARAMS },
+      ...emailColumnsForShop(shopDomain),
     })
     .onConflictDoNothing()
     .returning();
@@ -159,6 +178,9 @@ export async function getMyPetSettings(shopDomain: string): Promise<MyPetSetting
         caps: { ...MY_PET_DEFAULT_CAPS },
         renderParams: { ...MY_PET_DEFAULT_RENDER_PARAMS },
         surchargeCents: 0,
+        emailFromName: defaultMyPetEmailSender(shopDomain).fromName,
+        emailFromAddress: defaultMyPetEmailSender(shopDomain).fromAddress,
+        emailReplyTo: defaultMyPetEmailSender(shopDomain).replyTo,
       };
 }
 
@@ -172,7 +194,16 @@ function MY_PET_DEFAULT_CAPS_COLUMNS() {
 
 export async function updateMyPetSettings(
   shopDomain: string,
-  patch: { basePrompt?: string; styleTweaks?: unknown; caps?: unknown; renderParams?: unknown; surchargeCents?: unknown },
+  patch: {
+    basePrompt?: string;
+    styleTweaks?: unknown;
+    caps?: unknown;
+    renderParams?: unknown;
+    surchargeCents?: unknown;
+    emailFromName?: unknown;
+    emailFromAddress?: unknown;
+    emailReplyTo?: unknown;
+  },
 ): Promise<MyPetSettings> {
   const current = await getMyPetSettings(shopDomain);
   const basePrompt = typeof patch.basePrompt === "string" && patch.basePrompt.trim() ? patch.basePrompt.trim().slice(0, 4000) : current.basePrompt;
@@ -182,6 +213,11 @@ export async function updateMyPetSettings(
     patch.renderParams !== undefined ? sanitizeMyPetRenderParams(patch.renderParams, current.renderParams) : current.renderParams;
   const surchargeRaw = patch.surchargeCents !== undefined ? Math.round(Number(patch.surchargeCents)) : current.surchargeCents;
   const surchargeCents = Number.isFinite(surchargeRaw) ? Math.min(100_000, Math.max(0, surchargeRaw)) : current.surchargeCents;
+  const emailSender = readMyPetEmailSenderPatch(patch, {
+    fromName: current.emailFromName,
+    fromAddress: current.emailFromAddress,
+    replyTo: current.emailReplyTo,
+  });
   await db
     .insert(myPetSettings)
     .values({
@@ -193,6 +229,9 @@ export async function updateMyPetSettings(
       capEmailBonus: caps.emailBonus,
       renderParams,
       surchargeCents,
+      myPetEmailFromName: emailSender.fromName,
+      myPetEmailFromAddress: emailSender.fromAddress,
+      myPetEmailReplyTo: emailSender.replyTo,
     })
     .onConflictDoUpdate({
       target: myPetSettings.shopDomain,
@@ -204,10 +243,23 @@ export async function updateMyPetSettings(
         capEmailBonus: caps.emailBonus,
         renderParams,
         surchargeCents,
+        myPetEmailFromName: emailSender.fromName,
+        myPetEmailFromAddress: emailSender.fromAddress,
+        myPetEmailReplyTo: emailSender.replyTo,
         updatedAt: new Date(),
       },
     });
-  return { shopDomain, basePrompt, styleTweaks, caps, renderParams, surchargeCents };
+  return {
+    shopDomain,
+    basePrompt,
+    styleTweaks,
+    caps,
+    renderParams,
+    surchargeCents,
+    emailFromName: emailSender.fromName,
+    emailFromAddress: emailSender.fromAddress,
+    emailReplyTo: emailSender.replyTo,
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1743,16 +1795,6 @@ export async function sendMyPetEmailSave(args: {
   }
 
   const token = generateToken();
-  await db.insert(myPetEmailCaptures).values({
-    shopDomain: args.shop,
-    deviceKey: args.deviceKey,
-    shopifyProductId: render.shopifyProductId,
-    renderId: render.id,
-    email,
-    marketingConsent: effectiveConsent,
-    token,
-    expiresAt: new Date(Date.now() + EMAIL_PREVIEW_RETENTION_MS),
-  });
 
   // Bug 2: the default signedMyPetUrl TTL is 1 hour — fine for URLs used
   // immediately in a page response, but this one gets baked verbatim into the
@@ -1772,7 +1814,19 @@ export async function sendMyPetEmailSave(args: {
   }
   const previewUrl = await signedMyPetUrl(previewPath, EMAIL_PREVIEW_RETENTION_MS / 1000);
   const link = withTokenParam(args.pageUrl, token);
-  await sendMyPetSaveEmail(email, previewUrl, link);
+  // Send before the capture row. That row is what grants the extra designs,
+  // so a Resend rejection must leave the bonus ungranted.
+  await sendMyPetSaveEmail(args.shop, email, previewUrl, link);
+  await db.insert(myPetEmailCaptures).values({
+    shopDomain: args.shop,
+    deviceKey: args.deviceKey,
+    shopifyProductId: render.shopifyProductId,
+    renderId: render.id,
+    email,
+    marketingConsent: effectiveConsent,
+    token,
+    expiresAt: new Date(Date.now() + EMAIL_PREVIEW_RETENTION_MS),
+  });
   // Shopify customer upsert is skipped on repeat consents (effectiveConsent
   // dropped to false above) so we don't spam Shopify Admin on every save-
   // modal submit — the merchant's customer-with-consent row was already
@@ -1792,31 +1846,53 @@ function withTokenParam(pageUrl: string, token: string): string {
   }
 }
 
-async function sendMyPetSaveEmail(email: string, previewUrl: string, link: string): Promise<void> {
+async function myPetEmailSenderForShop(shop: string) {
+  try {
+    const settings = await getMyPetSettings(shop);
+    return resolveMyPetEmailSender({
+      shopDomain: shop,
+      settings: {
+        fromName: settings.emailFromName,
+        fromAddress: settings.emailFromAddress,
+        replyTo: settings.emailReplyTo,
+      },
+      resendFrom: process.env.RESEND_FROM,
+    });
+  } catch (err) {
+    console.error(`[my-pet] email sender settings unreadable shop=${shop}:`, (err as Error)?.message || err);
+    return resolveMyPetEmailSender({ shopDomain: shop, settings: null, resendFrom: process.env.RESEND_FROM });
+  }
+}
+
+async function sendMyPetSaveEmail(shop: string, email: string, previewUrl: string, link: string): Promise<void> {
   const resendKey = process.env.RESEND_API_KEY;
   if (!resendKey) {
     console.error("[my-pet] RESEND_API_KEY not set — cannot send save email");
-    throw new Error("Email service is not configured");
+    throw new MyPetEmailSendError("Email service is not configured");
   }
+  const sender = await myPetEmailSenderForShop(shop);
+  const payload: Record<string, unknown> = {
+    from: sender.from,
+    to: [email],
+    subject: "Your My Pet design is saved",
+    html:
+      `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:20px">` +
+      `<h2 style="text-align:center">Your design is saved</h2>` +
+      `<img src="${previewUrl}" alt="Your design" style="width:100%;border-radius:8px;margin:16px 0" />` +
+      `<p style="text-align:center"><a href="${link}" style="display:inline-block;background:#111;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none">Continue where you left off</a></p>` +
+      `<p style="color:#666;text-align:center;font-size:13px">This link works for 30 days, on any device.</p>` +
+      `</div>`,
+  };
+  if (sender.replyTo) payload.reply_to = sender.replyTo;
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      from: "My Pet <onboarding@resend.dev>",
-      to: [email],
-      subject: "Your My Pet design is saved",
-      html:
-        `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:20px">` +
-        `<h2 style="text-align:center">Your design is saved</h2>` +
-        `<img src="${previewUrl}" alt="Your design" style="width:100%;border-radius:8px;margin:16px 0" />` +
-        `<p style="text-align:center"><a href="${link}" style="display:inline-block;background:#111;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none">Continue where you left off</a></p>` +
-        `<p style="color:#666;text-align:center;font-size:13px">This link works for 30 days, on any device.</p>` +
-        `</div>`,
-    }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`Resend error: ${text.slice(0, 200)}`);
+    console.error(`[my-pet] email-save resend failed shop=${shop} status=${res.status} body=${text.slice(0, 500)}`);
+    throw new MyPetEmailSendError(`Resend error: ${text.slice(0, 200)}`);
   }
 }
 

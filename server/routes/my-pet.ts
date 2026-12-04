@@ -3,6 +3,7 @@
  * See server/my-pet.ts for the orchestration this calls into.
  */
 import type { Express, Request, RequestHandler, Response } from "express";
+import { MY_PET_EMAIL_SEND_FAILED_MESSAGE, MyPetEmailSendError } from "@shared/myPetEmailSender";
 import { isMyPetSettingsShop } from "@shared/myPetSettings";
 import { resubmitMyPetPrintify } from "../my-pet-printify-retry";
 import { clientIpFromReq } from "../creator-rate-limit";
@@ -339,7 +340,11 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       }
       res.json({ ok: true, deviceKey: signed });
     } catch (err: any) {
-      res.json({ ok: false, code: "email_save_failed", error: err?.message || "Could not send email", deviceKey: signed });
+      if (err instanceof MyPetEmailSendError) {
+        res.json({ ok: false, code: "email_save_failed", error: MY_PET_EMAIL_SEND_FAILED_MESSAGE, deviceKey: signed });
+        return;
+      }
+      res.json({ ok: false, code: "email_invalid", error: err?.message || "Could not send email", deviceKey: signed });
     }
   });
 
