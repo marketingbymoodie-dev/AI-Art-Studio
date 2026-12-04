@@ -2337,6 +2337,119 @@ function heroShowing(page: Page, needle: string) {
   }, needle);
 }
 
+const SLOW_RENDER_ID = "55555555-5555-4555-8555-555555555555";
+const SLOW_JOB_ID = "66666666-6666-4666-8666-666666666666";
+const SLOW_FILE = `${SLOW_RENDER_ID}-black.png`;
+
+async function installSlowGenerate(page: Page) {
+  let readyAt = 0;
+  await page.addInitScript(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  await page.route(`${FIXTURE_ORIGIN}/products/tee`, (route) => route.fulfill({
+    status: 200,
+    contentType: "text/html",
+    body: fixtureHtml(),
+  }));
+  await page.route(`${FIXTURE_ORIGIN}/assets/appai-my-pet.js`, (route) => route.fulfill({
+    status: 200,
+    contentType: "text/javascript",
+    path: FIXTURE_JS,
+  }));
+  await page.route(`${FIXTURE_ORIGIN}/renders/**`, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 8_000));
+    await route.fulfill({ status: 200, contentType: "image/png", body: TINY_PNG });
+  });
+  await page.route("**/apps/appai/**", async (route) => {
+    const url = route.request().url();
+    if (url.includes("/my-pet/upload-photo")) {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, photoId: "photo-slow" }) });
+      return;
+    }
+    if (url.includes("/my-pet/generate") && !url.includes("generate-status") && route.request().method() === "POST") {
+      readyAt = Date.now() + 61_000;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, pending: true, jobId: SLOW_JOB_ID }),
+      });
+      return;
+    }
+    if (url.includes("/my-pet/generate-status")) {
+      if (!readyAt || Date.now() < readyAt) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ ok: true, pending: true, jobId: SLOW_JOB_ID }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          pending: false,
+          jobId: SLOW_JOB_ID,
+          renderId: SLOW_RENDER_ID,
+          previewUrl: previewUrl(SLOW_FILE),
+          previewUrlsByColor: { Black: previewUrl(SLOW_FILE) },
+          colorName: "Black",
+          colourNames: ["Black"],
+        }),
+      });
+      return;
+    }
+    if (url.includes("/my-pet/cap-status")) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          allowed: true,
+          perListingCount: 1,
+          perListingLimit: 3,
+          perListingRemaining: 2,
+          emailBonusAvailable: false,
+          emailBonusApplied: false,
+        }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, renders: [] }) });
+  });
+  await page.goto(`${FIXTURE_ORIGIN}/products/tee`);
+  await expect(page.locator("[data-appai-my-pet-open]")).toBeVisible();
+}
+
+async function expectSlowGeneratePaints(page: Page) {
+  test.setTimeout(150_000);
+  await installSlowGenerate(page);
+  await generateOnFixture(page);
+  await expect(page.locator(".appai-progress")).toBeHidden({ timeout: 100_000 });
+  await expect.poll(() => heroShowing(page, SLOW_RENDER_ID), { timeout: 30_000 }).toBe(true);
+  await expect(page.locator(".appai-my-pet-hero-wait")).toHaveCount(0);
+  await expect(page.locator(".appai-my-pet-opening")).toHaveCount(0);
+  const navigations = await page.evaluate(() => performance.getEntriesByType("navigation").length);
+  expect(navigations).toBe(1);
+}
+
+test.describe("My Pet slow generation paints the hero", () => {
+  test("a generation that stays pending for over a minute still paints on desktop without a refresh", async ({ page }) => {
+    await expectSlowGeneratePaints(page);
+  });
+});
+
+test.describe("My Pet slow generation paints the hero on a phone", () => {
+  const { defaultBrowserType: _slowBrowser, ...slowPixel } = devices["Pixel 7"];
+  test.use({ ...slowPixel });
+
+  test("a generation that stays pending for over a minute still paints on mobile without a refresh", async ({ page }) => {
+    await expectSlowGeneratePaints(page);
+  });
+});
+
 test.describe("My Pet picker on a throttled phone", () => {
   const { defaultBrowserType: _browser, ...pixel7 } = devices["Pixel 7"];
   test.use({ ...pixel7, storageState: { cookies: [], origins: [] } });

@@ -4714,10 +4714,28 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (img.getAttribute('data-appai-my-pet-preview') !== 'true') img.setAttribute('data-appai-my-pet-preview', 'true');
         return;
       }
-      // These previews are a few megabytes. Clearing src while that download
-      // is in flight starts it over, so the visible shirt never changes.
-      var sinceWrite = Date.now() - (img.__appaiAssertAt || 0);
-      if (same && !dirty && !showing && img.__appaiAssertUrl && urlsMatch(img.__appaiAssertUrl, url) && sinceWrite < 5000) return;
+      // These previews are a few megabytes and often take longer than 5s.
+      // Rewriting src at that mark aborted the download and restarted the
+      // hero spinner, so a finished design never painted. Leave the file
+      // that is already loading. One error may try again; a second does not.
+      if (!img.__appaiAssertUrl || !urlsMatch(img.__appaiAssertUrl, url)) {
+        img.__appaiLoadFailed = false;
+        img.__appaiLoadRetried = false;
+      }
+      if (same && !dirty && !showing && img.__appaiAssertUrl && urlsMatch(img.__appaiAssertUrl, url)) {
+        if (!img.__appaiLoadFailed || img.__appaiLoadRetried) return;
+        img.__appaiLoadRetried = true;
+        img.__appaiLoadFailed = false;
+      }
+      if (!img.__appaiFailWatch) {
+        img.__appaiFailWatch = true;
+        img.addEventListener('error', function () {
+          // A signed preview 404s while it is being re-signed. That is not a
+          // failed decode, and marking it failed would abort the retry.
+          if (img.__appaiSrcHeld) return;
+          img.__appaiLoadFailed = true;
+        });
+      }
       pauseMediaObservers(img);
       try {
         stashHeroOriginals(img);
@@ -5073,6 +5091,133 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
     }
 
+    function generatedHeroUrl() {
+      var colour = state.chosenColour || state.selectedColour || currentColourName() || '';
+      return (colour && previewUrlForColour(colour)) || state.previewUrl || '';
+    }
+
+    // setHeroWaiting(false) is ignored while a stored design is still
+    // restoring. A finished generation must be able to drop the spinner
+    // even if that flag was left on.
+    function forceHeroWaitOff() {
+      var held = state.restorePending;
+      state.restorePending = false;
+      setHeroWaiting(false);
+      state.restorePending = held;
+    }
+
+    function finishUnpaintedGeneration(renderId, url) {
+      if (!renderId || state.renderId !== renderId || state.reverted) return;
+      if (url && heroPaintedSaved(url)) {
+        forceHeroWaitOff();
+        return;
+      }
+      var hero = findVisibleHeroImg() || findProductHeroImg();
+      if (hero && url) {
+        var assigned = false;
+        try {
+          assigned = urlsMatch(hero.getAttribute('src') || '', url) || urlsMatch(hero.currentSrc || '', url);
+        } catch (eAssigned) {}
+        if (!assigned) applyPreviewSrc(hero, url);
+        hero.setAttribute('data-appai-my-pet-preview', 'true');
+      }
+      removeOpeningCover();
+      var t = state.designTransition;
+      if (t && t.renderId === renderId) {
+        clearTimeout(t.hardTimer);
+        state.designTransition = null;
+      }
+      forceHeroWaitOff();
+      if (caption) caption.textContent = 'Your design is ready.';
+      myPetLog(TAG, 'generated paint fallback shown');
+    }
+
+    function settleGeneratedPaint(renderId, url) {
+      if (state.renderId !== renderId || state.reverted) return;
+      if (url && heroPaintedSaved(url)) {
+        forceHeroWaitOff();
+        return;
+      }
+      var hero = findVisibleHeroImg() || findProductHeroImg();
+      if (hero && url && hero.__appaiLoadFailed && !hero.__appaiLoadRetried) {
+        hero.__appaiLoadRetried = true;
+        hero.__appaiLoadFailed = false;
+        try { hero.removeAttribute('src'); } catch (eClear) {}
+        applyPreviewSrc(hero, url);
+        hero.addEventListener('load', function () {
+          if (heroPaintedSaved(url)) forceHeroWaitOff();
+        }, { once: true });
+        hero.addEventListener('error', function () {
+          finishUnpaintedGeneration(renderId, url);
+        }, { once: true });
+        setTimeout(function () { finishUnpaintedGeneration(renderId, url); }, 5000);
+        return;
+      }
+      if (hero && hero.__appaiLoadFailed) {
+        finishUnpaintedGeneration(renderId, url);
+        return;
+      }
+      setTimeout(function () {
+        if (state.renderId !== renderId || state.reverted) return;
+        if (url && heroPaintedSaved(url)) {
+          forceHeroWaitOff();
+          return;
+        }
+        var again = findVisibleHeroImg() || findProductHeroImg();
+        if (again && again.__appaiLoadFailed) finishUnpaintedGeneration(renderId, url);
+        else forceHeroWaitOff();
+      }, 8000);
+    }
+
+    // The progress modal can close while the hero file is still downloading.
+    // If that file has not decoded within 5s, ask the server for the finished
+    // job again and paint it. A decode error is tried once more, then the
+    // shirt is left on that URL and the spinner is taken down.
+    function armGeneratedPaintWatch(genRes) {
+      var renderId = genRes && genRes.renderId;
+      var jobId = (genRes && genRes.jobId) || state.jobId;
+      if (!renderId || previewMode !== 'inline') return;
+      setTimeout(function () {
+        if (state.renderId !== renderId || state.reverted) return;
+        var url = generatedHeroUrl();
+        if (url && heroPaintedSaved(url)) return;
+        var refetch = jobId
+          ? getJson('my-pet/generate-status', { jobId: jobId })
+          : getJson('my-pet/resolve-render', { renderId: renderId });
+        refetch.then(function (res) {
+          if (state.renderId !== renderId || state.reverted) return;
+          if (res && res.ok && (res.previewUrl || res.renderId)) {
+            if (res.previewUrlsByColor) mergeColourMap(res.previewUrlsByColor);
+            var colour = res.colorName || state.chosenColour || currentColourName() || '';
+            var next = (colour && res.previewUrlsByColor && urlForColourMap(res.previewUrlsByColor, colour)) || res.previewUrl || url;
+            if (colour && next) {
+              state.previewUrlByColor = state.previewUrlByColor || {};
+              if (!urlForColourMap(state.previewUrlByColor, colour)) state.previewUrlByColor[colour] = next;
+              state.chosenColour = colour;
+            }
+            if (next) state.previewUrl = next;
+            url = next || url;
+            var hero = findVisibleHeroImg() || findProductHeroImg();
+            if (hero && url && !heroPaintedSaved(url)) paintColourNow(colour, url);
+          }
+          settleGeneratedPaint(renderId, url);
+        }).catch(function () {
+          settleGeneratedPaint(renderId, url);
+        });
+      }, 5000);
+      setTimeout(function () {
+        if (state.renderId !== renderId || state.reverted) return;
+        if (heroPaintedSaved(generatedHeroUrl())) return;
+        removeOpeningCover();
+        var t = state.designTransition;
+        if (t && t.renderId === renderId) {
+          clearTimeout(t.hardTimer);
+          state.designTransition = null;
+        }
+        forceHeroWaitOff();
+      }, 12000);
+    }
+
     // First paint after generate uses the same cover-and-swap as picking a
     // saved design. The shirt stays covered until the visible hero is the
     // new file, including when the theme replaces the gallery after the swap.
@@ -5115,6 +5260,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!t || !t.expectsRerender) scheduleTransitionSwap(token);
       warmColourPreviews(genRes.colourNames);
       fillMissingColours(genRes.renderId, state.renderGeneration || 0);
+      armGeneratedPaintWatch(genRes);
     }
 
     // position:fixed is viewport-relative only on document.body. Horizon's
