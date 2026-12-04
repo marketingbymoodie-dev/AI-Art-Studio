@@ -113,6 +113,12 @@ export type MyPetSettings = {
   renderParams: MyPetRenderParams;
   /** Shop-currency minor units added to a newly minted My Pet shadow. */
   surchargeCents: number;
+  /** Press / save-email From name. Null uses the shop default, then RESEND_FROM. */
+  emailFromName: string | null;
+  /** Press / save-email From address. Null uses the shop default, then RESEND_FROM. */
+  emailFromAddress: string | null;
+  /** Press / save-email Reply-To. Sent only with a saved or shop-default address. */
+  emailReplyTo: string | null;
 };
 
 export function defaultMyPetSettings(shopDomain: string): MyPetSettings {
@@ -123,6 +129,9 @@ export function defaultMyPetSettings(shopDomain: string): MyPetSettings {
     caps: { ...MY_PET_DEFAULT_CAPS },
     renderParams: { ...MY_PET_DEFAULT_RENDER_PARAMS },
     surchargeCents: 0,
+    emailFromName: null,
+    emailFromAddress: null,
+    emailReplyTo: null,
   };
 }
 

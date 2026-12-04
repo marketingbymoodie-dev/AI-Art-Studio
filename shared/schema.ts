@@ -1616,6 +1616,10 @@ export const myPetSettings = pgTable("my_pet_settings", {
     ),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  /** My Pet save / Press email. Null means "use this shop's default, then RESEND_FROM". */
+  myPetEmailFromName: text("my_pet_email_from_name"),
+  myPetEmailFromAddress: text("my_pet_email_from_address"),
+  myPetEmailReplyTo: text("my_pet_email_reply_to"),
 });
 export type MyPetSettingsRow = typeof myPetSettings.$inferSelect;
 

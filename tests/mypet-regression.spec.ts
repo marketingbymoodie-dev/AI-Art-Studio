@@ -2337,6 +2337,116 @@ function heroShowing(page: Page, needle: string) {
   }, needle);
 }
 
+const PRESS_EMAIL = "press-reader@gmail.com";
+const PRESS_SEND_FAILED = "We couldn't send your email right now, please try again";
+
+async function installPressSignup(page: Page, mode: "success" | "fail") {
+  let phase: "open" | "capped" | "unlocked" = "open";
+  await page.addInitScript(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  await page.route(`${FIXTURE_ORIGIN}/products/tee`, (route) => route.fulfill({
+    status: 200,
+    contentType: "text/html",
+    body: fixtureHtml(),
+  }));
+  await page.route(`${FIXTURE_ORIGIN}/assets/appai-my-pet.js`, (route) => route.fulfill({
+    status: 200,
+    contentType: "text/javascript",
+    path: FIXTURE_JS,
+  }));
+  await page.route(`${FIXTURE_ORIGIN}/renders/**`, (route) => route.fulfill({
+    status: 200,
+    contentType: "image/png",
+    body: TINY_PNG,
+  }));
+  await page.route("**/apps/appai/**", async (route) => {
+    const url = route.request().url();
+    if (url.includes("/my-pet/upload-photo")) {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, photoId: "photo-press" }) });
+      return;
+    }
+    if (url.includes("/my-pet/generate") && !url.includes("generate-status") && route.request().method() === "POST") {
+      phase = "capped";
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(designBody(PREVIEW_FILE, "33333333-3333-4333-8333-333333333331")),
+      });
+      return;
+    }
+    if (url.includes("/my-pet/email-save") && route.request().method() === "POST") {
+      const posted = route.request().postDataJSON() as { email?: string; marketingConsent?: boolean };
+      expect(posted.email).toBe(PRESS_EMAIL);
+      expect(posted.marketingConsent).toBe(true);
+      if (mode === "fail") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            ok: false,
+            code: "email_save_failed",
+            error: "Resend error: You can only send testing emails to your own email address.",
+          }),
+        });
+        return;
+      }
+      phase = "unlocked";
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+      return;
+    }
+    if (url.includes("/my-pet/cap-status")) {
+      const caps = {
+        open: { ok: true, allowed: true, perListingCount: 1, perListingLimit: 2, perListingRemaining: 1, emailBonusAvailable: true, emailBonusApplied: false, emailBonusAmount: 2 },
+        capped: {
+          ok: true,
+          allowed: false,
+          perListingCount: 2,
+          perListingLimit: 2,
+          perListingRemaining: 0,
+          emailBonusAvailable: true,
+          emailBonusApplied: false,
+          emailBonusAmount: 2,
+          message: "Sign up to the Petposterous Press for 2 more custom designs.",
+        },
+        unlocked: { ok: true, allowed: true, perListingCount: 2, perListingLimit: 4, perListingRemaining: 2, emailBonusAvailable: true, emailBonusApplied: true, emailBonusAmount: 2 },
+      };
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(caps[phase]) });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, renders: [] }) });
+  });
+  await page.goto(`${FIXTURE_ORIGIN}/products/tee`);
+  await expect(page.locator("[data-appai-my-pet-open]")).toBeVisible();
+}
+
+async function openPressSignup(page: Page) {
+  await generateOnFixture(page);
+  await expect(page.locator(".appai-progress")).toBeHidden({ timeout: 20_000 });
+  await page.locator("[data-appai-my-pet-press]").click();
+  await page.locator(".appai-my-pet-email").fill(PRESS_EMAIL);
+  await page.locator("[data-action='send-email']").click();
+}
+
+test.describe("My Pet Press sign-up email", () => {
+  test("a non-own address unlocks two more designs when the send is accepted", async ({ page }) => {
+    await installPressSignup(page, "success");
+    await openPressSignup(page);
+    await expect(page.locator("#appai-my-pet-email-status")).toHaveText("You're in! Check your inbox for the save link.");
+    await expect(page.locator(".appai-my-pet__caption")).toHaveText("2 of 4 free designs remaining (incl. 2 email bonus).");
+  });
+
+  test("a rejected send shows a friendly message and does not unlock the designs", async ({ page }) => {
+    await installPressSignup(page, "fail");
+    await openPressSignup(page);
+    await expect(page.locator("#appai-my-pet-email-status")).toHaveText(PRESS_SEND_FAILED);
+    await expect(page.locator("body")).not.toContainText("testing emails");
+    await expect(page.locator("[data-appai-my-pet-press]")).toHaveText("Sign up to the Petposterous Press for 2 more custom designs.");
+    await expect(page.locator("[data-action='send-email']")).toBeEnabled();
+  });
+});
+
 const SLOW_RENDER_ID = "55555555-5555-4555-8555-555555555555";
 const SLOW_JOB_ID = "66666666-6666-4666-8666-666666666666";
 const SLOW_FILE = `${SLOW_RENDER_ID}-black.png`;
