@@ -8,7 +8,7 @@ import {
 } from "@shared/catalogueStudioShirts";
 import { ProductMockup } from "@/components/designer/ProductMockup";
 import { Button } from "@/components/ui/button";
-import { Loader2 } from "lucide-react";
+import { Loader2, Star } from "lucide-react";
 import { apiFetch } from "@/lib/queryClient";
 
 const TRANSFORM = { scale: 1, x: 0, y: 0 };
@@ -190,7 +190,19 @@ function GarmentPreview({
   petArtwork,
   nonce,
   printifyBusy,
+  publishSelected,
+  heroName,
+  publishOn,
+  listingBusy,
+  listingLabel,
+  featuredImageShop,
+  featuredBusy,
   onPrintify,
+  onTogglePublish,
+  onToggleColour,
+  onSetHero,
+  onCreateListing,
+  onUpdateFeatured,
 }: {
   shirt: StudioPublishType;
   scenePanelId: string;
@@ -199,7 +211,19 @@ function GarmentPreview({
   petArtwork: string;
   nonce: number;
   printifyBusy: boolean;
+  publishSelected: string[];
+  heroName: string;
+  publishOn: boolean;
+  listingBusy: boolean;
+  listingLabel: string;
+  featuredImageShop: boolean;
+  featuredBusy: boolean;
   onPrintify: (args: { productTypeId: number; panelId: string; color: string }) => void;
+  onTogglePublish: () => void;
+  onToggleColour: (name: string) => void;
+  onSetHero: (name: string) => void;
+  onCreateListing: () => void;
+  onUpdateFeatured: () => void;
 }) {
   const panelId = resolvePublishPanelId(
     shirt.id && scenePanelId ? scenePanelId : "",
@@ -245,7 +269,8 @@ function GarmentPreview({
       </div>
       {preview.error && preview.shown ? <p className="mt-2 text-center text-xs">{preview.error}</p> : null}
       {preview.source ? <p className="mt-2 text-center text-xs text-muted-foreground">{preview.source}</p> : null}
-      <div className="mt-2 flex flex-wrap gap-2" data-testid={`catalogue-preview-swatch-strip-${shirt.id}`}>
+      <p className="mt-2 text-xs text-muted-foreground">View</p>
+      <div className="mt-1 flex flex-wrap gap-2" data-testid={`catalogue-preview-swatch-strip-${shirt.id}`}>
         {colours.map((row) => (
           <button
             key={row.name}
@@ -263,7 +288,53 @@ function GarmentPreview({
           />
         ))}
       </div>
-      <div className="mt-3">
+      <p className="mt-2 text-xs text-muted-foreground">Publish</p>
+      <div className="mt-1 flex flex-wrap gap-2" data-testid={`catalogue-publish-swatch-strip-${shirt.id}`}>
+        {shirt.colors.map((row) => {
+          const resolved = resolvePublishPanelId(panelId, shirt.panelRows || []);
+          const scene = publishColourScene(panelId || resolved, resolved, row.photographs || []);
+          const blocked = !scene;
+          const on = !blocked && publishSelected.includes(row.name);
+          const hero = on && row.name.toLowerCase() === heroName.toLowerCase();
+          const slug = row.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+          const reason = blocked
+            ? `${row.name}. No photograph uploaded. This colour cannot be published.`
+            : `${row.name}${scene?.fallback ? ` — ${scene.label} (fallback)` : ""}`;
+          return (
+            <span key={row.name} className="relative inline-flex">
+              <button
+                type="button"
+                aria-label={reason}
+                title={reason}
+                aria-pressed={on}
+                disabled={blocked}
+                data-testid={`catalogue-publish-swatch-${shirt.id}-${slug}`}
+                onClick={() => onToggleColour(row.name)}
+                className="h-8 w-8 rounded-full border disabled:cursor-not-allowed"
+                style={{
+                  background: row.hex ? `#${row.hex.replace(/^#/, "")}` : "transparent",
+                  opacity: on ? 1 : 0.35,
+                  outline: on ? "2px solid currentColor" : undefined,
+                  outlineOffset: 2,
+                }}
+              />
+              <button
+                type="button"
+                aria-label={`Hero ${row.name}`}
+                title={hero ? `${row.name} is the hero` : `Set ${row.name} as the hero`}
+                aria-pressed={hero}
+                disabled={blocked}
+                data-testid={`catalogue-hero-swatch-${shirt.id}-${slug}`}
+                onClick={() => onSetHero(row.name)}
+                className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full border bg-white disabled:cursor-not-allowed"
+              >
+                <Star className={`h-2.5 w-2.5 ${hero ? "fill-current" : ""}`} />
+              </button>
+            </span>
+          );
+        })}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button
           type="button"
           size="sm"
@@ -273,7 +344,37 @@ function GarmentPreview({
         >
           {printifyBusy ? "Asking Printify" : "Preview on Printify"}
         </Button>
+        {shirt.published ? (
+          <Button type="button" size="sm" disabled>
+            Already published
+          </Button>
+        ) : (
+          <>
+            <label className="flex items-center text-sm">
+              <input type="checkbox" className="mr-2" checked={publishOn} onChange={onTogglePublish} />
+              Publish to {shirt.name}
+            </label>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!publishOn || listingBusy || !publishSelected.length}
+              onClick={onCreateListing}
+            >
+              {listingLabel}
+            </Button>
+          </>
+        )}
+        {shirt.published && featuredImageShop ? (
+          <Button type="button" size="sm" variant="outline" disabled={featuredBusy || !heroName} onClick={onUpdateFeatured}>
+            {featuredBusy ? "Updating featured image" : "Update featured image"}
+          </Button>
+        ) : null}
       </div>
+      {shirt.published && shirt.productUrl ? (
+        <p className="mt-2 text-xs">
+          <a className="underline" href={shirt.productUrl} target="_blank" rel="noreferrer">Open listing</a>
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -287,7 +388,19 @@ export function CatalogueDualPreview({
   petArtwork,
   nonce,
   printifyBusy,
+  publishColours,
+  publishHeroes,
+  publishTicks,
+  listingBusy,
+  listingLabel,
+  featuredImageShop,
+  featuredBusyId,
   onPrintify,
+  onTogglePublish,
+  onToggleColour,
+  onSetHero,
+  onCreateListing,
+  onUpdateFeatured,
 }: {
   types: StudioPublishType[];
   scenePanelId: string;
@@ -297,7 +410,19 @@ export function CatalogueDualPreview({
   petArtwork: string;
   nonce: number;
   printifyBusy: boolean;
+  publishColours: Record<number, string[]>;
+  publishHeroes: Record<number, string>;
+  publishTicks: Record<number, boolean>;
+  listingBusy: boolean;
+  listingLabel: string;
+  featuredImageShop: boolean;
+  featuredBusyId: number | null;
   onPrintify: (args: { productTypeId: number; panelId: string; color: string }) => void;
+  onTogglePublish: (productTypeId: number) => void;
+  onToggleColour: (productTypeId: number, name: string) => void;
+  onSetHero: (productTypeId: number, name: string) => void;
+  onCreateListing: (productTypeId: number) => void;
+  onUpdateFeatured: (productTypeId: number) => void;
 }) {
   const shirts = studioPreviewShirts(types);
   if (!shirts.length) {
@@ -315,78 +440,21 @@ export function CatalogueDualPreview({
           petArtwork={petArtwork}
           nonce={nonce}
           printifyBusy={printifyBusy}
+          publishSelected={publishColours[shirt.id] || []}
+          heroName={publishHeroes[shirt.id] || ""}
+          publishOn={publishTicks[shirt.id] !== false}
+          listingBusy={listingBusy}
+          listingLabel={listingLabel}
+          featuredImageShop={featuredImageShop}
+          featuredBusy={featuredBusyId === shirt.id}
           onPrintify={onPrintify}
+          onTogglePublish={() => onTogglePublish(shirt.id)}
+          onToggleColour={(name) => onToggleColour(shirt.id, name)}
+          onSetHero={(name) => onSetHero(shirt.id, name)}
+          onCreateListing={() => onCreateListing(shirt.id)}
+          onUpdateFeatured={() => onUpdateFeatured(shirt.id)}
         />
       ))}
-    </div>
-  );
-}
-
-export function PublishColourSwatches({
-  type,
-  panelId,
-  selected,
-  publishOn,
-  onTogglePublish,
-  onToggleColour,
-}: {
-  type: StudioPublishType;
-  panelId: string;
-  selected: string[];
-  publishOn: boolean;
-  onTogglePublish: () => void;
-  onToggleColour: (name: string) => void;
-}) {
-  return (
-    <div className="space-y-2" data-testid={`catalogue-publish-swatches-${type.id}`}>
-      {type.published ? (
-        <p className="text-sm">
-          {type.name}: Already published
-          {type.productUrl ? (
-            <>
-              {" "}
-              <a className="underline" href={type.productUrl} target="_blank" rel="noreferrer">Open</a>
-            </>
-          ) : null}
-        </p>
-      ) : (
-        <>
-          <label className="flex items-center text-sm">
-            <input type="checkbox" className="mr-2" checked={publishOn} onChange={onTogglePublish} />
-            Publish to {type.name}
-          </label>
-          <div className="flex flex-wrap gap-2">
-            {type.colors.map((color) => {
-              const resolved = resolvePublishPanelId(panelId, type.panelRows || []);
-              const scene = publishColourScene(panelId || resolved, resolved, color.photographs || []);
-              const blocked = !scene;
-              const on = !blocked && selected.includes(color.name);
-              const reason = blocked
-                ? `${color.name}. No photograph uploaded. This colour cannot be published.`
-                : `${color.name}${scene?.fallback ? ` — ${scene.label} (fallback)` : ""}`;
-              return (
-                <button
-                  key={color.name}
-                  type="button"
-                  aria-label={reason}
-                  title={reason}
-                  aria-pressed={on}
-                  disabled={blocked || !publishOn}
-                  data-testid={`catalogue-publish-swatch-${type.id}-${color.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-                  onClick={() => onToggleColour(color.name)}
-                  className="h-8 w-8 rounded-full border disabled:cursor-not-allowed"
-                  style={{
-                    background: color.hex ? `#${color.hex.replace(/^#/, "")}` : "transparent",
-                    opacity: on ? 1 : 0.35,
-                    outline: on ? "2px solid currentColor" : undefined,
-                    outlineOffset: 2,
-                  }}
-                />
-              );
-            })}
-          </div>
-        </>
-      )}
     </div>
   );
 }

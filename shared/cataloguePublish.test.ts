@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { promoteRefusals } from "./flywheelPromote";
-import { catalogueJobHeartbeatIsStale, catalogueJobLabel, CATALOGUE_PUBLISH_STALE_MS, formatCatalogueSpend, mergeCatalogueExternalIds, myPetMetafieldValue, publishColorTickPatch, publishColourNames, publishPreflightMessages, publishWork, readCatalogueExternalId, readPublishColorTicks } from "./cataloguePublish";
+import { catalogueImageOrder, catalogueJobHeartbeatIsStale, catalogueJobLabel, CATALOGUE_PUBLISH_STALE_MS, formatCatalogueSpend, heroColourName, mergeCatalogueExternalIds, myPetMetafieldValue, publishColorTickPatch, publishColourNames, publishHeroColorPatch, publishPreflightMessages, publishWork, readCatalogueExternalId, readPublishColorTicks, readPublishHeroColors } from "./cataloguePublish";
 
 const ready = {
   printFilePath: "print.png",
@@ -38,6 +38,23 @@ describe("publish colour ticks", () => {
       "81": ["Natural"],
       "82": ["Black"],
     });
+  });
+
+  it("keeps one hero colour per garment and falls back to the first selected colour", () => {
+    const patch = publishHeroColorPatch(54, " Sage ");
+    expect(patch).toEqual({ "54": "Sage" });
+    expect(publishHeroColorPatch(54, "  ")).toBeNull();
+    expect(readPublishHeroColors({ "54": "Sage", "55": "", nope: "Red" })).toEqual({ "54": "Sage" });
+    const selected = ["Black", "White", "Sage"];
+    expect(heroColourName(undefined, selected)).toBe("White");
+    expect(heroColourName("Sage", selected)).toBe("Sage");
+    expect(heroColourName("Pink", selected)).toBe("White");
+    const files = catalogueImageOrder(
+      [{ name: "White" }, { name: "Black" }, { name: "Sage" }],
+      "Sage",
+    ).map((row) => row.name);
+    expect(files).toEqual(["Sage", "White", "Black"]);
+    expect(catalogueImageOrder([{ name: "White" }, { name: "Black" }], "White").map((row) => row.name)).toEqual(["White", "Black"]);
   });
 });
 

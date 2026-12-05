@@ -503,6 +503,7 @@ export async function publishCatalogueCandidate(args: {
       compareAtBySize: args.compareAtBySize,
       selectedColors: recipe.selectedColors,
       panelId: recipe.panelId,
+      heroColor: recipe.heroColor,
       mockupImages: storeMockups,
       listingTitle: composedTitle,
       listingHandle: composedHandle,
@@ -632,6 +633,7 @@ export async function publishCatalogueTargets(args: {
     name: string;
     selectedColors: ApprovalRecipe["selectedColors"];
     panelId: string;
+    heroColor: string;
   }> = [];
   const precheck: string[] = [];
   for (const target of requested) {
@@ -656,8 +658,9 @@ export async function publishCatalogueTargets(args: {
       && String(row.shopifyProductId || "").trim(),
     );
     const panelId = await sceneForType(target.productTypeId, args.recipe.panelId);
+    const heroColor = String(target.heroColor || "").trim();
     if (published) {
-      open.push({ productTypeId: target.productTypeId, name, selectedColors: target.selectedColors, panelId });
+      open.push({ productTypeId: target.productTypeId, name, selectedColors: target.selectedColors, panelId, heroColor });
       continue;
     }
     const recipe: ApprovalRecipe = {
@@ -665,6 +668,7 @@ export async function publishCatalogueTargets(args: {
       productTypeId: target.productTypeId,
       selectedColors: target.selectedColors,
       panelId,
+      heroColor,
     };
     try {
       const { shippingPricesBySize } = await import("./routes/catalogue-studio");
@@ -675,7 +679,7 @@ export async function publishCatalogueTargets(args: {
         compareAtBySize: prices.compareAtBySize,
         work: "check",
       });
-      open.push({ productTypeId: target.productTypeId, name, selectedColors: target.selectedColors, panelId });
+      open.push({ productTypeId: target.productTypeId, name, selectedColors: target.selectedColors, panelId, heroColor });
     } catch (err) {
       for (const line of reasonText(err).split("\n")) {
         if (line.trim()) precheck.push(`${name}: ${line.trim()}`);
@@ -697,6 +701,7 @@ export async function publishCatalogueTargets(args: {
         productTypeId: first.productTypeId,
         selectedColors: first.selectedColors,
         panelId: first.panelId,
+        heroColor: first.heroColor,
       },
       pricesBySize: prices.pricesBySize,
       compareAtBySize: prices.compareAtBySize,
@@ -713,6 +718,7 @@ export async function publishCatalogueTargets(args: {
       productTypeId: target.productTypeId,
       selectedColors: target.selectedColors,
       panelId: target.panelId,
+      heroColor: target.heroColor,
     };
     let prices: { pricesBySize: Record<string, string>; compareAtBySize: Record<string, string> } = {
       pricesBySize: {},
@@ -779,6 +785,7 @@ export async function publishCatalogueTargets(args: {
           productTypeId: item.target.productTypeId,
           selectedColors: item.target.selectedColors,
           panelId: item.target.panelId,
+          heroColor: item.target.heroColor,
         },
         pricesBySize: item.prices.pricesBySize,
         compareAtBySize: item.prices.compareAtBySize,

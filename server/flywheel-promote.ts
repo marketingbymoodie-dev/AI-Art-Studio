@@ -30,7 +30,8 @@ import {
   swatchBaseColorName,
   type CapOccupant,
 } from "@shared/flywheelPromote";
-import { myPetMetafieldValue } from "@shared/cataloguePublish";
+import { catalogueImageOrder, myPetMetafieldValue } from "@shared/cataloguePublish";
+import { catalogueShopDomain, STAGING_CATALOGUE_SHOP } from "@shared/operatorCatalogue";
 import { forgetCatalogueExternalIds, readCatalogueExternalIds, rememberCatalogueExternalId } from "./catalogue-publish-ids";
 import { activeColorNames, cleanGarmentAccordion, garmentAccordionMetafields, accordionLines } from "@shared/garmentAccordion";
 import { requireProductVisibility, shopifyStatusForVisibility } from "@shared/productVisibility";
@@ -179,6 +180,84 @@ async function adminGql(shop: string, token: string, query: string, variables: R
     }
     return json.data;
   }
+}
+
+/**
+ * Move one colour's existing file to the first media position, or upload that
+ * one mockup and then move it. Does not delete media, variants, or prices.
+ * Refuses every shop except the staging catalogue shop before any Shopify call.
+ */
+export async function moveCatalogueFeaturedImage(args: {
+  shop: string;
+  token: string;
+  shopifyProductId: string;
+  colour: string;
+  mockupPath: string;
+}): Promise<{ uploaded: boolean }> {
+  const shop = catalogueShopDomain(args.shop);
+  if (shop !== STAGING_CATALOGUE_SHOP) {
+    throw new Error("Featured image updates run on the staging shop only.");
+  }
+  const colour = String(args.colour || "").trim();
+  if (!colour) throw new Error("Choose a hero colour.");
+  const productGid = productGidOf(args.shopifyProductId);
+  const data = await adminGql(shop, args.token, `query($id: ID!) {
+    product(id: $id) {
+      title
+      handle
+      media(first: 50) {
+        nodes { id alt status ... on MediaImage { image { url } } }
+      }
+    }
+  }`, { id: productGid });
+  const product = data?.product;
+  if (!product) throw new Error("Shopify returned no product.");
+  const title = String(product.title || "");
+  const handle = String(product.handle || "");
+  const expectedAlt = mockupAlt(title, colour).toLowerCase();
+  const stem = mockupFileName(handle, colour).replace(/\.jpg$/i, "").toLowerCase();
+  const nodes = (product.media?.nodes || []) as Array<{ id?: string; alt?: string | null; image?: { url?: string | null } | null }>;
+  const match = nodes.find((node) => {
+    const alt = String(node.alt || "").trim().toLowerCase();
+    const filename = fileNameFromMediaUrl(String(node.image?.url || "")).toLowerCase();
+    return alt === expectedAlt || (filename.length > 0 && filename.startsWith(stem));
+  });
+  let mediaId = String(match?.id || "");
+  let uploaded = false;
+  if (!mediaId) {
+    const path = String(args.mockupPath || "").trim();
+    if (!path) throw new Error(`No stored mockup for ${colour}.`);
+    const src = await signedLibraryUrl(path);
+    const created = await adminGql(shop, args.token, `mutation($productId: ID!, $media: [CreateMediaInput!]!) {
+      productCreateMedia(productId: $productId, media: $media) {
+        media { id }
+        mediaUserErrors { message }
+      }
+    }`, {
+      productId: productGid,
+      media: [{ originalSource: src, alt: mockupAlt(title, colour), mediaContentType: "IMAGE" }],
+    });
+    const errors = created?.productCreateMedia?.mediaUserErrors || [];
+    if (errors.length) {
+      throw new Error(errors.map((err: { message?: string }) => err.message).filter(Boolean).join("; ") || "Shopify did not add the image.");
+    }
+    mediaId = String(created?.productCreateMedia?.media?.[0]?.id || "");
+    if (!mediaId) throw new Error("Shopify did not return the new image.");
+    uploaded = true;
+  }
+  const moved = await adminGql(shop, args.token, `mutation($id: ID!, $moves: [MoveInput!]!) {
+    productReorderMedia(id: $id, moves: $moves) {
+      mediaUserErrors { message }
+    }
+  }`, {
+    id: productGid,
+    moves: [{ id: mediaId, newPosition: "0" }],
+  });
+  const moveErrors = moved?.productReorderMedia?.mediaUserErrors || [];
+  if (moveErrors.length) {
+    throw new Error(moveErrors.map((err: { message?: string }) => err.message).filter(Boolean).join("; ") || "Shopify did not move the image.");
+  }
+  return { uploaded };
 }
 
 async function printifyRequest(token: string, path: string, init: RequestInit, lane: "printify" | "printify-product"): Promise<Response> {
@@ -502,6 +581,8 @@ export async function promoteCatalogueCandidate(args: {
   listingDescription?: string;
   /** False writes the My Pet metafield off. Omitted stays on. */
   myPetEnabled?: boolean;
+  /** Mockup placed first in the Shopify files. Colour options stay in catalogue order. */
+  heroColor?: string;
   /** Type-specific print file. Falls back to the candidate column. */
   printFilePath?: string;
 }): Promise<{ shopifyProductId: string; printifyProductId: string; status: "active" | "draft" }> {
@@ -900,7 +981,7 @@ export async function promoteCatalogueCandidate(args: {
 
   const images: Array<{ src: string; alt: string; filename: string }> = [];
   try {
-    for (const color of orderedColours) {
+    for (const color of catalogueImageOrder(orderedColours, args.heroColor)) {
       const stored = mockupImages.find((image) => image.name === color.name);
       if (!stored) throw new PromoteRefusal([`No stored mockup for ${color.name}.`]);
       images.push({

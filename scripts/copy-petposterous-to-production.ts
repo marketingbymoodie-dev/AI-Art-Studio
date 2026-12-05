@@ -428,6 +428,7 @@ async function writePlan(source: Sql, dest: Sql, plan: Awaited<ReturnType<typeof
   await insertMany(dest, "design_candidates", plan.candidates.map((row) => ({
     ...row,
     publish_color_ticks: remapIdKeys(row.publish_color_ticks, idMap),
+    publish_hero_colors: remapIdKeys(row.publish_hero_colors, idMap),
   })), candidateColumns);
   await insertMapped(source, dest, "catalogue_candidate_choices", plan.choices, idMap, classMap);
   await insertMapped(source, dest, "catalogue_import_batches", plan.batches, idMap, classMap);

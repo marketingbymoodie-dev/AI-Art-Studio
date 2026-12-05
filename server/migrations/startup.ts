@@ -215,6 +215,7 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "design_candidates", column: "selected_colors", type: "JSONB" },
   { table: "design_candidates", column: "generation", type: "JSONB" },
   { table: "design_candidates", column: "publish_color_ticks", type: "JSONB" },
+  { table: "design_candidates", column: "publish_hero_colors", type: "JSONB" },
   { table: "design_candidates", column: "publish_my_pet_enabled", type: "BOOLEAN" },
   { table: "design_candidates", column: "printify_product_id", type: "TEXT" },
   { table: "design_candidates", column: "pose_note", type: "TEXT NOT NULL DEFAULT ''" },

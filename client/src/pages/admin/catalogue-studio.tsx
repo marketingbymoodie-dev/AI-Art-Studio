@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { useQuery } from "@tanstack/react-query";
-import { formatCatalogueSpend, publishColourNames } from "@shared/cataloguePublish";
+import { formatCatalogueSpend, heroColourName, publishColourNames } from "@shared/cataloguePublish";
 import {
   catalogueDesignCanBeEdited,
   catalogueQueueCounts,
@@ -27,7 +27,7 @@ import { Loader2 } from "lucide-react";
 import { apiFetch } from "@/lib/queryClient";
 import { MockupBulkImport } from "@/pages/admin/MockupBulkImport";
 import { EditColours } from "@/components/admin/EditColours";
-import { CatalogueDualPreview, PublishColourSwatches, type StudioPublishType } from "@/pages/admin/CatalogueStudioGarments";
+import { CatalogueDualPreview, type StudioPublishType } from "@/pages/admin/CatalogueStudioGarments";
 import { FindMySizeButton } from "@/components/FindMySizeDialog";
 import type { FindMySizeGuide } from "@shared/findMySize";
 
@@ -111,7 +111,8 @@ type PendingCandidate = {
   generation?: CatalogueConceptGeneration | null;
   conceptEnabled?: boolean;
   myPetTestEnabled?: boolean;
-  publishPrefs?: { myPetEnabled: boolean | null; colors: Record<string, string[]> } | null;
+  publishPrefs?: { myPetEnabled: boolean | null; colors: Record<string, string[]>; heroes?: Record<string, string> } | null;
+  featuredImageShop?: boolean;
 };
 
 type PetTestResult = {
@@ -370,6 +371,8 @@ export default function CatalogueStudioPage() {
   const [publishNote, setPublishNote] = useState("");
   const [publishTicks, setPublishTicks] = useState<Record<number, boolean>>({});
   const [publishColours, setPublishColours] = useState<Record<number, string[]>>({});
+  const [publishHeroes, setPublishHeroes] = useState<Record<number, string>>({});
+  const [featuredBusyId, setFeaturedBusyId] = useState<number | null>(null);
   const [myPetEnabled, setMyPetEnabled] = useState(true);
   const [queueTab, setQueueTab] = useState<CatalogueQueueTab>(() => readCatalogueQueueTab(
     typeof window === "undefined" ? null : window.localStorage.getItem("catalogue-studio-queue-tab"),
@@ -469,13 +472,15 @@ export default function CatalogueStudioPage() {
       setMyPetEnabled(candidate.data?.publishPrefs?.myPetEnabled !== false);
       const ticks: Record<number, boolean> = {};
       const colours: Record<number, string[]> = {};
+      const heroes: Record<number, string> = {};
       for (const type of types) {
-        if (type.published) continue;
-        ticks[type.id] = true;
         colours[type.id] = savedPublishColours(type);
+        heroes[type.id] = heroColourName(candidate.data?.publishPrefs?.heroes?.[String(type.id)], colours[type.id]);
+        if (!type.published) ticks[type.id] = true;
       }
       setPublishTicks(ticks);
       setPublishColours(colours);
+      setPublishHeroes(heroes);
       return;
     }
     setPublishTicks((current) => {
@@ -492,8 +497,18 @@ export default function CatalogueStudioPage() {
       let changed = false;
       const next = { ...current };
       for (const type of types) {
-        if (type.published || next[type.id]) continue;
+        if (next[type.id]) continue;
         next[type.id] = savedPublishColours(type);
+        changed = true;
+      }
+      return changed ? next : current;
+    });
+    setPublishHeroes((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const type of types) {
+        if (type.id in next) continue;
+        next[type.id] = heroColourName(candidate.data?.publishPrefs?.heroes?.[String(type.id)], savedPublishColours(type));
         changed = true;
       }
       return changed ? next : current;
@@ -762,7 +777,7 @@ export default function CatalogueStudioPage() {
   const queueSlice = catalogueQueuePage(visibleQueue, queuePage);
   const job = queue.find((row) => row.id === candidate.data?.id);
   const jobActive = ACTIVE_JOB.has(job?.phase || "");
-  const publishLabel = jobActive ? job?.label || "Queued" : "Promote and publish";
+  const listingLabel = jobActive ? job?.label || "Queued" : "Create listing";
   const listedNames = (candidate.data?.publishTypes || []).filter((type) => type.published).map((type) => type.name);
   const openPublishTypes = (candidate.data?.publishTypes || []).filter((type) => !type.published);
   const previewShirts = studioPreviewShirts(candidate.data?.publishTypes || []);
@@ -773,10 +788,27 @@ export default function CatalogueStudioPage() {
   function togglePublishColour(typeId: number, name: string) {
     const list = publishColours[typeId] || [];
     const next = list.includes(name) ? list.filter((row) => row !== name) : [...list, name];
+    const hero = heroColourName(publishHeroes[typeId], next);
     setPublishColours((current) => ({ ...current, [typeId]: next }));
+    setPublishHeroes((current) => ({ ...current, [typeId]: hero }));
     setPublishNote("");
     const id = candidate.data?.id;
-    if (id) savePublishSetup(id, { productTypeId: typeId, colorNames: next });
+    if (id) savePublishSetup(id, { productTypeId: typeId, colorNames: next, ...(hero ? { heroColor: hero } : {}) });
+  }
+
+  function choosePublishHero(typeId: number, name: string) {
+    const list = publishColours[typeId] || [];
+    const next = list.includes(name) ? list : [...list, name];
+    setPublishColours((current) => ({ ...current, [typeId]: next }));
+    setPublishHeroes((current) => ({ ...current, [typeId]: name }));
+    setPublishNote("");
+    const id = candidate.data?.id;
+    if (!id) return;
+    savePublishSetup(id, {
+      productTypeId: typeId,
+      ...(next.length !== list.length ? { colorNames: next } : {}),
+      heroColor: name,
+    });
   }
 
   async function savePose() {
@@ -822,7 +854,7 @@ export default function CatalogueStudioPage() {
     await run;
   }
 
-  function savePublishSetup(id: string, body: { productTypeId?: number; colorNames?: string[]; myPetEnabled?: boolean }) {
+  function savePublishSetup(id: string, body: { productTypeId?: number; colorNames?: string[]; heroColor?: string; myPetEnabled?: boolean }) {
     if (!id || !catalogueDesignCanBeEdited(candidate.data?.status) || candidate.data?.id !== id) return;
     const run = publishSetupSave.current.catch(() => undefined).then(async () => {
       const res = await apiFetch("/api/platform/catalogue-studio/publish-setup", {
@@ -872,7 +904,7 @@ export default function CatalogueStudioPage() {
     }
   }
 
-  async function publishCandidate() {
+  async function publishCandidate(typeId: number) {
     setPublishError("");
     setDropError("");
     setPublishBusy(true);
@@ -900,9 +932,10 @@ export default function CatalogueStudioPage() {
           productTypeId: studioTypeId,
           myPetEnabled,
           targets: (candidate.data?.publishTypes || [])
-            .filter((type) => !type.published && publishTicks[type.id])
+            .filter((type) => type.id === typeId && !type.published)
             .map((type) => ({
               productTypeId: type.id,
+              heroColor: heroColourName(publishHeroes[type.id], publishColours[type.id] || []),
               selectedColors: type.colors
                 .filter((color) => color.hasProducedBlank && (publishColours[type.id] || []).includes(color.name))
                 .map((color) => ({ name: color.name, hex: color.hex })),
@@ -922,6 +955,31 @@ export default function CatalogueStudioPage() {
       setPublishError(message || "Publish stopped");
     } finally {
       setPublishBusy(false);
+    }
+  }
+
+  async function updateFeatured(typeId: number) {
+    const id = candidate.data?.id;
+    const colour = heroColourName(publishHeroes[typeId], publishColours[typeId] || []);
+    if (!id || !colour || !candidate.data?.featuredImageShop) return;
+    setFeaturedBusyId(typeId);
+    setPublishError("");
+    try {
+      await publishSetupSave.current;
+      const res = await apiFetch("/api/platform/catalogue-studio/featured-image", {
+        method: "POST",
+        body: JSON.stringify({ candidateId: id, productTypeId: typeId, colorName: colour }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPublishError(String(body.error || body.message || "Featured image was not updated"));
+        return;
+      }
+      setPublishNote("Featured image updated");
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : "Featured image was not updated");
+    } finally {
+      setFeaturedBusyId(null);
     }
   }
 
@@ -973,7 +1031,19 @@ export default function CatalogueStudioPage() {
                 petArtwork=""
                 nonce={previewNonce}
                 printifyBusy={printifyBusy}
+                publishColours={publishColours}
+                publishHeroes={publishHeroes}
+                publishTicks={publishTicks}
+                listingBusy={publishBusy || jobActive}
+                listingLabel={listingLabel}
+                featuredImageShop={candidate.data?.featuredImageShop === true}
+                featuredBusyId={featuredBusyId}
                 onPrintify={({ productTypeId, panelId: nextPanel, color: nextColor }) => requestPrintify(productTypeId, nextPanel, nextColor)}
+                onTogglePublish={(typeId) => setPublishTicks((current) => ({ ...current, [typeId]: current[typeId] === false }))}
+                onToggleColour={togglePublishColour}
+                onSetHero={choosePublishHero}
+                onCreateListing={(typeId) => void publishCandidate(typeId)}
+                onUpdateFeatured={(typeId) => void updateFeatured(typeId)}
               />
               {printifyUrl ? (
                 <div>
@@ -1166,18 +1236,7 @@ export default function CatalogueStudioPage() {
               <p>Status: {verdict}</p>
             </div>
             <div className="space-y-4" data-testid="catalogue-publish-colours">
-              {previewShirts.map((type) => (
-                <PublishColourSwatches
-                  key={type.id}
-                  type={type as StudioPublishType}
-                  panelId={type.id === studioTypeId ? panelId : ""}
-                  selected={publishColours[type.id] || []}
-                  publishOn={publishTicks[type.id] !== false}
-                  onTogglePublish={() => setPublishTicks((current) => ({ ...current, [type.id]: current[type.id] === false }))}
-                  onToggleColour={(name) => togglePublishColour(type.id, name)}
-                />
-              ))}
-              {verdict !== "dropped" && (openPublishTypes.length > 0 || published.data?.designProductId) ? (
+              {verdict !== "dropped" && (openPublishTypes.length > 0 || published.data?.designProductId || previewShirts.length > 0) ? (
                 <>
                   <label className="flex items-center text-sm" data-testid="catalogue-my-pet-enabled">
                     <input
@@ -1196,15 +1255,6 @@ export default function CatalogueStudioPage() {
                 </>
               ) : null}
               {publishNote ? <p className="text-xs text-muted-foreground" data-testid="catalogue-studio-publish-setup-note">{publishNote}</p> : null}
-              {openPublishTypes.length && verdict !== "dropped" ? (
-                <Button
-                  type="button"
-                  disabled={publishBusy || jobActive || !openPublishTypes.some((type) => publishTicks[type.id])}
-                  onClick={() => void publishCandidate()}
-                >
-                  {publishLabel}
-                </Button>
-              ) : null}
               {publishError || (job?.phase === "failed" && (job.error || job.label)) ? (
                 <p className="whitespace-pre-wrap text-xs" data-testid="catalogue-studio-publish-error">
                   {[publishError, job?.phase === "failed" ? (job.error || job.label) : ""].filter(Boolean).join("\n")}
@@ -1815,6 +1865,14 @@ export default function CatalogueStudioPage() {
                           })}
                         </ul>
                       ) : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={publishBusy || jobActive || !(publishColours[type.id] || []).length || !publishTicks[type.id]}
+                        onClick={() => void publishCandidate(type.id)}
+                      >
+                        {listingLabel}
+                      </Button>
                     </>
                   )}
                 </div>
