@@ -37,6 +37,8 @@ import {
 // ── Column additions ──────────────────────────────────────────────────────────
 
 const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
+  { table: "concept_board_feedback", column: "reference_url", type: "TEXT" },
+  { table: "concept_board_feedback", column: "style_traits", type: "TEXT" },
   { table: "flat_order_submissions", column: "print_file_paths", type: "JSONB" },
   { table: "flat_order_submissions", column: "attempt_count", type: "INTEGER NOT NULL DEFAULT 0" },
   { table: "flat_order_submissions", column: "next_attempt_at", type: "TIMESTAMP" },
@@ -2446,6 +2448,8 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
         "targets" jsonb NOT NULL DEFAULT '[]'::jsonb,
         "requested_count" integer NOT NULL,
         "seed_candidate_ids" jsonb NOT NULL DEFAULT '[]'::jsonb,
+        "reference_url" text,
+        "style_traits" text,
         "status" text NOT NULL DEFAULT 'queued',
         "cancel_requested" boolean NOT NULL DEFAULT false,
         "attempts" integer NOT NULL DEFAULT 0,
@@ -2455,6 +2459,23 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
         "writer_cost_usd" numeric(10,6),
         "started_at" timestamp,
         "finished_at" timestamp,
+        "created_at" timestamp DEFAULT NOW() NOT NULL,
+        "updated_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
+  {
+    name: "concept_board_taste_rules",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "concept_board_taste_rules" (
+        "id" varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        "brand" text NOT NULL,
+        "text" text NOT NULL,
+        "status" text NOT NULL DEFAULT 'proposed',
+        "source" text NOT NULL DEFAULT 'board',
+        "signals" jsonb NOT NULL DEFAULT '[]'::jsonb,
+        "signal_count" integer NOT NULL DEFAULT 0,
+        "decided_at" timestamp,
         "created_at" timestamp DEFAULT NOW() NOT NULL,
         "updated_at" timestamp DEFAULT NOW() NOT NULL
       )
@@ -2691,6 +2712,11 @@ const INDEX_MIGRATIONS: { name: string; sql: string }[] = [
     name: "concept_board_feedback_status_idx",
     sql: `CREATE INDEX IF NOT EXISTS "concept_board_feedback_status_idx"
       ON "concept_board_feedback" ("status")`,
+  },
+  {
+    name: "concept_board_taste_rules_brand_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_taste_rules_brand_idx"
+      ON "concept_board_taste_rules" ("brand", "status")`,
   },
   {
     name: "shadow_mint_jobs_claim_idx",

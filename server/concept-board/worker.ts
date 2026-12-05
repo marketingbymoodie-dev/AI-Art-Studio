@@ -28,6 +28,8 @@ export type FeedbackDeps = {
   readArtwork: (path: string) => Promise<Buffer>;
   seedsForLine: (brand: string, seedCandidateIds: string[]) => Promise<WriterInput["seeds"]>;
   tasteMarkdown: (brand: string) => Promise<string>;
+  /** Reference URL → plain-text style traits. Returns text only; the image never leaves this call. */
+  styleTraitsFromUrl: (url: string) => Promise<{ text: string; costUsd: number | null }>;
   store: Pick<
     typeof store,
     | "conceptsByNumber"
@@ -38,6 +40,7 @@ export type FeedbackDeps = {
     | "appendProduced"
     | "feedbackCancelRequested"
     | "finishFeedback"
+    | "saveStyleTraits"
   >;
   log?: (message: string) => void;
 };
@@ -81,6 +84,15 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
     const seeds = kind === "new" ? await deps.seedsForLine(brand, line.seedCandidateIds || []) : [];
     const tasteMarkdown = await deps.tasteMarkdown(brand).catch(() => "");
 
+    // Reference URL: style traits only. The writer and renderer below only ever see `styleTraits` (a string).
+    let styleTraits: string | null = line.styleTraits || null;
+    if (line.referenceUrl && !styleTraits) {
+      const traits = await deps.styleTraitsFromUrl(line.referenceUrl);
+      styleTraits = traits.text;
+      writerCostUsd = (writerCostUsd ?? 0) + (traits.costUsd ?? 0);
+      await deps.store.saveStyleTraits(line.id, styleTraits);
+    }
+
     // Edit: one rewritten brief per target, rendered as an image edit of that thumbnail.
     // Range / new: a batch of briefs, each a fresh render.
     const jobs: Array<{ brief: ConceptBoardBrief; tags: string[]; parent: ConceptRow | null; familyId: string; editNote: string | null }> = [];
@@ -93,6 +105,7 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
           targets: [{ number: target.number, brief: target.brief, tags: target.tags || [], familyName: familyName(target.familyId) }],
           seeds: [],
           tasteMarkdown,
+          styleTraits,
         });
         writerCostUsd = (writerCostUsd ?? 0) + (written.costUsd ?? 0);
         const brief = written.briefs[0];
@@ -107,6 +120,7 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
         targets: targetRows.map((target) => ({ number: target.number, brief: target.brief, tags: target.tags || [], familyName: familyName(target.familyId) })),
         seeds,
         tasteMarkdown,
+        styleTraits,
       });
       writerCostUsd = written.costUsd;
       const parent = kind === "range" ? targetRows[0] : null;
@@ -205,7 +219,7 @@ const runningFeedback = new Set<string>();
 const runningSends = new Set<string>();
 
 async function realFeedbackDeps(): Promise<FeedbackDeps> {
-  const [{ readConceptBoardEnv, resolveBoardRender, boardRenderer }, { writeBriefs }, { renderCheapThumbnail }, { readLibraryObject }, { seedsForLine }, { approvedTasteMarkdown }] =
+  const [{ readConceptBoardEnv, resolveBoardRender, boardRenderer }, { writeBriefs }, { renderCheapThumbnail }, { readLibraryObject }, { seedsForLine }, { approvedTasteMarkdown }, { styleTraitsFromUrl }] =
     await Promise.all([
       import("./config"),
       import("./writer"),
@@ -213,6 +227,7 @@ async function realFeedbackDeps(): Promise<FeedbackDeps> {
       import("../mockup-library-store"),
       import("./seeds"),
       import("./taste"),
+      import("./reference"),
     ]);
   return {
     resolveRenderer: async (brand) => {
@@ -224,6 +239,7 @@ async function realFeedbackDeps(): Promise<FeedbackDeps> {
     readArtwork: readLibraryObject,
     seedsForLine,
     tasteMarkdown: approvedTasteMarkdown,
+    styleTraitsFromUrl,
     store,
   };
 }

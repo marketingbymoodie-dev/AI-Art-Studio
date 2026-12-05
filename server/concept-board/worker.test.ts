@@ -24,6 +24,8 @@ function line(over: Partial<FeedbackRow>): FeedbackRow {
     targets: [],
     requestedCount: 3,
     seedCandidateIds: [],
+    referenceUrl: null,
+    styleTraits: null,
     status: "running",
     cancelRequested: false,
     attempts: 1,
@@ -97,7 +99,9 @@ function fakeDeps(over: Partial<FeedbackDeps> = {}) {
     readArtwork: vi.fn(async () => Buffer.from([0x89, 0x50])),
     seedsForLine: vi.fn(async () => []),
     tasteMarkdown: vi.fn(async () => ""),
+    styleTraitsFromUrl: vi.fn(async () => ({ text: "Palette: muted mustard and teal\nLine weight: thick ink", costUsd: 0.002 })),
     store: {
+      saveStyleTraits: vi.fn(async () => undefined),
       conceptsByNumber: vi.fn(async (_brand, numbers: number[]) => numbers.filter((n) => n === 107).map((n) => concept({ number: n }))),
       listFamilies: vi.fn(async () => [{ id: "fam1", brand: "petstage.myshopify.com", name: "Bone Duty", feedbackId: null, createdAt: new Date() }]),
       createFamily: vi.fn(async (brand, name) => ({ id: "fam-new", brand, name, feedbackId: null, createdAt: new Date() })),
@@ -153,6 +157,31 @@ describe("concept board feedback lane", () => {
     const call = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(call.referencePng).toBeInstanceOf(Buffer);
     expect(call.editNote).toBe("remake 107 without the moons");
+  });
+
+  it("reference URL: traits text reaches the writer; no reference image reaches the writer or the renderer", async () => {
+    const { deps } = fakeDeps();
+    await processFeedbackLine(line({ requestedCount: 2, referenceUrl: "https://example.com/poster.png" }), deps);
+    expect(deps.styleTraitsFromUrl).toHaveBeenCalledWith("https://example.com/poster.png");
+    expect(deps.store.saveStyleTraits).toHaveBeenCalledWith("f1", expect.stringContaining("Palette"));
+    const writerInput = (deps.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(writerInput.styleTraits).toContain("Palette: muted mustard and teal");
+    // Nothing image-like anywhere in the writer input.
+    const serialised = JSON.stringify(writerInput);
+    expect(serialised).not.toMatch(/base64|data:image|https:\/\/example\.com\/poster\.png/);
+    // Every render is text-to-image: no referencePng, no edit note.
+    for (const call of (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls) {
+      expect(call[0].referencePng).toBeNull();
+      expect(call[0].editNote).toBeNull();
+    }
+    expect(deps.readArtwork).not.toHaveBeenCalled();
+  });
+
+  it("already-extracted traits are reused without fetching the URL again", async () => {
+    const { deps } = fakeDeps();
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: "https://example.com/poster.png", styleTraits: "Palette: cached" }), deps);
+    expect(deps.styleTraitsFromUrl).not.toHaveBeenCalled();
+    expect((deps.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0].styleTraits).toBe("Palette: cached");
   });
 
   it("fails cleanly when the number is not on the board", async () => {
