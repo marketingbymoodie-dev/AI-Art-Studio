@@ -12,6 +12,7 @@ import {
 } from "@shared/catalogueQueue";
 import { publishColourScene, resolvePublishPanelId } from "@shared/colourBlanks";
 import type { CatalogueConceptGeneration } from "@shared/catalogueConcept";
+import { studioPreviewShirts } from "@shared/catalogueStudioShirts";
 import { initialTickedColours, sortCatalogueColours } from "@shared/flywheelPromote";
 import { PETPOSTEROUS_PROMPT_PROFILE } from "@shared/packs/petposterous";
 import { PETPOSTEROUS_CONCEPT_FRAMEWORKS, PETPOSTEROUS_VISUAL_SYSTEMS } from "@shared/petposterousCreative";
@@ -26,6 +27,7 @@ import { Loader2 } from "lucide-react";
 import { apiFetch } from "@/lib/queryClient";
 import { MockupBulkImport } from "@/pages/admin/MockupBulkImport";
 import { EditColours } from "@/components/admin/EditColours";
+import { CatalogueDualPreview, PublishColourSwatches, type StudioPublishType } from "@/pages/admin/CatalogueStudioGarments";
 import { FindMySizeButton } from "@/components/FindMySizeDialog";
 import type { FindMySizeGuide } from "@shared/findMySize";
 
@@ -68,10 +70,12 @@ type PendingCandidate = {
   productTypeId: number;
   sceneRecolourFromLibrary?: boolean;
   productTypeName: string;
-  productTypes?: Array<{ id: number; name: string }>;
+  productTypes?: Array<{ id: number; name: string; blueprintId?: number | null; providerId?: number | null }>;
   publishTypes?: Array<{
     id: number;
     name: string;
+    blueprintId?: number | null;
+    providerId?: number | null;
     published: boolean;
     productUrl: string | null;
     panelRows?: Array<{ panelId: string; isDefault: boolean }>;
@@ -761,6 +765,19 @@ export default function CatalogueStudioPage() {
   const publishLabel = jobActive ? job?.label || "Queued" : "Promote and publish";
   const listedNames = (candidate.data?.publishTypes || []).filter((type) => type.published).map((type) => type.name);
   const openPublishTypes = (candidate.data?.publishTypes || []).filter((type) => !type.published);
+  const previewShirts = studioPreviewShirts(candidate.data?.publishTypes || []);
+  const previewShirtIds = new Set(previewShirts.map((type) => type.id));
+  const otherPublishTypes = (candidate.data?.publishTypes || []).filter((type) => !previewShirtIds.has(type.id));
+  const selectedDraw = (candidate.data?.generation?.draws || [])[Math.max(0, draw - 1)];
+
+  function togglePublishColour(typeId: number, name: string) {
+    const list = publishColours[typeId] || [];
+    const next = list.includes(name) ? list.filter((row) => row !== name) : [...list, name];
+    setPublishColours((current) => ({ ...current, [typeId]: next }));
+    setPublishNote("");
+    const id = candidate.data?.id;
+    if (id) savePublishSetup(id, { productTypeId: typeId, colorNames: next });
+  }
 
   async function savePose() {
     const id = candidate.data?.id;
@@ -908,6 +925,27 @@ export default function CatalogueStudioPage() {
     }
   }
 
+  function requestPrintify(productTypeId: number, nextPanel: string, nextColor: string) {
+    setPrintifyBusy(true);
+    setPrintifyError("");
+    void apiFetch("/api/platform/catalogue-studio/printify-preview", {
+      method: "POST",
+      body: JSON.stringify({
+        candidateId: candidate.data?.id,
+        panelId: nextPanel,
+        color: nextColor,
+        size,
+        productTypeId,
+      }),
+    }).then(async (res) => {
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Printify did not return a mockup.");
+      setPrintifyUrl(String(body.mockupUrl || ""));
+    }).catch((err: unknown) => {
+      setPrintifyError(err instanceof Error ? err.message : String(err));
+    }).finally(() => setPrintifyBusy(false));
+  }
+
   return (
     <AdminLayout>
       <div className="mb-4 flex items-center justify-between gap-3">
@@ -922,39 +960,40 @@ export default function CatalogueStudioPage() {
           {showAdmin ? "Simulate customer" : "Show operator panel"}
         </Button>
       </div>
-      <div className="mb-6 rounded-md border p-4" data-testid="catalogue-studio-panels">
-        <label className="mb-3 block text-sm">
-          Product type{" "}
-          <select
-            className="ml-1 rounded-md border bg-background px-2 py-1"
-            value={studioTypeId}
-            data-testid="catalogue-studio-type"
-            onChange={(event) => {
-              setTypePinned(true);
-              setStudioTypeId(Number(event.target.value));
-            }}
-          >
-            {(candidate.data?.productTypes?.length ? candidate.data.productTypes : [{ id: studioTypeId, name: candidate.data?.productTypeName || "Unisex Softstyle T-Shirt" }]).map((type) => (
-              <option key={type.id} value={type.id}>{type.name} ({type.id})</option>
-            ))}
-          </select>
-        </label>
-        <ShopProductImport productTypeId={studioTypeId} />
-        <MockupBulkImport
-          productType={candidate.data ? { id: candidate.data.productTypeId, name: candidate.data.productTypeName } : null}
-          storedScenes={(panels.data?.scenes ?? []).map((scene) => scene.panelId)}
-          onImported={() => Promise.all([candidate.refetch(), panels.refetch()])}
-        />
-        <p className="mt-2 text-xs text-muted-foreground">
-          Panels on file: {panels.data ? panels.data.scenes.length : "…"}
-          {" · "}
-          <Link href="/admin/catalogue-studio/colour-blanks" className="underline" data-testid="colour-blanks-link">
-            Colour blanks
-          </Link>
-        </p>
-      </div>
       <div className={showAdmin ? "grid gap-8 xl:grid-cols-[minmax(0,1fr)_420px]" : ""}>
         <div>
+          {showAdmin ? (
+            <div className="space-y-4">
+              <CatalogueDualPreview
+                types={(candidate.data?.publishTypes || []) as StudioPublishType[]}
+                scenePanelId={panelId}
+                activeTypeId={studioTypeId}
+                candidateId={candidate.data?.id || ""}
+                drawId={selectedDraw?.id || ""}
+                petArtwork=""
+                nonce={previewNonce}
+                printifyBusy={printifyBusy}
+                onPrintify={({ productTypeId, panelId: nextPanel, color: nextColor }) => requestPrintify(productTypeId, nextPanel, nextColor)}
+              />
+              {printifyUrl ? (
+                <div>
+                  <div className="mx-auto aspect-square w-full max-w-[520px] overflow-hidden rounded-md bg-white">
+                    <img src={printifyUrl} alt="" className="h-full w-full object-contain" />
+                  </div>
+                  <p className="mt-2 text-center text-xs text-muted-foreground">placement preview, not print resolution</p>
+                </div>
+              ) : null}
+              {printifyError ? <p className="text-center text-xs">{printifyError}</p> : null}
+              {candidate.data?.generation?.referenceUrls?.length ? (
+                <div className="flex flex-wrap items-end gap-2" data-testid="catalogue-concept-references">
+                  {candidate.data.generation.referenceUrls.map((url, index) => (
+                    <img key={`${url}-${index}`} src={url} alt={`Reference ${index + 1}`} className="h-20 w-20 rounded border bg-[#808080] object-contain" />
+                  ))}
+                  <p className="text-xs text-muted-foreground">Reference, next to this draw.</p>
+                </div>
+              ) : null}
+            </div>
+          ) : (
           <div className="grid gap-8 md:grid-cols-2">
             <div data-testid="catalogue-studio-hero">
               <div className={printifyUrl ? "grid gap-3 sm:grid-cols-2" : ""}>
@@ -1104,6 +1143,7 @@ export default function CatalogueStudioPage() {
               </Accordion>
             </div>
           </div>
+          )}
           <section className="mt-10">
             <h2 className="mb-3 text-lg font-medium">Related products</h2>
             <p className="text-sm text-muted-foreground">
@@ -1125,7 +1165,54 @@ export default function CatalogueStudioPage() {
               <p className="font-medium">Candidate {candidate.data?.id || "pending-bed-etiquette"}</p>
               <p>Status: {verdict}</p>
             </div>
-            <section className="space-y-2" data-testid="catalogue-studio-queue">
+            <div className="space-y-4" data-testid="catalogue-publish-colours">
+              {previewShirts.map((type) => (
+                <PublishColourSwatches
+                  key={type.id}
+                  type={type as StudioPublishType}
+                  panelId={type.id === studioTypeId ? panelId : ""}
+                  selected={publishColours[type.id] || []}
+                  publishOn={publishTicks[type.id] !== false}
+                  onTogglePublish={() => setPublishTicks((current) => ({ ...current, [type.id]: current[type.id] === false }))}
+                  onToggleColour={(name) => togglePublishColour(type.id, name)}
+                />
+              ))}
+              {verdict !== "dropped" && (openPublishTypes.length > 0 || published.data?.designProductId) ? (
+                <>
+                  <label className="flex items-center text-sm" data-testid="catalogue-my-pet-enabled">
+                    <input
+                      type="checkbox"
+                      className="mr-2"
+                      checked={myPetEnabled}
+                      onChange={(event) => void saveMyPet(event.target.checked)}
+                    />
+                    My Pet enabled
+                  </label>
+                  <p className="text-xs text-muted-foreground">
+                    {published.data?.designProductId
+                      ? "Saved on this listing. A type that is not published yet uses the same choice."
+                      : "Written to every listing in this publish. You can change it later on the Shopify product."}
+                  </p>
+                </>
+              ) : null}
+              {publishNote ? <p className="text-xs text-muted-foreground" data-testid="catalogue-studio-publish-setup-note">{publishNote}</p> : null}
+              {openPublishTypes.length && verdict !== "dropped" ? (
+                <Button
+                  type="button"
+                  disabled={publishBusy || jobActive || !openPublishTypes.some((type) => publishTicks[type.id])}
+                  onClick={() => void publishCandidate()}
+                >
+                  {publishLabel}
+                </Button>
+              ) : null}
+              {publishError || (job?.phase === "failed" && (job.error || job.label)) ? (
+                <p className="whitespace-pre-wrap text-xs" data-testid="catalogue-studio-publish-error">
+                  {[publishError, job?.phase === "failed" ? (job.error || job.label) : ""].filter(Boolean).join("\n")}
+                </p>
+              ) : null}
+            </div>
+            <details className="space-y-2" data-testid="catalogue-studio-queue">
+              <summary className="cursor-pointer py-2 font-medium">Queue</summary>
               <div className="flex flex-wrap gap-1" role="tablist" aria-label="Queue filter">
                 {(["pending", "done", "all"] as const).map((tab) => (
                   <button
@@ -1151,7 +1238,6 @@ export default function CatalogueStudioPage() {
                   setQueuePage(1);
                 }}
               />
-              <h2 className="font-medium">Queue</h2>
               {queueSlice.rows.length ? (
                 <ul className="space-y-1">
                   {queueSlice.rows.map((row) => (
@@ -1173,10 +1259,10 @@ export default function CatalogueStudioPage() {
                   <button type="button" className="underline disabled:no-underline disabled:opacity-40" disabled={queueSlice.page >= queueSlice.pages} onClick={() => setQueuePage(queueSlice.page + 1)}>Next</button>
                 </div>
               ) : null}
-            </section>
+            </details>
 
-            <section className="space-y-2">
-              <h2 className="font-medium">Recipe</h2>
+            <details className="space-y-2">
+              <summary className="cursor-pointer py-2 font-medium">Recipe</summary>
               {candidate.data?.conceptEnabled ? (
                 <>
                   <Field label="Concept">
@@ -1312,10 +1398,10 @@ export default function CatalogueStudioPage() {
                 <p className="text-xs text-muted-foreground">Generation is not connected. Editing stays on this page.</p>
               )}
               {renderError ? <p className="text-xs">{renderError}</p> : null}
-            </section>
+            </details>
 
-            <section className="space-y-2">
-              <h2 className="font-medium">Style comparison</h2>
+            <details className="space-y-2">
+              <summary className="cursor-pointer py-2 font-medium">Style comparison</summary>
               <div className="grid grid-cols-2 gap-2">
                 {LAUNCH_STYLES.map((s) => (
                   <button
@@ -1330,10 +1416,10 @@ export default function CatalogueStudioPage() {
                 ))}
               </div>
               <p className="text-xs text-muted-foreground">The hero stays the pending artwork. A style choice does not invent a second image.</p>
-            </section>
+            </details>
 
-            <section className="space-y-2" data-testid="catalogue-studio-scenes">
-              <h2 className="font-medium">Scene</h2>
+            <details className="space-y-2" data-testid="catalogue-studio-scenes">
+              <summary className="cursor-pointer py-2 font-medium">Scene</summary>
               <p className="text-xs text-muted-foreground" data-testid="catalogue-studio-recent-scenes">
                 Recent approvals: {candidate.data?.recentScenes.length ? candidate.data.recentScenes.join(" · ") : "None yet"}
               </p>
@@ -1410,10 +1496,10 @@ export default function CatalogueStudioPage() {
                   );
                 })}
               </ul>
-            </section>
+            </details>
 
-            <section className="space-y-2">
-              <h2 className="font-medium">Upload a panel</h2>
+            <details className="space-y-2">
+              <summary className="cursor-pointer py-2 font-medium">Upload a panel</summary>
               <Field label="Scene name">
                 <Input value={sceneLabel} onChange={(e) => setSceneLabel(e.target.value)} placeholder="Rope and sneakers" />
               </Field>
@@ -1520,10 +1606,10 @@ export default function CatalogueStudioPage() {
               ) : null}
               {uploadError ? <p className="text-xs">{uploadError}</p> : null}
               <p className="text-xs text-muted-foreground">Upload the white master first. A matching dark file is stored on its own. Anything else waits for the outline.</p>
-            </section>
+            </details>
 
-            <section className="space-y-2" data-testid="catalogue-studio-eligibility">
-              <h2 className="font-medium">Colour eligibility</h2>
+            <details className="space-y-2" data-testid="catalogue-studio-eligibility">
+              <summary className="cursor-pointer py-2 font-medium">Colour eligibility</summary>
               <p className="text-xs text-muted-foreground">
                 Weakest region of this artwork. Share of its pixels with dE2000 over 32. Legible at 15% or more. Guidance only — a fail can still be ticked. The size range is what that colour will carry.
               </p>
@@ -1554,10 +1640,10 @@ export default function CatalogueStudioPage() {
                   })}
                 </ul>
               )}
-            </section>
+            </details>
 
-            <section className="space-y-2">
-              <h2 className="font-medium">Draws</h2>
+            <details className="space-y-2">
+              <summary className="cursor-pointer py-2 font-medium">Draws</summary>
               {candidate.data?.conceptEnabled && candidate.data.generation ? (
                 <Field label="New draws">
                   <Input
@@ -1587,10 +1673,10 @@ export default function CatalogueStudioPage() {
                   </details>
                 </div>
               ))}
-            </section>
+            </details>
 
-            <section className="space-y-2">
-              <h2 className="font-medium">Verdict</h2>
+            <details className="space-y-2">
+              <summary className="cursor-pointer py-2 font-medium">Verdict</summary>
               <div className="flex flex-wrap gap-2">
                 <Button type="button" size="sm" variant="outline" onClick={() => {
                   setPublishError("");
@@ -1661,7 +1747,7 @@ export default function CatalogueStudioPage() {
               {dropError ? <p className="text-xs">{dropError}</p> : null}
               {verdict === "dropped" ? <p>Dropped: {dropReason}</p> : null}
               {job?.phase === "done" ? <p>Done</p> : null}
-              {(candidate.data?.publishTypes || []).map((type) => (
+              {otherPublishTypes.map((type) => (
                 <div key={type.id} className="space-y-2" data-testid={`catalogue-publish-type-${type.id}`}>
                   {type.published ? (
                     <p className="text-sm">
@@ -1733,57 +1819,56 @@ export default function CatalogueStudioPage() {
                   )}
                 </div>
               ))}
-              {verdict !== "dropped" && (openPublishTypes.length > 0 || published.data?.designProductId) ? (
-                <>
-                  <label className="flex items-center text-sm" data-testid="catalogue-my-pet-enabled">
-                    <input
-                      type="checkbox"
-                      className="mr-2"
-                      checked={myPetEnabled}
-                      onChange={(event) => void saveMyPet(event.target.checked)}
-                    />
-                    My Pet enabled
-                  </label>
-                  {publishNote ? <p className="text-xs text-muted-foreground" data-testid="catalogue-studio-publish-setup-note">{publishNote}</p> : null}
-                  <p className="text-xs text-muted-foreground">
-                    {published.data?.designProductId
-                      ? "Saved on this listing. A type that is not published yet uses the same choice."
-                      : "Written to every listing in this publish. You can change it later on the Shopify product."}
-                  </p>
-                </>
-              ) : null}
-              {openPublishTypes.length && verdict !== "dropped" ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={publishBusy || jobActive || !openPublishTypes.some((type) => publishTicks[type.id])}
-                  onClick={() => void publishCandidate()}
-                >
-                  {publishLabel}
-                </Button>
-              ) : null}
-              {publishError || (job?.phase === "failed" && (job.error || job.label)) ? (
-                <p className="whitespace-pre-wrap text-xs" data-testid="catalogue-studio-publish-error">
-                  {[publishError, job?.phase === "failed" ? (job.error || job.label) : ""].filter(Boolean).join("\n")}
-                </p>
-              ) : null}
               {published.data?.designProductId ? (
                 <div className="space-y-2 border-t pt-3">
                   <h2 className="font-medium">Edit colours</h2>
                   <EditColours apiBase={`/api/platform/catalogue-studio/design-products/${published.data.designProductId}`} />
                 </div>
               ) : null}
-            </section>
+            </details>
 
-            <section className="space-y-1">
-              <h2 className="font-medium">Costs</h2>
+            <details className="space-y-2" data-testid="catalogue-studio-panels">
+              <summary className="cursor-pointer py-2 font-medium">Panels and import</summary>
+              <label className="mb-3 block text-sm">
+                Product type{" "}
+                <select
+                  className="ml-1 rounded-md border bg-background px-2 py-1"
+                  value={studioTypeId}
+                  data-testid="catalogue-studio-type"
+                  onChange={(event) => {
+                    setTypePinned(true);
+                    setStudioTypeId(Number(event.target.value));
+                  }}
+                >
+                  {(candidate.data?.productTypes?.length ? candidate.data.productTypes : [{ id: studioTypeId, name: candidate.data?.productTypeName || "Unisex Softstyle T-Shirt" }]).map((type) => (
+                    <option key={type.id} value={type.id}>{type.name} ({type.id})</option>
+                  ))}
+                </select>
+              </label>
+              <ShopProductImport productTypeId={studioTypeId} />
+              <MockupBulkImport
+                productType={candidate.data ? { id: candidate.data.productTypeId, name: candidate.data.productTypeName } : null}
+                storedScenes={(panels.data?.scenes ?? []).map((scene) => scene.panelId)}
+                onImported={() => Promise.all([candidate.refetch(), panels.refetch()])}
+              />
+              <p className="mt-2 text-xs text-muted-foreground">
+                Panels on file: {panels.data ? panels.data.scenes.length : "…"}
+                {" · "}
+                <Link href="/admin/catalogue-studio/colour-blanks" className="underline" data-testid="colour-blanks-link">
+                  Colour blanks
+                </Link>
+              </p>
+            </details>
+
+            <details className="space-y-1">
+              <summary className="cursor-pointer py-2 font-medium">Costs</summary>
               <p data-testid="catalogue-studio-spend">{formatCatalogueSpend(spendUsd)} spent on this one so far</p>
               {spendLines.map((line) => (
                 <p key={line.label} className="text-xs text-muted-foreground">
                   {line.label} {formatCatalogueSpend(line.usd)}{line.estimated ? " estimated" : ""}
                 </p>
               ))}
-            </section>
+            </details>
           </aside>
         ) : null}
       </div>
