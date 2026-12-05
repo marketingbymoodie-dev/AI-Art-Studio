@@ -389,7 +389,7 @@ async function libraryColoursFor(productTypeId: number): Promise<StudioLibraryCo
 async function publishTargetsFor(
   candidateId: string,
   shop: string,
-  types: Array<{ id: number; name: string }>,
+  types: Array<{ id: number; name: string; blueprintId?: number | null; providerId?: number | null }>,
 ) {
   const { db } = await import("../db");
   const rows = candidateId
@@ -425,6 +425,8 @@ async function publishTargetsFor(
     return {
       id: type.id,
       name: type.name,
+      blueprintId: type.blueprintId ?? null,
+      providerId: type.providerId ?? null,
       published: Boolean(listed),
       productUrl: listed?.shopifyProductId ? shopifyAdminProductUrl(shop, listed.shopifyProductId) : null,
       panelRows: panelRows.map((row) => ({ panelId: row.panelId, isDefault: row.isDefault })),
@@ -513,6 +515,8 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
           name: productTypes.name,
           shop: productTypes.shopifyShopDomain,
           platformRef: productTypes.isPlatformCatalogRef,
+          blueprintId: productTypes.printifyBlueprintId,
+          providerId: productTypes.printifyProviderId,
         }).from(productTypes).orderBy(asc(productTypes.id)),
       ]);
       if (id !== PENDING_CANDIDATE.id && (!stored || !(await candidateOwnedOrListed(req.shopDomain, stored)))) {
@@ -590,7 +594,12 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
       const publishTypes = await publishTargetsFor(
         fixture ? "" : id,
         profile.shop,
-        visibleTypes.map((row) => ({ id: row.id, name: row.name })),
+        visibleTypes.map((row) => ({
+          id: row.id,
+          name: row.name,
+          blueprintId: row.blueprintId,
+          providerId: row.providerId,
+        })),
       );
       res.json({
         id,
@@ -618,7 +627,12 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
           && Number(typeRow?.blueprint) === SOFTSTYLE_BLUEPRINT_ID
           && Number(typeRow?.provider) === CATALOGUE_SHIRT_PROVIDER_ID
         ),
-        productTypes: visibleTypes.map((row) => ({ id: row.id, name: row.name })),
+        productTypes: visibleTypes.map((row) => ({
+          id: row.id,
+          name: row.name,
+          blueprintId: row.blueprintId,
+          providerId: row.providerId,
+        })),
         publishTypes,
         catalogueShop: profile.shop,
         printifyShopId: printifyMerchant?.printifyShopId || null,
