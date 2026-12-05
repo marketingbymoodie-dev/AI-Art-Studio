@@ -20,7 +20,7 @@ import { redactAnthropicSecrets } from "../concept-engine";
 import { planCatalogueImport, type CatalogueImportRow } from "@shared/catalogueBulkImport";
 import { catalogueCandidateChoices, customizerPages, designCandidates, designProducts, mockupLibraryColours, productTypes } from "@shared/schema";
 import { catalogueSpend } from "../catalogue-publish";
-import { publishColorTickPatch, readPublishColorTicks, shopifyAdminProductUrl } from "@shared/cataloguePublish";
+import { heroColourName, publishColorTickPatch, publishHeroColorPatch, readPublishColorTicks, readPublishHeroColors, shopifyAdminProductUrl } from "@shared/cataloguePublish";
 import { catalogueDesignCanBeEdited } from "@shared/catalogueQueue";
 import { candidateCanBeDeleted, nextQueueId, sortOperatorQueue } from "../catalogue-queue";
 import { resolveVariantFromMap, type VariantMap } from "@shared/variantMapResolve";
@@ -668,7 +668,9 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
         publishPrefs: fixture || !stored ? null : {
           myPetEnabled: stored.publishMyPetEnabled ?? null,
           colors: readPublishColorTicks(stored.publishColorTicks),
+          heroes: readPublishHeroColors(stored.publishHeroColors),
         },
+        featuredImageShop: catalogueShopDomain(profile.shop) === STAGING_CATALOGUE_SHOP,
       });
     } catch (e: any) {
       res.status(500).json({ error: String(e?.message || e) });
@@ -1271,12 +1273,13 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
       }
       const hasColours = Array.isArray(req.body?.colorNames);
       const hasPet = typeof req.body?.myPetEnabled === "boolean";
-      if (!hasColours && !hasPet) {
+      const hasHero = typeof req.body?.heroColor === "string" && String(req.body.heroColor).trim().length > 0;
+      if (!hasColours && !hasPet && !hasHero) {
         res.status(400).json({ error: "Nothing to save." });
         return;
       }
       let typeId: number | null = null;
-      if (hasColours) {
+      if (hasColours || hasHero) {
         typeId = await ownedStudioTypeId(req.body?.productTypeId, req.shopDomain);
         if (!typeId) {
           res.status(400).json({ error: "That product type is not on this shop." });
@@ -1289,6 +1292,13 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
       if (hasColours && typeId) {
         values.push(JSON.stringify(publishColorTickPatch(typeId, req.body.colorNames)));
         sets.push(`publish_color_ticks = COALESCE(publish_color_ticks, '{}'::jsonb) || $${values.length}::jsonb`);
+      }
+      if (hasHero && typeId) {
+        const patch = publishHeroColorPatch(typeId, req.body.heroColor);
+        if (patch) {
+          values.push(JSON.stringify(patch));
+          sets.push(`publish_hero_colors = COALESCE(publish_hero_colors, '{}'::jsonb) || $${values.length}::jsonb`);
+        }
       }
       if (hasPet) {
         values.push(req.body.myPetEnabled);
@@ -1311,8 +1321,84 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
         publishPrefs: {
           myPetEnabled: saved?.publishMyPetEnabled ?? null,
           colors: readPublishColorTicks(saved?.publishColorTicks),
+          heroes: readPublishHeroColors(saved?.publishHeroColors),
         },
       });
+    } catch (e: any) {
+      res.status(400).json({ error: String(e?.message || e) });
+    }
+  });
+
+  app.post("/api/platform/catalogue-studio/featured-image", isAuthenticated, async (req: any, res: Response) => {
+    if (!requirePlatformAdmin(req, res)) return;
+    const profile = operatorCatalogueForShop(req.shopDomain);
+    if (catalogueShopDomain(profile.shop) !== STAGING_CATALOGUE_SHOP) {
+      res.status(400).json({ error: "Featured image updates run on the staging shop only." });
+      return;
+    }
+    const id = await candidateIdFor(res, req.body?.candidateId, req.shopDomain);
+    if (!id) return;
+    const colour = String(req.body?.colorName || "").trim();
+    if (!colour) {
+      res.status(400).json({ error: "Choose a hero colour." });
+      return;
+    }
+    try {
+      const typeId = await ownedStudioTypeId(req.body?.productTypeId, req.shopDomain);
+      if (!typeId) {
+        res.status(400).json({ error: "That product type is not on this shop." });
+        return;
+      }
+      const row = await readCandidateRow(id);
+      if (!row || !catalogueDesignCanBeEdited(row.status)) {
+        res.status(400).json({ error: "Featured image can be updated on a pending or published design." });
+        return;
+      }
+      const patch = publishHeroColorPatch(typeId, colour);
+      if (patch) {
+        const { pool } = await import("../db");
+        await pool.query(
+          `UPDATE design_candidates
+           SET publish_hero_colors = COALESCE(publish_hero_colors, '{}'::jsonb) || $1::jsonb, updated_at = now()
+           WHERE id = $2 AND shop_domain = $3 AND status IN ('pending', 'approved', 'promoted')`,
+          [JSON.stringify(patch), id, row.shopDomain],
+        );
+      }
+      const { db } = await import("../db");
+      const products = await db
+        .select({
+          shop: designProducts.shop,
+          shopifyProductId: designProducts.shopifyProductId,
+        })
+        .from(designProducts)
+        .where(and(eq(designProducts.jobId, id), eq(designProducts.productTypeId, typeId)));
+      const listed = products.find((product) =>
+        catalogueShopDomain(String(product.shop || "")) === STAGING_CATALOGUE_SHOP
+        && String(product.shopifyProductId || "").trim(),
+      );
+      if (!listed?.shopifyProductId) {
+        res.status(400).json({ error: "That garment is not listed on the staging shop." });
+        return;
+      }
+      const installation = await storage.getShopifyInstallationByShop(STAGING_CATALOGUE_SHOP);
+      if (!installation?.accessToken) {
+        res.status(400).json({ error: "The staging shop is not connected." });
+        return;
+      }
+      const { readChoice } = await import("../mockup-library-store");
+      const choice = await readChoice(id);
+      const image = (choice.mockupImages || []).find((item) =>
+        item.productTypeId === typeId && item.name.toLowerCase() === colour.toLowerCase(),
+      );
+      const { moveCatalogueFeaturedImage } = await import("../flywheel-promote");
+      const moved = await moveCatalogueFeaturedImage({
+        shop: STAGING_CATALOGUE_SHOP,
+        token: installation.accessToken,
+        shopifyProductId: listed.shopifyProductId,
+        colour,
+        mockupPath: image?.path || "",
+      });
+      res.json({ ok: true, uploaded: moved.uploaded });
     } catch (e: any) {
       res.status(400).json({ error: String(e?.message || e) });
     }
@@ -1337,9 +1423,10 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
       const { db } = await import("../db");
       const rawTargets = Array.isArray(req.body?.targets) && req.body.targets.length
         ? req.body.targets
-        : [{ productTypeId: req.body?.productTypeId, selectedColors: req.body?.selectedColors }];
+        : [{ productTypeId: req.body?.productTypeId, selectedColors: req.body?.selectedColors, heroColor: req.body?.heroColor }];
+      const storedHeroes = readPublishHeroColors((await readCandidateRow(id))?.publishHeroColors);
       const seen = new Set<number>();
-      const targets: Array<{ productTypeId: number; name: string; selectedColors: Array<{ name: string; hex: string }> }> = [];
+      const targets: Array<{ productTypeId: number; name: string; selectedColors: Array<{ name: string; hex: string }>; heroColor: string }> = [];
       for (const row of rawTargets) {
         const garment = await studioGarment(row?.productTypeId, req.shopDomain);
         if (!garment.id || seen.has(garment.id)) continue;
@@ -1348,7 +1435,8 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
           name: String(c?.name || ""),
           hex: String(c?.hex || "").replace(/^#/, ""),
         }))).filter((color) => color.name);
-        targets.push({ productTypeId: garment.id, name: garment.name, selectedColors: colors });
+        const heroColor = heroColourName(String(row?.heroColor || storedHeroes[String(garment.id)] || ""), colors.map((color) => color.name));
+        targets.push({ productTypeId: garment.id, name: garment.name, selectedColors: colors, heroColor });
       }
       if (!targets.length) {
         res.status(400).json({ error: "Choose a product type.", reasons: ["Choose a product type."] });
@@ -1416,7 +1504,7 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
         ...recipeBase,
         selectedColors: open[0].selectedColors,
         productTypeId: open[0].productTypeId,
-        targets: open.map((target) => ({ productTypeId: target.productTypeId, selectedColors: target.selectedColors })),
+        targets: open.map((target) => ({ productTypeId: target.productTypeId, selectedColors: target.selectedColors, heroColor: target.heroColor })),
       });
       res.json(job);
     } catch (e: any) {

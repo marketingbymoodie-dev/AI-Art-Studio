@@ -1449,6 +1449,8 @@ export const designCandidates = pgTable("design_candidates", {
   selectedColors: jsonb("selected_colors").$type<Array<{ name: string; hex: string }>>(),
   /** Publish-to colour names per product type. Missing key means not saved yet. */
   publishColorTicks: jsonb("publish_color_ticks").$type<Record<string, string[]>>(),
+  /** Hero colour name per product type. The first publish puts this mockup first. */
+  publishHeroColors: jsonb("publish_hero_colors").$type<Record<string, string>>(),
   /** My Pet tick for the next publish. Null means still on, the same as an omitted publish. */
   publishMyPetEnabled: boolean("publish_my_pet_enabled"),
   title: text("title"),

@@ -1,3 +1,5 @@
+import { sortCatalogueColours } from "./flywheelPromote";
+
 /**
  * What the Studio publish button still has to do for one product type.
  * A listing already stored for that type is finished. A stored print file,
@@ -88,6 +90,49 @@ export function readPublishColorTicks(value: unknown): Record<string, string[]> 
     ticks[key] = names.map((name) => String(name || "").trim()).filter(Boolean);
   }
   return ticks;
+}
+
+export function readPublishHeroColors(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const heroes: Record<string, string> = {};
+  for (const [key, name] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^\d+$/.test(key)) continue;
+    const colour = String(name || "").trim();
+    if (colour) heroes[key] = colour;
+  }
+  return heroes;
+}
+
+export function publishHeroColorPatch(productTypeId: number, colorName: string): Record<string, string> | null {
+  const colour = String(colorName || "").trim();
+  if (!colour) return null;
+  return { [String(productTypeId)]: colour };
+}
+
+/** First selected colour in catalogue order, unless the saved colour is still selected. */
+export function heroColourName(saved: string | null | undefined, selected: readonly string[]): string {
+  const ordered = sortCatalogueColours(
+    selected.map((name) => ({ name: String(name || "").trim() })).filter((row) => row.name),
+  );
+  const wanted = String(saved || "").trim().toLowerCase();
+  if (wanted) {
+    const match = ordered.find((row) => row.name.toLowerCase() === wanted);
+    if (match) return match.name;
+  }
+  return ordered[0]?.name || "";
+}
+
+/** Catalogue order, with the hero colour moved to the first file. Option order is unchanged. */
+export function catalogueImageOrder<T extends { name: string }>(colours: readonly T[], heroName: string | null | undefined): T[] {
+  const ordered = sortCatalogueColours(colours);
+  const hero = String(heroName || "").trim().toLowerCase();
+  if (!hero) return ordered;
+  const index = ordered.findIndex((color) => color.name.toLowerCase() === hero);
+  if (index <= 0) return ordered;
+  const next = ordered.slice();
+  const [picked] = next.splice(index, 1);
+  next.unshift(picked);
+  return next;
 }
 
 /** Omitted stays on. Only an explicit false writes the My Pet metafield off. */

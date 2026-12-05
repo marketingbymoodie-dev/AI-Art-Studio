@@ -27,7 +27,9 @@ export type ApprovalRecipe = {
   /** Colour-blanks product type. Omitted stays on Unisex Softstyle. */
   productTypeId?: number;
   /** Each type keeps its own colours. Omitted publishes productTypeId only. */
-  targets?: Array<{ productTypeId: number; selectedColors: ChoiceColor[] }>;
+  targets?: Array<{ productTypeId: number; selectedColors: ChoiceColor[]; heroColor?: string }>;
+  /** Colour whose mockup is the first Shopify file. Options stay in catalogue order. */
+  heroColor?: string;
   /** False writes My Pet off on every listing in this publish. Omitted stays on. */
   myPetEnabled?: boolean;
 };
