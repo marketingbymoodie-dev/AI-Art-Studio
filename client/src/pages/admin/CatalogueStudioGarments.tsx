@@ -229,7 +229,7 @@ function GarmentPreview({
   return (
     <section data-testid={`catalogue-dual-preview-${shirt.id}`}>
       <h2 className="mb-2 text-sm font-medium">{shirt.name}</h2>
-      <div className="mx-auto aspect-square w-full max-w-[520px] overflow-hidden rounded-md bg-white">
+      <div className="mx-auto aspect-square w-[min(100%,40vh)] overflow-hidden rounded-md bg-white">
         {preview.shown ? (
           <ProductMockup
             mockupUrl={preview.shown}
