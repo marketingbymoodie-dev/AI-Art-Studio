@@ -24,6 +24,7 @@ import PlatformProductIntelligencePage from "@/pages/platform-product-intelligen
 import PlatformShippingPage from "@/pages/platform-shipping";
 import CatalogueStudioPage from "@/pages/admin/catalogue-studio";
 import ColourBlanksPage from "@/pages/admin/colour-blanks";
+import ConceptBoardPage from "@/pages/admin/concept-board";
 import CatalogueBulkImportPage from "@/pages/admin/CatalogueBulkImport";
 import PlatformPricingModellerPage from "@/pages/admin/platform-pricing-modeller";
 import PlatformApiKeysPage from "@/pages/admin/platform-api-keys";
@@ -106,6 +107,7 @@ function AppRouter() {
       <Route path="/admin/platform/shipping" component={PlatformShippingPage} />
       <Route path="/admin/catalogue-studio/colour-blanks" component={ColourBlanksPage} />
       <Route path="/admin/catalogue-studio" component={CatalogueStudioPage} />
+      <Route path="/admin/concept-board" component={ConceptBoardPage} />
       <Route path="/admin/catalogue-import" component={CatalogueBulkImportPage} />
       <Route path="/admin/platform/pricing-modeller" component={PlatformPricingModellerPage} />
       <Route path="/admin/platform/api-keys" component={PlatformApiKeysPage} />

@@ -52,6 +52,7 @@ import {
   KeyRound,
   Upload,
   Camera,
+  Lightbulb,
 } from "lucide-react";
 import type { Merchant, CustomizerPage } from "@shared/schema";
 import PrintifyNagModal from "@/components/admin/PrintifyNagModal";
@@ -82,6 +83,7 @@ const platformMenuItems = [
   { title: "Product Intelligence", url: "/admin/platform/product-intelligence", icon: Activity },
   { title: "Shipping Coverage", url: "/admin/platform/shipping", icon: Truck },
   { title: "Design Studio", url: "/admin/catalogue-studio", icon: Shirt },
+  { title: "Concept Board", url: "/admin/concept-board", icon: Lightbulb },
   { title: "Colour blanks", url: "/admin/catalogue-studio/colour-blanks", icon: Palette },
   { title: "Catalogue import", url: "/admin/catalogue-import", icon: Upload },
   // Operator-only today (gated server-side by isMyPetSettingsShop, independently
@@ -109,6 +111,7 @@ const WIDE_CONTENT_PREFIXES = [
   "/admin/create-product",
   "/admin/design-studio",
   "/admin/catalogue-studio/colour-blanks",
+  "/admin/concept-board",
   "/designs",
   "/my-designs",
 ] as const;
