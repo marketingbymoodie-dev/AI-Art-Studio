@@ -178,9 +178,15 @@ export async function enqueueFeedback(values: {
   targets: number[];
   requestedCount: number;
   seedCandidateIds: string[];
+  referenceUrl?: string | null;
 }): Promise<FeedbackRow> {
   const [row] = await db.insert(conceptBoardFeedback).values(values).returning();
   return row;
+}
+
+/** Plain-text style traits extracted from the line's reference URL. Never the image. */
+export async function saveStyleTraits(id: string, text: string): Promise<void> {
+  await pool.query(`UPDATE concept_board_feedback SET style_traits = $2, updated_at = now() WHERE id = $1`, [id, text.slice(0, 2000)]);
 }
 
 export async function listFeedback(brand: string, limit = 200): Promise<FeedbackRow[]> {

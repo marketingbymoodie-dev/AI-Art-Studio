@@ -60,6 +60,8 @@ type FeedbackLine = {
   targets: number[];
   requestedCount: number;
   seedCandidateIds: string[];
+  referenceUrl: string | null;
+  styleTraits: string | null;
   status: ConceptBoardFeedbackStatus;
   cancelRequested: boolean;
   error: string;
@@ -93,11 +95,24 @@ type Seed = {
   thumbUrl: string | null;
 };
 
-type View = "board" | "approved" | "duds" | "sent";
+type TasteRule = {
+  id: string;
+  text: string;
+  status: "proposed" | "approved" | "rejected";
+  source: "board" | "operator";
+  signals: string[];
+  signalCount: number;
+  createdAt: string;
+};
+
+type View = "board" | "approved" | "duds" | "sent" | "progress";
+type Layout = "grid" | "tree";
+type Freshness = "all" | "new" | "untouched";
 type GallerySize = "s" | "m" | "l";
 
 const STATE_KEY = ["/api/platform/concept-board/state"];
 const SEEDS_KEY = ["/api/platform/concept-board/seeds"];
+const TASTE_KEY = ["/api/platform/concept-board/taste"];
 /** Signed thumb URLs last 6h; keep the first one we saw per concept so polls don't re-download. */
 const thumbUrlCache = new Map<string, { url: string; at: number }>();
 const THUMB_CACHE_MS = 5 * 60 * 60 * 1000;
@@ -138,12 +153,20 @@ export default function ConceptBoardPage() {
   const [view, setView] = useState<View>("board");
   const [gallerySize, setGallerySize] = useState<GallerySize>("m");
   const [text, setText] = useState("");
+  const [referenceUrl, setReferenceUrl] = useState("");
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [seedIds, setSeedIds] = useState<Set<string>>(new Set());
   const [seedsOpen, setSeedsOpen] = useState(false);
   const [preview, setPreview] = useState<Concept | null>(null);
   const [notice, setNotice] = useState<string>("");
+  const [layout, setLayout] = useState<Layout>("grid");
+  const [freshness, setFreshness] = useState<Freshness>("all");
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [focusFamily, setFocusFamily] = useState<string | null>(null);
+  const [tasteOpen, setTasteOpen] = useState(false);
+  const [ruleText, setRuleText] = useState("");
   const viewedSent = useRef<Set<string>>(new Set());
+  const familyRefs = useRef<Map<string, HTMLElement>>(new Map());
 
   const state = useQuery<BoardState>({
     queryKey: STATE_KEY,
@@ -156,9 +179,35 @@ export default function ConceptBoardPage() {
     enabled: seedsOpen,
     staleTime: 10 * 60 * 1000,
   });
+  const taste = useQuery<{ rules: TasteRule[] }>({
+    queryKey: TASTE_KEY,
+    queryFn: async () => readJson<{ rules: TasteRule[] }>(await apiFetch("/api/platform/concept-board/taste")),
+    enabled: tasteOpen,
+  });
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: STATE_KEY });
+  const refreshTaste = () => queryClient.invalidateQueries({ queryKey: TASTE_KEY });
   const fail = (err: unknown) => setNotice(parseApiErrorMessage(err));
+
+  const proposeRules = useMutation({
+    mutationFn: async () => readJson<{ proposed: TasteRule[]; considered: number }>(await apiFetch("/api/platform/concept-board/taste/propose", { method: "POST" })),
+    onSuccess: (result) => {
+      setNotice(result.proposed.length ? `${result.proposed.length} rule${result.proposed.length === 1 ? "" : "s"} proposed — approve or reject below.` : `No rule had three signals yet (${result.considered} considered).`);
+      void refreshTaste();
+    },
+    onError: fail,
+  });
+  const addRule = useMutation({
+    mutationFn: async () => readJson(await apiFetch("/api/platform/concept-board/taste", { method: "POST", body: JSON.stringify({ text: ruleText }) })),
+    onSuccess: () => { setRuleText(""); void refreshTaste(); },
+    onError: fail,
+  });
+  const decideRule = useMutation({
+    mutationFn: async (args: { id: string; status: "approved" | "rejected" | "deleted" }) =>
+      readJson(await apiFetch(`/api/platform/concept-board/taste/${args.id}`, { method: "POST", body: JSON.stringify({ status: args.status }) })),
+    onSuccess: () => void refreshTaste(),
+    onError: fail,
+  });
 
   const saveSettings = useMutation({
     mutationFn: async (patch: { model?: string | null; quality?: ConceptBoardQuality | null }) =>
@@ -171,11 +220,12 @@ export default function ConceptBoardPage() {
       readJson<{ lever: ConceptBoardLever; count: number }>(
         await apiFetch("/api/platform/concept-board/feedback", {
           method: "POST",
-          body: JSON.stringify({ text, seedCandidateIds: Array.from(seedIds) }),
+          body: JSON.stringify({ text, seedCandidateIds: Array.from(seedIds), referenceUrl: referenceUrl.trim() || undefined }),
         }),
       ),
     onSuccess: (result) => {
       setText("");
+      setReferenceUrl("");
       setNotice(`Queued: ${leverLabel(result.lever)} × ${result.count}.`);
       void refresh();
     },
@@ -236,6 +286,31 @@ export default function ConceptBoardPage() {
   const approved = concepts.filter((row) => row.status === "approved");
   const duds = concepts.filter((row) => row.status === "dud");
   const sent = concepts.filter((row) => row.status === "sent" || row.sendStatus === "queued" || row.sendStatus === "running");
+  const inProgress = concepts.filter((row) => row.status === "working");
+  const allTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of concepts) for (const tag of row.tags) counts.set(tag, (counts.get(tag) || 0) + 1);
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 24);
+  }, [concepts]);
+  const matchesFilters = (row: Concept) =>
+    (freshness === "all" || (freshness === "new" ? !row.viewedAt : row.status === "working" && Boolean(row.viewedAt)))
+    && (!tagFilter || row.tags.includes(tagFilter));
+  const byId = useMemo(() => new Map(concepts.map((row) => [row.id, row])), [concepts]);
+  const familyOf = (id: string) => families.find((family) => family.id === id);
+  const crumbs = (row: Concept): string => {
+    const chain: number[] = [];
+    let cursor: Concept | undefined = row;
+    while (cursor?.parentId && chain.length < 8) {
+      cursor = byId.get(cursor.parentId);
+      if (cursor) chain.unshift(cursor.number);
+    }
+    return [familyOf(row.familyId)?.name || "Family", ...chain.map((n) => `#${n}`), `#${row.number}`].join(" › ");
+  };
+  const jumpToFamily = (id: string) => {
+    setView("board");
+    setFocusFamily(id);
+    window.setTimeout(() => familyRefs.current.get(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
   const sendable = approved.filter((row) => row.sendStatus !== "queued" && row.sendStatus !== "running");
   const tickedSendable = sendable.filter((row) => ticked.has(row.id));
   const parsed = text.trim() ? parseFeedbackLine(text) : null;
@@ -350,7 +425,19 @@ export default function ConceptBoardPage() {
             <Button type="button" variant="outline" onClick={() => setSeedsOpen((open) => !open)}>
               Seeds{seedIds.size ? ` (${seedIds.size})` : ""}
             </Button>
+            <Button type="button" variant="outline" onClick={() => setTasteOpen((open) => !open)}>
+              Taste
+            </Button>
           </form>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={referenceUrl}
+              onChange={(event) => setReferenceUrl(event.target.value)}
+              placeholder="Optional reference image URL (https://…) — style traits only: palette, line weight, layout, texture, finish. Never the content."
+              className="min-w-[320px] flex-1 text-xs"
+              data-testid="concept-board-reference"
+            />
+          </div>
           <p className="text-xs text-muted-foreground" data-testid="concept-board-parse">
             {parsed ? describeLine(parsed) : `Three levers: new ideas, edit a number, or a range from a number. Up to ${CONCEPT_BOARD_MAX_PER_LINE} per line.`}
             {parsed && activeEstimate != null ? ` · ${formatCents((parsed.lever === "edit" ? 1 : parsed.count) * activeEstimate)} estimated` : ""}
@@ -383,6 +470,48 @@ export default function ConceptBoardPage() {
             </div>
           ) : null}
 
+          {tasteOpen ? (
+            <div className="rounded-md border bg-muted/40 p-2 space-y-2" data-testid="concept-board-taste">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium">Taste file</span>
+                <span className="text-muted-foreground">Approved rules go into every brief. The board only proposes a rule when three or more signals agree; you approve it.</span>
+                <Button type="button" size="sm" variant="outline" disabled={proposeRules.isPending} onClick={() => proposeRules.mutate()}>
+                  {proposeRules.isPending ? "Reading the session…" : "Propose rules from this board"}
+                </Button>
+              </div>
+              <form
+                className="flex gap-2"
+                onSubmit={(event) => { event.preventDefault(); if (ruleText.trim()) addRule.mutate(); }}
+              >
+                <Input value={ruleText} onChange={(event) => setRuleText(event.target.value)} placeholder="Write a rule yourself (approved immediately)" className="text-xs" maxLength={200} />
+                <Button type="submit" size="sm" variant="outline" disabled={!ruleText.trim() || addRule.isPending}>Add</Button>
+              </form>
+              {taste.isLoading ? <p className="text-xs">Loading…</p> : null}
+              {(["proposed", "approved", "rejected"] as const).map((status) => {
+                const rows = (taste.data?.rules ?? []).filter((rule) => rule.status === status);
+                if (!rows.length) return null;
+                return (
+                  <div key={status}>
+                    <p className="text-xs font-medium capitalize">{status} ({rows.length})</p>
+                    <ul className="space-y-1">
+                      {rows.map((rule) => (
+                        <li key={rule.id} className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="flex-1">{rule.text}</span>
+                          <span className="text-muted-foreground" title={rule.signals.join(", ")}>
+                            {rule.source === "operator" ? "yours" : `${rule.signalCount} signals`}
+                          </span>
+                          {status !== "approved" ? <button type="button" className="underline" onClick={() => decideRule.mutate({ id: rule.id, status: "approved" })}>approve</button> : null}
+                          {status !== "rejected" ? <button type="button" className="underline" onClick={() => decideRule.mutate({ id: rule.id, status: "rejected" })}>{status === "approved" ? "retire" : "reject"}</button> : null}
+                          <button type="button" className="underline text-muted-foreground" onClick={() => decideRule.mutate({ id: rule.id, status: "deleted" })}>delete</button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
           {activeLines.length ? (
             <ul className="space-y-1 text-sm" data-testid="concept-board-queue">
               {activeLines.map((line) => (
@@ -400,16 +529,29 @@ export default function ConceptBoardPage() {
         </section>
 
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          {(["board", "approved", "duds", "sent"] as View[]).map((item) => {
-            const count = item === "board" ? concepts.length : item === "approved" ? approved.length : item === "duds" ? duds.length : sent.length;
+          {(["board", "progress", "approved", "duds", "sent"] as View[]).map((item) => {
+            const count = item === "board" ? concepts.length : item === "progress" ? inProgress.length : item === "approved" ? approved.length : item === "duds" ? duds.length : sent.length;
+            const label = item === "board" ? "Board" : item === "progress" ? "Still in progress" : item === "approved" ? "Approved" : item === "duds" ? "Duds" : "Sent";
             return (
               <Button key={item} type="button" size="sm" variant={view === item ? "default" : "outline"} onClick={() => setView(item)} data-testid={`concept-board-view-${item}`}>
-                {item === "board" ? "Board" : item === "approved" ? "Approved" : item === "duds" ? "Duds" : "Sent"} ({count})
+                {label} ({count})
               </Button>
             );
           })}
+          <span className="flex items-center gap-1">
+            {(["all", "new", "untouched"] as Freshness[]).map((item) => (
+              <Button key={item} type="button" size="sm" variant={freshness === item ? "secondary" : "ghost"} onClick={() => setFreshness(item)} data-testid={`concept-board-fresh-${item}`}>
+                {item === "all" ? "All" : item === "new" ? "New" : "Untouched"}
+              </Button>
+            ))}
+          </span>
           <span className="ml-auto flex items-center gap-1">
-            Size
+            {(["grid", "tree"] as Layout[]).map((item) => (
+              <Button key={item} type="button" size="sm" variant={layout === item ? "default" : "outline"} onClick={() => setLayout(item)}>
+                {item === "grid" ? "Grid" : "Tree"}
+              </Button>
+            ))}
+            <span className="ml-2">Size</span>
             {(["s", "m", "l"] as GallerySize[]).map((size) => (
               <Button key={size} type="button" size="sm" variant={gallerySize === size ? "default" : "outline"} onClick={() => setGallerySize(size)}>
                 {size.toUpperCase()}
@@ -418,32 +560,91 @@ export default function ConceptBoardPage() {
           </span>
         </div>
 
-        {view === "board" ? (
+        {allTags.length ? (
+          <div className="flex flex-wrap items-center gap-1 text-xs" data-testid="concept-board-tags">
+            <button type="button" className={`rounded-full border px-2 py-0.5 ${!tagFilter ? "bg-foreground text-background" : ""}`} onClick={() => setTagFilter(null)}>all tags</button>
+            {allTags.map(([tag, count]) => (
+              <button key={tag} type="button" className={`rounded-full border px-2 py-0.5 ${tagFilter === tag ? "bg-foreground text-background" : ""}`} onClick={() => setTagFilter(tagFilter === tag ? null : tag)}>
+                {tag} <span className="opacity-60">{count}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {families.length > 1 ? (
+          <div className="flex gap-2 overflow-x-auto pb-2" data-testid="concept-board-families">
+            {families.map((family) => {
+              const rows = byFamily.get(family.id) || [];
+              const cover = rows.find((row) => row.status === "approved" || row.status === "sent") || rows[0];
+              const fresh = rows.filter((row) => !row.viewedAt).length;
+              return (
+                <button
+                  key={family.id}
+                  type="button"
+                  className={`flex w-28 shrink-0 flex-col rounded border p-1 text-left text-xs ${focusFamily === family.id ? "ring-2 ring-primary" : ""}`}
+                  onClick={() => jumpToFamily(family.id)}
+                  title={`${family.name}: ${rows.length} concepts`}
+                >
+                  {cover && cachedThumb(cover) ? <img src={cachedThumb(cover) || ""} alt="" className="aspect-[3/4] w-full object-contain bg-neutral-100" loading="lazy" /> : <div className="aspect-[3/4] w-full bg-neutral-100" />}
+                  <span className="truncate font-medium">{family.name}</span>
+                  <span className="text-muted-foreground">
+                    {rows.length} · {rows.filter((row) => row.status === "approved").length}✓ · {rows.filter((row) => row.status === "sent").length}↑{fresh ? ` · ${fresh} new` : ""}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {view === "board" || view === "progress" ? (
           families.length === 0 ? (
             <p className="text-sm text-muted-foreground">Nothing yet. Type what you want above — ten ideas is a good first line.</p>
           ) : (
             <div className="space-y-4">
               {families.map((family) => {
-                const rows = (byFamily.get(family.id) || []).filter((row) => row.status !== "dud");
+                const rows = (byFamily.get(family.id) || [])
+                  .filter((row) => (view === "progress" ? row.status === "working" : row.status !== "dud"))
+                  .filter(matchesFilters);
                 if (!rows.length) return null;
+                const card = (row: Concept) => (
+                  <ConceptCard
+                    key={row.id}
+                    concept={row}
+                    width={thumbWidth}
+                    onPreview={() => setPreview(row)}
+                    onApprove={() => setStatus.mutate({ ids: [row.id], status: row.status === "approved" ? "working" : "approved" })}
+                    onDud={() => setStatus.mutate({ ids: [row.id], status: "dud" })}
+                    onUseNumber={() => setText((current) => (current.trim() ? `${current.trim()} ${row.number}` : `${row.number}, ten more like it`))}
+                  />
+                );
+                const inSet = new Set(rows.map((row) => row.id));
+                const roots = rows.filter((row) => !row.parentId || !inSet.has(row.parentId));
+                const childrenOf = (id: string) => rows.filter((row) => row.parentId === id);
+                const renderTree = (row: Concept, depth: number): JSX.Element => {
+                  const kids = childrenOf(row.id);
+                  return (
+                    <div key={row.id} className="flex items-start gap-2">
+                      {depth > 0 ? <span className="mt-6 h-px w-4 shrink-0 bg-border" /> : null}
+                      {card(row)}
+                      {kids.length ? <div className="flex flex-col gap-2 border-l pl-2">{kids.map((kid) => renderTree(kid, depth + 1))}</div> : null}
+                    </div>
+                  );
+                };
                 return (
-                  <section key={family.id} className="space-y-2" data-testid="concept-board-family">
+                  <section
+                    key={family.id}
+                    ref={(el) => { if (el) familyRefs.current.set(family.id, el); else familyRefs.current.delete(family.id); }}
+                    className={`space-y-2 ${focusFamily === family.id ? "rounded-md ring-1 ring-primary/40 p-2" : ""}`}
+                    data-testid="concept-board-family"
+                  >
                     <h2 className="text-sm font-medium">
                       {family.name} <span className="text-muted-foreground">· {conceptNumbersLabel(rows.map((row) => row.number))}</span>
                     </h2>
-                    <div className="flex flex-wrap gap-2">
-                      {rows.map((row) => (
-                        <ConceptCard
-                          key={row.id}
-                          concept={row}
-                          width={thumbWidth}
-                          onPreview={() => setPreview(row)}
-                          onApprove={() => setStatus.mutate({ ids: [row.id], status: row.status === "approved" ? "working" : "approved" })}
-                          onDud={() => setStatus.mutate({ ids: [row.id], status: "dud" })}
-                          onUseNumber={() => setText((current) => (current.trim() ? `${current.trim()} ${row.number}` : `${row.number}, ten more like it`))}
-                        />
-                      ))}
-                    </div>
+                    {layout === "tree" ? (
+                      <div className="flex flex-wrap gap-4 overflow-x-auto">{roots.map((row) => renderTree(row, 0))}</div>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">{rows.map(card)}</div>
+                    )}
                   </section>
                 );
               })}
@@ -473,7 +674,7 @@ export default function ConceptBoardPage() {
             </div>
             {approved.length === 0 ? <p className="text-sm text-muted-foreground">Approve thumbnails on the board and they collect here.</p> : null}
             <div className="flex flex-wrap gap-2">
-              {approved.map((row) => (
+              {approved.filter(matchesFilters).map((row) => (
                 <ConceptCard
                   key={row.id}
                   concept={row}
@@ -492,7 +693,7 @@ export default function ConceptBoardPage() {
         {view === "duds" ? (
           <section className="flex flex-wrap gap-2" data-testid="concept-board-duds">
             {duds.length === 0 ? <p className="text-sm text-muted-foreground">No duds.</p> : null}
-            {duds.map((row) => (
+            {duds.filter(matchesFilters).map((row) => (
               <ConceptCard key={row.id} concept={row} width={thumbWidth} onPreview={() => setPreview(row)} onApprove={() => setStatus.mutate({ ids: [row.id], status: "working" })} />
             ))}
           </section>
@@ -501,7 +702,7 @@ export default function ConceptBoardPage() {
         {view === "sent" ? (
           <section className="flex flex-wrap gap-2" data-testid="concept-board-sent">
             {sent.length === 0 ? <p className="text-sm text-muted-foreground">Nothing sent yet.</p> : null}
-            {sent.map((row) => (
+            {sent.filter(matchesFilters).map((row) => (
               <ConceptCard key={row.id} concept={row} width={thumbWidth} onPreview={() => setPreview(row)} />
             ))}
           </section>
@@ -525,8 +726,17 @@ export default function ConceptBoardPage() {
                 <tr key={line.id} className="border-t align-top">
                   <td className="p-1 whitespace-nowrap">{new Date(line.createdAt).toLocaleString()}</td>
                   <td className="p-1">{leverLabel(line.lever)}{line.targets.length ? ` ${conceptNumbersLabel(line.targets)}` : ""}</td>
-                  <td className="p-1">{line.text}</td>
-                  <td className="p-1">{line.producedNumbers.length ? conceptNumbersLabel(line.producedNumbers) : "—"}</td>
+                  <td className="p-1">
+                    {line.text}
+                    {line.referenceUrl ? <span className="block text-muted-foreground" title={line.styleTraits || "traits pending"}>ref: style traits only{line.styleTraits ? "" : " (pending)"}</span> : null}
+                  </td>
+                  <td className="p-1">
+                    {line.producedNumbers.length ? (
+                      <button type="button" className="underline" onClick={() => { if (line.familyId) jumpToFamily(line.familyId); }}>
+                        {conceptNumbersLabel(line.producedNumbers)}
+                      </button>
+                    ) : "—"}
+                  </td>
                   <td className="p-1">{line.status}{line.error ? ` — ${line.error}` : ""}</td>
                   <td className="p-1">{usd(line.writerCostUsd)}</td>
                 </tr>
@@ -535,7 +745,16 @@ export default function ConceptBoardPage() {
           </table>
         </details>
 
-        {preview ? <ConceptPreview concept={preview} families={families} onClose={() => setPreview(null)} /> : null}
+        {preview ? (
+          <ConceptPreview
+            concept={preview}
+            crumbs={crumbs(preview)}
+            parent={preview.parentId ? byId.get(preview.parentId) ?? null : null}
+            siblings={(byFamily.get(preview.familyId) || []).filter((row) => row.id !== preview.id).slice(0, 12)}
+            onPick={(row) => setPreview(row)}
+            onClose={() => setPreview(null)}
+          />
+        ) : null}
       </div>
     </AdminLayout>
   );
@@ -600,7 +819,14 @@ function ConceptCard(props: {
   );
 }
 
-function ConceptPreview(props: { concept: Concept; families: Family[]; onClose: () => void }) {
+function ConceptPreview(props: {
+  concept: Concept;
+  crumbs: string;
+  parent: Concept | null;
+  siblings: Concept[];
+  onPick: (row: Concept) => void;
+  onClose: () => void;
+}) {
   const { concept } = props;
   const [full, setFull] = useState<string | null>(null);
   useEffect(() => {
@@ -611,7 +837,6 @@ function ConceptPreview(props: { concept: Concept; families: Family[]; onClose: 
       .catch(() => undefined);
     return () => { live = false; };
   }, [concept.id]);
-  const family = props.families.find((item) => item.id === concept.familyId);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={props.onClose} role="dialog">
       <div className="flex max-h-full max-w-4xl gap-4 overflow-auto rounded bg-background p-4" onClick={(event) => event.stopPropagation()}>
@@ -621,8 +846,18 @@ function ConceptPreview(props: { concept: Concept; families: Family[]; onClose: 
           className="max-h-[80vh] w-auto bg-[repeating-conic-gradient(#e5e5e5_0_25%,#fafafa_0_50%)] bg-[length:16px_16px]"
         />
         <div className="w-72 space-y-2 text-sm">
-          <p className="font-mono">#{concept.number}{family ? ` · ${family.name}` : ""}</p>
-          <p className="font-medium">{concept.brief.title}</p>
+          <p className="text-xs text-muted-foreground" data-testid="concept-board-crumbs">{props.crumbs}</p>
+          <p className="font-medium">#{concept.number} · {concept.brief.title}</p>
+          {props.parent ? (
+            <button type="button" className="text-xs underline" onClick={() => props.onPick(props.parent!)}>↑ from #{props.parent.number}</button>
+          ) : null}
+          {props.siblings.length ? (
+            <div className="flex flex-wrap gap-1">
+              {props.siblings.map((row) => (
+                <button key={row.id} type="button" className="rounded border px-1 font-mono text-xs" onClick={() => props.onPick(row)} title={row.brief.title}>#{row.number}</button>
+              ))}
+            </div>
+          ) : null}
           <p>{concept.brief.concept}</p>
           {concept.brief.exactWords ? <p>Words: “{concept.brief.exactWords}”</p> : null}
           <p className="text-xs text-muted-foreground">

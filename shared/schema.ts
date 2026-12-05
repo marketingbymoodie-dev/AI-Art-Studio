@@ -1659,6 +1659,10 @@ export const conceptBoardFeedback = pgTable("concept_board_feedback", {
   targets: jsonb("targets").$type<number[]>().notNull().default(sql`'[]'::jsonb`),
   requestedCount: integer("requested_count").notNull(),
   seedCandidateIds: jsonb("seed_candidate_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  /** Optional reference URL. Only style traits are extracted; the image never reaches the writer or renderer. */
+  referenceUrl: text("reference_url"),
+  /** Extracted style traits (palette, line weight, layout, texture, finish). Plain text. */
+  styleTraits: text("style_traits"),
   /** queued | running | done | failed | cancelled */
   status: text("status").notNull().default("queued"),
   cancelRequested: boolean("cancel_requested").notNull().default(false),
@@ -1676,6 +1680,28 @@ export const conceptBoardFeedback = pgTable("concept_board_feedback", {
 }, (table) => [
   index("concept_board_feedback_brand_idx").on(table.brand, table.createdAt),
   index("concept_board_feedback_status_idx").on(table.status),
+]);
+
+/**
+ * Taste file: one rule per row. The board proposes rules from repeated signals
+ * (≥3 distinct feedback lines / verdicts); only approved rows reach the writer.
+ */
+export const conceptBoardTasteRules = pgTable("concept_board_taste_rules", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  brand: text("brand").notNull(),
+  text: text("text").notNull(),
+  /** proposed | approved | rejected */
+  status: text("status").notNull().default("proposed"),
+  /** board | operator */
+  source: text("source").notNull().default("board"),
+  /** Evidence: feedback ids, concept numbers, candidate ids — whatever the proposal cited. */
+  signals: jsonb("signals").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  signalCount: integer("signal_count").notNull().default(0),
+  decidedAt: timestamp("decided_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("concept_board_taste_rules_brand_idx").on(table.brand, table.status),
 ]);
 
 // My Pet — storefront pet-swap on a published Petposterous catalogue design. See

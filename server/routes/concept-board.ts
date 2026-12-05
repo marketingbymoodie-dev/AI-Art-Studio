@@ -18,6 +18,8 @@ import { readConceptBoardEnv, resolveBoardRender } from "../concept-board/config
 import * as store from "../concept-board/store";
 import { listOwnDesigns } from "../concept-board/seeds";
 import { kickConceptBoardWorker } from "../concept-board/worker";
+import { parseReferenceUrl } from "../concept-board/reference";
+import { addOperatorRule, decideTasteRule, deleteTasteRule, listTasteRules, proposeTasteRules } from "../concept-board/taste";
 
 const THUMB_URL_TTL_S = 6 * 60 * 60;
 
@@ -106,6 +108,8 @@ export function registerConceptBoardRoutes(app: Express, deps: { isAuthenticated
           targets: row.targets || [],
           requestedCount: row.requestedCount,
           seedCandidateIds: row.seedCandidateIds || [],
+          referenceUrl: row.referenceUrl,
+          styleTraits: row.styleTraits,
           status: row.status,
           cancelRequested: row.cancelRequested,
           error: row.error,
@@ -183,6 +187,8 @@ export function registerConceptBoardRoutes(app: Express, deps: { isAuthenticated
           return;
         }
       }
+      // Reference URL is validated here; the image is fetched in the worker and reduced to text traits there.
+      const referenceUrl = parseReferenceUrl(req.body?.referenceUrl)?.toString() ?? null;
       const row = await store.enqueueFeedback({
         brand,
         text,
@@ -190,6 +196,7 @@ export function registerConceptBoardRoutes(app: Express, deps: { isAuthenticated
         targets: parsed.targets,
         requestedCount: parsed.count,
         seedCandidateIds: idList(req.body?.seedCandidateIds),
+        referenceUrl,
       });
       kickConceptBoardWorker();
       res.json({ id: row.id, lever: parsed.lever, targets: parsed.targets, count: parsed.count, status: row.status });
@@ -252,6 +259,58 @@ export function registerConceptBoardRoutes(app: Express, deps: { isAuthenticated
         return;
       }
       res.json({ url: await signedLibraryUrl(row.artworkPath, 60 * 60) });
+    } catch (e: any) {
+      res.status(400).json({ error: String(e?.message || e) });
+    }
+  });
+
+  // ── Taste file ──────────────────────────────────────────────────────────────
+  app.get("/api/platform/concept-board/taste", isAuthenticated, async (req: any, res: Response) => {
+    const brand = brandFor(req, res);
+    if (!brand) return;
+    try {
+      res.json({ rules: await listTasteRules(brand) });
+    } catch (e: any) {
+      res.status(500).json({ error: String(e?.message || e) });
+    }
+  });
+
+  app.post("/api/platform/concept-board/taste", isAuthenticated, async (req: any, res: Response) => {
+    const brand = brandFor(req, res);
+    if (!brand) return;
+    try {
+      res.json({ rule: await addOperatorRule(brand, req.body?.text) });
+    } catch (e: any) {
+      res.status(400).json({ error: String(e?.message || e) });
+    }
+  });
+
+  app.post("/api/platform/concept-board/taste/propose", isAuthenticated, async (req: any, res: Response) => {
+    const brand = brandFor(req, res);
+    if (!brand) return;
+    try {
+      const result = await proposeTasteRules(brand);
+      res.json({ proposed: result.proposed, considered: result.considered, costUsd: result.costUsd });
+    } catch (e: any) {
+      res.status(400).json({ error: String(e?.message || e) });
+    }
+  });
+
+  app.post("/api/platform/concept-board/taste/:id", isAuthenticated, async (req: any, res: Response) => {
+    const brand = brandFor(req, res);
+    if (!brand) return;
+    try {
+      const id = String(req.params.id || "");
+      const status = String(req.body?.status || "");
+      if (status === "deleted") {
+        res.json({ ok: await deleteTasteRule(brand, id) });
+        return;
+      }
+      if (status !== "approved" && status !== "rejected") {
+        res.status(400).json({ error: "Status is approved, rejected or deleted." });
+        return;
+      }
+      res.json({ ok: await decideTasteRule(brand, id, status) });
     } catch (e: any) {
       res.status(400).json({ error: String(e?.message || e) });
     }
