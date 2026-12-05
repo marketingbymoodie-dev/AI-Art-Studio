@@ -8,7 +8,6 @@ import {
 } from "@shared/catalogueStudioShirts";
 import { ProductMockup } from "@/components/designer/ProductMockup";
 import { Button } from "@/components/ui/button";
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Loader2 } from "lucide-react";
 import { apiFetch } from "@/lib/queryClient";
 
@@ -208,7 +207,6 @@ function GarmentPreview({
   );
   const colours = shirt.colors.filter((color) => color.hex && (color.photographs?.length || color.hasProducedBlank));
   const [color, setColor] = useState(colours[0]?.name || "");
-  const [open, setOpen] = useState(false);
   const active = colours.find((row) => row.name === color) || colours[0];
   const preview = useGarmentPreview({
     productTypeId: shirt.id,
@@ -219,7 +217,7 @@ function GarmentPreview({
     drawId,
     petArtwork,
     nonce,
-    prefetch: open,
+    prefetch: true,
   });
 
   useEffect(() => {
@@ -229,7 +227,7 @@ function GarmentPreview({
   return (
     <section data-testid={`catalogue-dual-preview-${shirt.id}`}>
       <h2 className="mb-2 text-sm font-medium">{shirt.name}</h2>
-      <div className="mx-auto aspect-square w-[min(100%,40vh)] overflow-hidden rounded-md bg-white">
+      <div className="relative mx-auto h-[calc(100svh-22rem)] w-full overflow-hidden rounded-md bg-white">
         {preview.shown ? (
           <ProductMockup
             mockupUrl={preview.shown}
@@ -247,50 +245,35 @@ function GarmentPreview({
       </div>
       {preview.error && preview.shown ? <p className="mt-2 text-center text-xs">{preview.error}</p> : null}
       {preview.source ? <p className="mt-2 text-center text-xs text-muted-foreground">{preview.source}</p> : null}
-      <Accordion
-        type="single"
-        collapsible
-        value={open ? "colours" : ""}
-        onValueChange={(value) => setOpen(value === "colours")}
-        className="mt-2"
-      >
-        <AccordionItem value="colours">
-          <AccordionTrigger data-testid={`catalogue-preview-swatches-${shirt.id}`}>
-            {active?.name || "Colours"}
-          </AccordionTrigger>
-          <AccordionContent>
-            <div className="flex flex-wrap gap-2" data-testid={`catalogue-preview-swatch-strip-${shirt.id}`}>
-              {colours.map((row) => (
-                <button
-                  key={row.name}
-                  type="button"
-                  aria-label={row.name}
-                  title={row.name}
-                  aria-pressed={row.name === active?.name}
-                  onClick={() => setColor(row.name)}
-                  className="h-8 w-8 rounded-full border"
-                  style={{
-                    background: `#${row.hex.replace(/^#/, "")}`,
-                    outline: row.name === active?.name ? "2px solid currentColor" : undefined,
-                    outlineOffset: 2,
-                  }}
-                />
-              ))}
-            </div>
-            <div className="mt-3">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={printifyBusy || !panelId || !active}
-                onClick={() => onPrintify({ productTypeId: shirt.id, panelId, color: active?.name || "" })}
-              >
-                {printifyBusy ? "Asking Printify" : "Preview on Printify"}
-              </Button>
-            </div>
-          </AccordionContent>
-        </AccordionItem>
-      </Accordion>
+      <div className="mt-2 flex flex-wrap gap-2" data-testid={`catalogue-preview-swatch-strip-${shirt.id}`}>
+        {colours.map((row) => (
+          <button
+            key={row.name}
+            type="button"
+            aria-label={row.name}
+            title={row.name}
+            aria-pressed={row.name === active?.name}
+            onClick={() => setColor(row.name)}
+            className="h-8 w-8 rounded-full border"
+            style={{
+              background: `#${row.hex.replace(/^#/, "")}`,
+              outline: row.name === active?.name ? "2px solid currentColor" : undefined,
+              outlineOffset: 2,
+            }}
+          />
+        ))}
+      </div>
+      <div className="mt-3">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={printifyBusy || !panelId || !active}
+          onClick={() => onPrintify({ productTypeId: shirt.id, panelId, color: active?.name || "" })}
+        >
+          {printifyBusy ? "Asking Printify" : "Preview on Printify"}
+        </Button>
+      </div>
     </section>
   );
 }
@@ -321,7 +304,7 @@ export function CatalogueDualPreview({
     return <p className="text-sm text-muted-foreground">No Softstyle or Comfort Colors product is on this shop.</p>;
   }
   return (
-    <div className="space-y-8" data-testid="catalogue-dual-preview">
+    <div className="grid grid-cols-1 gap-6 md:grid-cols-2" data-testid="catalogue-dual-preview">
       {shirts.map((shirt) => (
         <GarmentPreview
           key={shirt.id}
