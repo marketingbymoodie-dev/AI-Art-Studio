@@ -2376,6 +2376,90 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
       )
     `,
   },
+  // Concept Board — operator-only ideation (shared/conceptBoard.ts). SQL matches
+  // shared/schema.ts conceptBoardSettings / Families / Concepts / Feedback.
+  {
+    name: "concept_board_settings",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "concept_board_settings" (
+        "brand" text PRIMARY KEY,
+        "model" text,
+        "quality" text,
+        "next_number" integer NOT NULL DEFAULT 1,
+        "updated_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
+  {
+    name: "concept_board_families",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "concept_board_families" (
+        "id" varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        "brand" text NOT NULL,
+        "name" text NOT NULL,
+        "feedback_id" varchar,
+        "created_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
+  {
+    name: "concept_board_concepts",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "concept_board_concepts" (
+        "id" varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        "brand" text NOT NULL,
+        "number" integer NOT NULL,
+        "family_id" varchar NOT NULL,
+        "parent_id" varchar,
+        "feedback_id" varchar,
+        "status" text NOT NULL DEFAULT 'working',
+        "brief" jsonb NOT NULL,
+        "tags" jsonb NOT NULL DEFAULT '[]'::jsonb,
+        "artwork_path" text NOT NULL,
+        "thumb_path" text NOT NULL,
+        "model" text NOT NULL,
+        "quality" text NOT NULL,
+        "size" text,
+        "transparent" boolean,
+        "usage" jsonb,
+        "cost_usd" numeric(10,6),
+        "duration_ms" integer,
+        "viewed_at" timestamp,
+        "send_status" text,
+        "send_error" text,
+        "send_attempts" integer NOT NULL DEFAULT 0,
+        "candidate_id" varchar,
+        "sent_at" timestamp,
+        "created_at" timestamp DEFAULT NOW() NOT NULL,
+        "updated_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
+  {
+    name: "concept_board_feedback",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "concept_board_feedback" (
+        "id" varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        "brand" text NOT NULL,
+        "text" text NOT NULL,
+        "lever" text NOT NULL,
+        "targets" jsonb NOT NULL DEFAULT '[]'::jsonb,
+        "requested_count" integer NOT NULL,
+        "seed_candidate_ids" jsonb NOT NULL DEFAULT '[]'::jsonb,
+        "status" text NOT NULL DEFAULT 'queued',
+        "cancel_requested" boolean NOT NULL DEFAULT false,
+        "attempts" integer NOT NULL DEFAULT 0,
+        "error" text NOT NULL DEFAULT '',
+        "produced_numbers" jsonb NOT NULL DEFAULT '[]'::jsonb,
+        "family_id" varchar,
+        "writer_cost_usd" numeric(10,6),
+        "started_at" timestamp,
+        "finished_at" timestamp,
+        "created_at" timestamp DEFAULT NOW() NOT NULL,
+        "updated_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
   // My Pet — storefront pet-swap on a published Petposterous catalogue design.
   // SQL matches shared/schema.ts's myPetSettings/myPetPetPhotos/myPetRenders/
   // myPetEmailCaptures exactly (see shared/myPetSettings.ts for the logic that
@@ -2550,6 +2634,36 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
 ];
 
 const INDEX_MIGRATIONS: { name: string; sql: string }[] = [
+  {
+    name: "concept_board_concepts_brand_number_uidx",
+    sql: `CREATE UNIQUE INDEX IF NOT EXISTS "concept_board_concepts_brand_number_uidx"
+      ON "concept_board_concepts" ("brand", "number")`,
+  },
+  {
+    name: "concept_board_concepts_brand_status_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_concepts_brand_status_idx"
+      ON "concept_board_concepts" ("brand", "status")`,
+  },
+  {
+    name: "concept_board_concepts_send_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_concepts_send_idx"
+      ON "concept_board_concepts" ("send_status")`,
+  },
+  {
+    name: "concept_board_families_brand_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_families_brand_idx"
+      ON "concept_board_families" ("brand", "created_at")`,
+  },
+  {
+    name: "concept_board_feedback_brand_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_feedback_brand_idx"
+      ON "concept_board_feedback" ("brand", "created_at")`,
+  },
+  {
+    name: "concept_board_feedback_status_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_feedback_status_idx"
+      ON "concept_board_feedback" ("status")`,
+  },
   {
     name: "shadow_mint_jobs_claim_idx",
     sql: `CREATE INDEX IF NOT EXISTS "shadow_mint_jobs_claim_idx"

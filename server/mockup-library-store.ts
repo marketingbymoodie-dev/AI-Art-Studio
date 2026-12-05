@@ -193,6 +193,19 @@ export async function libraryObjectExists(path: string): Promise<boolean> {
   }
 }
 
+/** One request for many paths. Paths that fail to sign are omitted from the map. */
+export async function signedLibraryUrls(paths: string[], expiresSeconds = 60 * 60): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const unique = [...new Set(paths.filter(Boolean))];
+  if (!unique.length) return out;
+  const { data, error } = await supabase().storage.from(BUCKET).createSignedUrls(unique, expiresSeconds);
+  if (error || !data) throw new Error(error?.message || "Could not sign the stored images");
+  for (const row of data) {
+    if (row.path && row.signedUrl && !row.error) out.set(row.path, row.signedUrl);
+  }
+  return out;
+}
+
 export async function signedLibraryUrl(path: string, expiresSeconds = 60 * 60): Promise<string> {
   const { data, error } = await supabase().storage.from(BUCKET).createSignedUrl(path, expiresSeconds);
   if (error || !data?.signedUrl) throw new Error(error?.message || "Could not sign the stored mockup");

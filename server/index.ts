@@ -448,6 +448,9 @@ app.use((req, res, next) => {
   await import("./design-colour-jobs")
     .then(({ startDesignColourJobs }) => startDesignColourJobs())
     .catch((e: any) => console.warn("[design-colour-jobs] startup failed:", e?.message || e));
+  await import("./concept-board/worker")
+    .then(({ startConceptBoardWorker }) => startConceptBoardWorker())
+    .catch((e: any) => console.warn("[concept-board] startup failed:", e?.message || e));
   httpServer.listen(PORT, () => {
     log(`serving on port ${PORT}`);
     void import("./sync-variant-selection")

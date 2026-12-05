@@ -27460,6 +27460,8 @@ ${orientationExtra}
   registerSizeFinderAdmin(app, { isAuthenticated });
   const { registerMyPetRoutes } = await import("./routes/my-pet");
   registerMyPetRoutes(app, { isAuthenticated });
+  const { registerConceptBoardRoutes } = await import("./routes/concept-board");
+  registerConceptBoardRoutes(app, { isAuthenticated });
   // Shipping Coverage Service: boot catch-up (lastRunAt-guarded) + nightly diff sync.
   const { scheduleShippingTablesSync } = await import("./shipping-tables");
   scheduleShippingTablesSync();
