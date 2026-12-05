@@ -101,6 +101,15 @@ export const CREDENTIALS: Record<string, CredentialRef> = {
     credentialKey: "OPENAI_API_KEY_PETPOSTEROUS",
     label: "Petposterous OpenAI project",
   },
+  // Concept Board cheap thumbnails. A separate OpenAI project with its own spend
+  // cap. Never used by storefront or Design Studio renders.
+  "openai:concept-board": {
+    id: "openai:concept-board",
+    provider: "openai",
+    scope: "dedicated",
+    credentialKey: "OPENAI_API_KEY_CONCEPT_BOARD",
+    label: "Concept Board OpenAI project",
+  },
   "google:shared": {
     id: "google:shared",
     provider: "google",

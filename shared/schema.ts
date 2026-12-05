@@ -23,6 +23,7 @@ import {
   VINTAGE_PRINT_STYLE,
 } from "./catalogArtStyles";
 import type { CatalogueConceptGeneration } from "./catalogueConcept";
+import type { ConceptBoardBrief } from "./conceptBoard";
 
 // Customer table extending auth users with credits
 export const customers = pgTable("customers", {
@@ -1580,6 +1581,100 @@ export const catalogueCandidateChoices = pgTable("catalogue_candidate_choices", 
   approvedAt: timestamp("approved_at"),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
+
+// Concept Board — operator-only ideation. Cheap thumbnails live in the
+// mockup-library bucket (durable); these rows are the board, the feedback
+// queue/log, and the per-brand picker. See shared/conceptBoard.ts.
+
+/** One row per brand (catalogue shop domain). Holds the picker and the number counter. */
+export const conceptBoardSettings = pgTable("concept_board_settings", {
+  brand: text("brand").primaryKey(),
+  /** Picker override. Null = CONCEPT_BOARD_IMAGE_MODEL. */
+  model: text("model"),
+  /** Picker override. Null = CONCEPT_BOARD_IMAGE_QUALITY, else low. */
+  quality: text("quality"),
+  nextNumber: integer("next_number").notNull().default(1),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+
+export const conceptBoardFamilies = pgTable("concept_board_families", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  brand: text("brand").notNull(),
+  name: text("name").notNull(),
+  feedbackId: varchar("feedback_id"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("concept_board_families_brand_idx").on(table.brand, table.createdAt),
+]);
+
+export const conceptBoardConcepts = pgTable("concept_board_concepts", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  brand: text("brand").notNull(),
+  /** Board number, unique per brand, never reused. */
+  number: integer("number").notNull(),
+  familyId: varchar("family_id").notNull(),
+  parentId: varchar("parent_id"),
+  feedbackId: varchar("feedback_id"),
+  /** working | approved | dud | sent */
+  status: text("status").notNull().default("working"),
+  brief: jsonb("brief").$type<ConceptBoardBrief>().notNull(),
+  tags: jsonb("tags").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  /** Transparent PNG as returned by the model, in the mockup-library bucket. */
+  artworkPath: text("artwork_path").notNull(),
+  /** 512px webp for the grid, same bucket. */
+  thumbPath: text("thumb_path").notNull(),
+  model: text("model").notNull(),
+  quality: text("quality").notNull(),
+  size: text("size"),
+  transparent: boolean("transparent"),
+  usage: jsonb("usage"),
+  /** Provider usage × pricing. Null when the model has no pricing map. */
+  costUsd: decimal("cost_usd", { precision: 10, scale: 6 }),
+  durationMs: integer("duration_ms"),
+  viewedAt: timestamp("viewed_at"),
+  /** queued | running | sent | failed. Null until Send to Design Studio. */
+  sendStatus: text("send_status"),
+  sendError: text("send_error"),
+  sendAttempts: integer("send_attempts").notNull().default(0),
+  /** design_candidates.id made by the premium re-render. */
+  candidateId: varchar("candidate_id"),
+  sentAt: timestamp("sent_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("concept_board_concepts_brand_number_uidx").on(table.brand, table.number),
+  index("concept_board_concepts_brand_status_idx").on(table.brand, table.status),
+  index("concept_board_concepts_send_idx").on(table.sendStatus),
+]);
+
+/** The feedback bar's queue and the session log in one table. */
+export const conceptBoardFeedback = pgTable("concept_board_feedback", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  brand: text("brand").notNull(),
+  text: text("text").notNull(),
+  /** new | edit | range */
+  lever: text("lever").notNull(),
+  targets: jsonb("targets").$type<number[]>().notNull().default(sql`'[]'::jsonb`),
+  requestedCount: integer("requested_count").notNull(),
+  seedCandidateIds: jsonb("seed_candidate_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  /** queued | running | done | failed | cancelled */
+  status: text("status").notNull().default("queued"),
+  cancelRequested: boolean("cancel_requested").notNull().default(false),
+  attempts: integer("attempts").notNull().default(0),
+  error: text("error").notNull().default(""),
+  /** Concept numbers this line produced, in order. */
+  producedNumbers: jsonb("produced_numbers").$type<number[]>().notNull().default(sql`'[]'::jsonb`),
+  familyId: varchar("family_id"),
+  /** Writer spend for this line (Anthropic). */
+  writerCostUsd: decimal("writer_cost_usd", { precision: 10, scale: 6 }),
+  startedAt: timestamp("started_at"),
+  finishedAt: timestamp("finished_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("concept_board_feedback_brand_idx").on(table.brand, table.createdAt),
+  index("concept_board_feedback_status_idx").on(table.status),
+]);
 
 // My Pet — storefront pet-swap on a published Petposterous catalogue design. See
 // shared/myPetSettings.ts for the prompt/caps logic that reads/writes these rows.

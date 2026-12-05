@@ -616,6 +616,100 @@ async function storeReferences(images: Array<{ png: Buffer }>): Promise<string[]
   return paths;
 }
 
+/** One draw → one new pending candidate (row + choice + spend + vision tags). */
+async function renderAndStoreCandidate(
+  shop: string,
+  drawing: CatalogueConceptInput,
+  generationModel: string | null,
+  referencePaths: string[],
+): Promise<{ id: string; rendered: Awaited<ReturnType<typeof renderOne>> }> {
+  const started = Date.now();
+  const rendered = await renderOne(shop, drawing, generationModel);
+  const id = randomUUID();
+  const now = new Date();
+  const generation = generationFrom(drawing, rendered.draw, referencePaths);
+  await db.transaction(async (tx) => {
+    await tx.insert(designCandidates).values({
+      id,
+      shopDomain: shop,
+      status: "pending",
+      source: "generated",
+      humourOperator: "",
+      darknessLevel: 0,
+      species: drawing.species,
+      deviceStructure: "",
+      deviceText: "",
+      funnyTruth: "",
+      punchline: drawing.exactWords,
+      artStyle: "",
+      behaviour: "",
+      productFamily: "apparel",
+      credentialRef: "openai:petposterous",
+      artworkPath: rendered.draw.artworkPath,
+      generation,
+      updatedAt: now,
+      createdAt: now,
+    });
+    await tx.insert(catalogueCandidateChoices).values({
+      candidateId: id,
+      artworkPath: rendered.draw.artworkPath,
+      selectedColors: [],
+      updatedAt: now,
+    });
+  });
+  await recordDrawSpend(shop, id, rendered.draw, rendered.plan, Date.now() - started);
+  await tagConceptDraw(id, shop, rendered.draw.artworkPath, { species: drawing.species, exactWords: drawing.exactWords }, generation);
+  return { id, rendered };
+}
+
+/**
+ * Concept Board → Design Studio. The premium re-render of one approved cheap
+ * thumbnail: same Petposterous plan, key, candidate insert and spend recording
+ * as the studio's own concept generator, with the thumbnail as the starting
+ * reference so layout, pose, joke and wording survive. Staging-only like
+ * createCatalogueConcepts(). Throws "already generating" while the studio's
+ * per-shop lock is held — callers retry.
+ */
+export async function createCandidateFromBoardConcept(args: {
+  shop: string | null | undefined;
+  brief: { concept: string; species: string; humor: string; look: string; exactWords: string; garment: "light" | "dark"; aspect: string };
+  referencePng: Buffer;
+}): Promise<{ candidateId: string; artworkPath: string; model: string; estimatedCostUsd: number | null; actualCostUsd: number | null }> {
+  if (process.env.RAILWAY_ENVIRONMENT_NAME === "production") {
+    throw new Error("Catalogue concept generation is staging only.");
+  }
+  if (!catalogueConceptShopAllowed(args.shop)) throw new Error("Concept generation is only available on Petposterous.");
+  const shop = catalogueShopDomain(args.shop);
+  const concept = `${args.brief.concept.trim()}\nREDRAW: recreate the reference image at full print quality. Keep its layout, pose, joke and wording exactly; refine linework, colour and finish.`.slice(0, 600);
+  const input = parseCatalogueConceptInput({
+    concept,
+    species: args.brief.species,
+    humor: args.brief.humor,
+    look: args.brief.look,
+    wordsMode: args.brief.exactWords ? "exact" : "none",
+    exactWords: args.brief.exactWords,
+    garment: args.brief.garment,
+    aspect: args.brief.aspect,
+    draws: 1,
+    referenceUse: "starting",
+    referenceImages: [`data:image/png;base64,${args.referencePng.toString("base64")}`],
+  });
+  return once(randomUUID(), shop, async () => {
+    const prepared = await prepareCatalogueReferences(input.referenceImages);
+    const referencePaths = await storeReferences(prepared);
+    const drawing = { ...input, referenceImages: prepared.map((image) => image.dataUrl) };
+    const generationModel = await liveApparelGenerationModel();
+    const { id, rendered } = await renderAndStoreCandidate(shop, drawing, generationModel, referencePaths);
+    return {
+      candidateId: id,
+      artworkPath: rendered.draw.artworkPath,
+      model: rendered.model,
+      estimatedCostUsd: rendered.draw.estimatedCostUsd,
+      actualCostUsd: rendered.draw.actualCostUsd,
+    };
+  });
+}
+
 export async function createCatalogueConcepts(args: {
   shop: string | null | undefined;
   requestId: string;
@@ -637,43 +731,8 @@ export async function createCatalogueConcepts(args: {
     const referenceUrls = await signPaths(referencePaths);
     let error = "";
     for (let index = 0; index < drawing.draws; index++) {
-      const started = Date.now();
       try {
-        const rendered = await renderOne(shop, drawing, generationModel);
-        const id = randomUUID();
-        const now = new Date();
-        const generation = generationFrom(drawing, rendered.draw, referencePaths);
-        await db.transaction(async (tx) => {
-          await tx.insert(designCandidates).values({
-            id,
-            shopDomain: shop,
-            status: "pending",
-            source: "generated",
-            humourOperator: "",
-            darknessLevel: 0,
-            species: input.species,
-            deviceStructure: "",
-            deviceText: "",
-            funnyTruth: "",
-            punchline: input.exactWords,
-            artStyle: "",
-            behaviour: "",
-            productFamily: "apparel",
-            credentialRef: "openai:petposterous",
-            artworkPath: rendered.draw.artworkPath,
-            generation,
-            updatedAt: now,
-            createdAt: now,
-          });
-          await tx.insert(catalogueCandidateChoices).values({
-            candidateId: id,
-            artworkPath: rendered.draw.artworkPath,
-            selectedColors: [],
-            updatedAt: now,
-          });
-        });
-        await recordDrawSpend(shop, id, rendered.draw, rendered.plan, Date.now() - started);
-        await tagConceptDraw(id, shop, rendered.draw.artworkPath, { species: input.species, exactWords: input.exactWords }, generation);
+        const { id, rendered } = await renderAndStoreCandidate(shop, drawing, generationModel, referencePaths);
         created.push({
           id,
           studioPath: `/admin/catalogue-studio?candidate=${id}`,
