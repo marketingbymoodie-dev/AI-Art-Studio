@@ -5110,6 +5110,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!renderId || state.renderId !== renderId || state.reverted) return;
       if (url && heroPaintedSaved(url)) {
         forceHeroWaitOff();
+        noteGeneratedHeroPainted(url);
         return;
       }
       var hero = findVisibleHeroImg() || findProductHeroImg();
@@ -5130,12 +5131,14 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       forceHeroWaitOff();
       if (caption) caption.textContent = 'Your design is ready.';
       myPetLog(TAG, 'generated paint fallback shown');
+      noteGeneratedHeroPainted(url);
     }
 
     function settleGeneratedPaint(renderId, url) {
       if (state.renderId !== renderId || state.reverted) return;
       if (url && heroPaintedSaved(url)) {
         forceHeroWaitOff();
+        noteGeneratedHeroPainted(url);
         return;
       }
       var hero = findVisibleHeroImg() || findProductHeroImg();
@@ -5161,6 +5164,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (state.renderId !== renderId || state.reverted) return;
         if (url && heroPaintedSaved(url)) {
           forceHeroWaitOff();
+          noteGeneratedHeroPainted(url);
           return;
         }
         var again = findVisibleHeroImg() || findProductHeroImg();
@@ -5180,7 +5184,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       setTimeout(function () {
         if (state.renderId !== renderId || state.reverted) return;
         var url = generatedHeroUrl();
-        if (url && heroPaintedSaved(url)) return;
+        if (url && heroPaintedSaved(url)) {
+          noteGeneratedHeroPainted(url);
+          return;
+        }
         var refetch = jobId
           ? getJson('my-pet/generate-status', { jobId: jobId })
           : getJson('my-pet/resolve-render', { renderId: renderId });
@@ -5207,7 +5214,10 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }, 5000);
       setTimeout(function () {
         if (state.renderId !== renderId || state.reverted) return;
-        if (heroPaintedSaved(generatedHeroUrl())) return;
+        if (heroPaintedSaved(generatedHeroUrl())) {
+          noteGeneratedHeroPainted(generatedHeroUrl());
+          return;
+        }
         removeOpeningCover();
         var t = state.designTransition;
         if (t && t.renderId === renderId) {
@@ -5238,6 +5248,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         openPreviewStep(genRes.previewUrl);
         return;
       }
+      // Scroll once this generation's file has painted. Design switches use
+      // the same transition and must not move the page.
+      state.scrollAfterGenerate = true;
       var sizeName = currentSizeName();
       if (colour && sizeName && state.applyExactVariant) state.applyExactVariant(colour, sizeName);
       if (colour && !customGalleryLocked()) showColourSlide(colour);
@@ -5435,6 +5448,66 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return 'hero-custom';
     }
 
+    // The shopper is usually still down at the My Pet button. Bring the
+    // product media up only after the new file is on the hero, and leave
+    // the page alone when that media is already at the top of the screen.
+    function generatedHeroAlreadyInView(el) {
+      if (!el || !el.getBoundingClientRect) return true;
+      var rect = el.getBoundingClientRect();
+      var viewH = window.innerHeight || document.documentElement.clientHeight || 0;
+      return rect.top >= -8 && rect.top < viewH * 0.5 && rect.bottom > 80;
+    }
+
+    function generatedHeroScrollTarget() {
+      return mainMediaGallery() || findVisibleHeroImg() || findProductHeroImg() || state.inlineHero;
+    }
+
+    function pageScrollContainer() {
+      var wrapper = document.querySelector('.page-wrapper');
+      if (!wrapper) return null;
+      try {
+        var overflow = window.getComputedStyle(wrapper).overflowY;
+        if (overflow === 'auto' || overflow === 'scroll') return wrapper;
+      } catch (e) {}
+      return null;
+    }
+
+    function scrollToGeneratedHero() {
+      var target = generatedHeroScrollTarget();
+      if (!target || generatedHeroAlreadyInView(target)) return;
+      var rect = target.getBoundingClientRect();
+      var scroller = pageScrollContainer();
+      var current = scroller
+        ? scroller.scrollTop
+        : (window.scrollY || document.documentElement.scrollTop || 0);
+      var next = Math.max(0, current + rect.top - 16);
+      var behavior = 'smooth';
+      try {
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) behavior = 'auto';
+      } catch (e) {}
+      try {
+        if (scroller) scroller.scrollTo({ top: next, behavior: behavior });
+        else window.scrollTo({ top: next, behavior: behavior });
+      } catch (e2) {
+        if (scroller) scroller.scrollTop = next;
+        else window.scrollTo(0, next);
+      }
+      myPetLog(TAG, 'scrolled to generated hero');
+    }
+
+    function noteGeneratedHeroPainted(url) {
+      if (!state.scrollAfterGenerate) return;
+      var hero = findVisibleHeroImg() || findProductHeroImg() || state.inlineHero;
+      if (!hero) return;
+      if (url && !heroReady(hero, url) && !heroPaintedSaved(url)) return;
+      state.scrollAfterGenerate = false;
+      if (window.requestAnimationFrame) {
+        window.requestAnimationFrame(function () { window.requestAnimationFrame(scrollToGeneratedHero); });
+      } else {
+        scrollToGeneratedHero();
+      }
+    }
+
     function endDesignTransition(token, reason) {
       var t = state.designTransition;
       if (!t || t.token !== token) return;
@@ -5499,6 +5572,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       // on the page and the shopper still needs the way back.
       if (state.renderId && state.inlineApplied && !state.reverted) showRevertLink();
       scheduleShadowWarm('design');
+      if (state.scrollAfterGenerate && (reason === 'settled' || (activationUrl && (heroReady(findVisibleHeroImg() || heroNow, activationUrl) || heroPaintedSaved(activationUrl))))) {
+        noteGeneratedHeroPainted(activationUrl);
+      }
     }
 
     function showDesignCover() {
