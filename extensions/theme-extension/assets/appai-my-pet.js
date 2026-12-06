@@ -5110,7 +5110,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (!renderId || state.renderId !== renderId || state.reverted) return;
       if (url && heroPaintedSaved(url)) {
         forceHeroWaitOff();
-        noteGeneratedHeroPainted(url);
         return;
       }
       var hero = findVisibleHeroImg() || findProductHeroImg();
@@ -5131,14 +5130,12 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       forceHeroWaitOff();
       if (caption) caption.textContent = 'Your design is ready.';
       myPetLog(TAG, 'generated paint fallback shown');
-      noteGeneratedHeroPainted(url);
     }
 
     function settleGeneratedPaint(renderId, url) {
       if (state.renderId !== renderId || state.reverted) return;
       if (url && heroPaintedSaved(url)) {
         forceHeroWaitOff();
-        noteGeneratedHeroPainted(url);
         return;
       }
       var hero = findVisibleHeroImg() || findProductHeroImg();
@@ -5164,7 +5161,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (state.renderId !== renderId || state.reverted) return;
         if (url && heroPaintedSaved(url)) {
           forceHeroWaitOff();
-          noteGeneratedHeroPainted(url);
           return;
         }
         var again = findVisibleHeroImg() || findProductHeroImg();
@@ -5184,10 +5180,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       setTimeout(function () {
         if (state.renderId !== renderId || state.reverted) return;
         var url = generatedHeroUrl();
-        if (url && heroPaintedSaved(url)) {
-          noteGeneratedHeroPainted(url);
-          return;
-        }
+        if (url && heroPaintedSaved(url)) return;
         var refetch = jobId
           ? getJson('my-pet/generate-status', { jobId: jobId })
           : getJson('my-pet/resolve-render', { renderId: renderId });
@@ -5214,10 +5207,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }, 5000);
       setTimeout(function () {
         if (state.renderId !== renderId || state.reverted) return;
-        if (heroPaintedSaved(generatedHeroUrl())) {
-          noteGeneratedHeroPainted(generatedHeroUrl());
-          return;
-        }
+        if (heroPaintedSaved(generatedHeroUrl())) return;
         removeOpeningCover();
         var t = state.designTransition;
         if (t && t.renderId === renderId) {
@@ -5248,9 +5238,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         openPreviewStep(genRes.previewUrl);
         return;
       }
-      // Scroll once this generation's file has painted. Design switches use
-      // the same transition and must not move the page.
-      state.scrollAfterGenerate = true;
       var sizeName = currentSizeName();
       if (colour && sizeName && state.applyExactVariant) state.applyExactVariant(colour, sizeName);
       if (colour && !customGalleryLocked()) showColourSlide(colour);
@@ -5449,8 +5436,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     }
 
     // The shopper is usually still down at the My Pet button. Bring the
-    // product media up only after the new file is on the hero, and leave
-    // the page alone when that media is already at the top of the screen.
+    // product media up when the generation result arrives, and leave the
+    // page alone when that media is already at the top of the screen.
     function generatedHeroAlreadyInView(el) {
       if (!el || !el.getBoundingClientRect) return true;
       var rect = el.getBoundingClientRect();
@@ -5493,19 +5480,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         else window.scrollTo(0, next);
       }
       myPetLog(TAG, 'scrolled to generated hero');
-    }
-
-    function noteGeneratedHeroPainted(url) {
-      if (!state.scrollAfterGenerate) return;
-      var hero = findVisibleHeroImg() || findProductHeroImg() || state.inlineHero;
-      if (!hero) return;
-      if (url && !heroReady(hero, url) && !heroPaintedSaved(url)) return;
-      state.scrollAfterGenerate = false;
-      if (window.requestAnimationFrame) {
-        window.requestAnimationFrame(function () { window.requestAnimationFrame(scrollToGeneratedHero); });
-      } else {
-        scrollToGeneratedHero();
-      }
     }
 
     function endDesignTransition(token, reason) {
@@ -5572,9 +5546,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       // on the page and the shopper still needs the way back.
       if (state.renderId && state.inlineApplied && !state.reverted) showRevertLink();
       scheduleShadowWarm('design');
-      if (state.scrollAfterGenerate && (reason === 'settled' || (activationUrl && (heroReady(findVisibleHeroImg() || heroNow, activationUrl) || heroPaintedSaved(activationUrl))))) {
-        noteGeneratedHeroPainted(activationUrl);
-      }
     }
 
     function showDesignCover() {
@@ -10508,6 +10479,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       var body = generationPicker && generationPicker.body;
       var fill = body ? body.querySelector('.appai-progress > span') : null;
       if (fill) fill.style.width = '100%';
+      // The timer is done and the result is in. Move to the product photo
+      // now, before the new file paints. Design switches never call this.
+      if (previewMode === 'inline') scrollToGeneratedHero();
       state.renderId = genRes.renderId;
       state.jobId = genRes.jobId;
       state.previewUrl = genRes.previewUrl;
