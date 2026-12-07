@@ -3,17 +3,30 @@
  * Lane 1: feedback lines, one at a time, appending a thumbnail after each render.
  * Lane 2: sends to Design Studio, one at a time — the only place the premium
  * pipeline is called. Approving / dud-ing never touches either lane.
+ * Lane 3: research runs (web search restricted to approved domains; see research.ts).
  */
-import { CONCEPT_BOARD_MAX_PER_LINE, type ConceptBoardBrief, type ConceptBoardLever } from "@shared/conceptBoard";
+import {
+  CONCEPT_BOARD_MAX_PER_LINE,
+  formatSlug,
+  type ConceptBoardBrief,
+  type ConceptBoardLever,
+  type ConceptBoardPromptShape,
+  type ConceptCraft,
+} from "@shared/conceptBoard";
 import type { ImageRenderer } from "../generation-providers";
 import * as store from "./store";
-import type { ConceptRow, FeedbackRow } from "./store";
+import type { ConceptRow, FeedbackRow, FormatRow, ResearchRunRow } from "./store";
 import type { WriterInput, WriterOutput } from "./writer";
 import type { CheapRenderResult } from "./render";
+import type { CraftCheckResult } from "./craft";
+import { formatMenuMarkdown, matchFormat, type FormatView } from "./formats";
+import type { ScoreInput, ScoredConcept } from "./score";
 
 export const CONCEPT_BOARD_SWEEP_MS = 5_000;
 export const CONCEPT_BOARD_HEARTBEAT_MS = 20_000;
 export const CONCEPT_BOARD_STALE_MS = 10 * 60 * 1000;
+/** Redos after a failed lettering read before the concept is dropped. */
+export const CRAFT_RETRIES = 2;
 
 export type FeedbackDeps = {
   resolveRenderer: (brand: string) => Promise<ImageRenderer>;
@@ -24,23 +37,41 @@ export type FeedbackDeps = {
     renderer: ImageRenderer;
     referencePng?: Buffer | null;
     editNote?: string | null;
+    letterNote?: string | null;
+    promptShape?: ConceptBoardPromptShape | null;
   }) => Promise<CheapRenderResult>;
   readArtwork: (path: string) => Promise<Buffer>;
   seedsForLine: (brand: string, seedCandidateIds: string[]) => Promise<WriterInput["seeds"]>;
   tasteMarkdown: (brand: string) => Promise<string>;
   /** Reference URL → plain-text style traits. Returns text only; the image never leaves this call. */
   styleTraitsFromUrl: (url: string) => Promise<{ text: string; costUsd: number | null }>;
+  /** Letter-by-letter lettering read of a render. Vision in, verdict out — never the renderer's input. */
+  craftCheck: (png: Buffer, brief: ConceptBoardBrief) => Promise<CraftCheckResult>;
+  /** Redo note for a failed read (exact words spelled out). */
+  letterNote: (exactWords: string, craft: Pick<ConceptCraft, "misspelled">) => string;
+  /** Format taxonomy with hit rates; the writer's menu and the scorer's track record. */
+  formatsForBrand: (brand: string) => Promise<FormatView[]>;
+  /** Patterns-only research grounding. */
+  researchForBrand: (brand: string) => Promise<{ markdown: string; sayings: Array<{ id: string; text: string }> }>;
+  /** Text-only score / saying / rights pass for the line's concepts. */
+  scoreLine: (input: ScoreInput) => Promise<{ scored: ScoredConcept[]; costUsd: number | null }>;
+  /** Board setting: house (default) or structured prompt for cheap renders. */
+  promptShapeFor: (brand: string) => Promise<ConceptBoardPromptShape>;
   store: Pick<
     typeof store,
     | "conceptsByNumber"
+    | "conceptsById"
+    | "listConcepts"
     | "listFamilies"
     | "createFamily"
     | "allocateNumber"
     | "insertConcept"
+    | "insertFormats"
     | "appendProduced"
     | "feedbackCancelRequested"
     | "finishFeedback"
     | "saveStyleTraits"
+    | "saveConceptScore"
   >;
   log?: (message: string) => void;
 };
@@ -69,8 +100,13 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
   const brand = line.brand;
   const produced: number[] = [];
   let writerCostUsd: number | null = null;
+  let passesCostUsd: number | null = null;
+  const addPasses = (cost: number | null | undefined) => {
+    if (cost != null) passesCostUsd = (passesCostUsd ?? 0) + cost;
+  };
   try {
     const renderer = await deps.resolveRenderer(brand);
+    const promptShape = await deps.promptShapeFor(brand).catch(() => "house" as const);
     const kind = lever(line.lever);
     const targetNumbers = Array.isArray(line.targets) ? line.targets : [];
     const targetRows = targetNumbers.length ? await deps.store.conceptsByNumber(brand, targetNumbers) : [];
@@ -83,6 +119,9 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
 
     const seeds = kind === "new" ? await deps.seedsForLine(brand, line.seedCandidateIds || []) : [];
     const tasteMarkdown = await deps.tasteMarkdown(brand).catch(() => "");
+    let formats = await deps.formatsForBrand(brand).catch(() => [] as FormatView[]);
+    const research = await deps.researchForBrand(brand).catch(() => ({ markdown: "", sayings: [] }));
+    const formatMenu = formatMenuMarkdown(formats);
 
     // Reference URL: style traits only. The writer and renderer below only ever see `styleTraits` (a string).
     let styleTraits: string | null = line.styleTraits || null;
@@ -95,7 +134,23 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
 
     // Edit: one rewritten brief per target, rendered as an image edit of that thumbnail.
     // Range / new: a batch of briefs, each a fresh render.
-    const jobs: Array<{ brief: ConceptBoardBrief; tags: string[]; parent: ConceptRow | null; familyId: string; editNote: string | null }> = [];
+    const jobs: Array<{ brief: ConceptBoardBrief; tags: string[]; formatId: string | null; parent: ConceptRow | null; familyId: string; editNote: string | null }> = [];
+    const positiveOnly = promptShape === "structured";
+    // The writer files each brief under a format slug; "new:<name>" becomes a proposed format for the operator.
+    const resolveFormat = async (raw: string | null, parent: ConceptRow | null): Promise<string | null> => {
+      if (!raw) return parent?.formatId ?? null;
+      const matched = matchFormat(formats, raw.replace(/^new:/i, ""));
+      if (matched) return matched.id;
+      const name = raw.replace(/^new:/i, "").trim().slice(0, 60);
+      const slug = formatSlug(name);
+      if (!slug) return parent?.formatId ?? null;
+      const inserted = await deps.store.insertFormats([{ brand, slug, name, description: "", status: "proposed", origin: "board" }]).catch(() => [] as FormatRow[]);
+      if (inserted[0]) {
+        formats = [...formats, { ...inserted[0], hitRate: { formatId: inserted[0].id, nicheHits: 0, nicheObserved: 0, nicheRate: null, ownMade: 0, ownHits: 0, ownRate: null, approvalRate: null, approvalCount: 0, blendWeight: 0, blendedRate: null }, points: 15 }];
+        return inserted[0].id;
+      }
+      return matchFormat(formats, name)?.id ?? parent?.formatId ?? null;
+    };
     if (kind === "edit") {
       for (const target of targetRows.sort((a, b) => a.number - b.number)) {
         const written = await deps.writeBriefs({
@@ -106,11 +161,14 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
           seeds: [],
           tasteMarkdown,
           styleTraits,
+          formatMenu,
+          research: research.markdown,
+          positiveOnly,
         });
         writerCostUsd = (writerCostUsd ?? 0) + (written.costUsd ?? 0);
         const brief = written.briefs[0];
         if (!brief) throw new Error("The writer returned no brief.");
-        jobs.push({ brief: stripTags(brief), tags: brief.tags, parent: target, familyId: target.familyId, editNote: line.text });
+        jobs.push({ brief: stripTags(brief), tags: brief.tags, formatId: await resolveFormat(brief.format, target), parent: target, familyId: target.familyId, editNote: line.text });
       }
     } else {
       const written = await deps.writeBriefs({
@@ -121,25 +179,57 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
         seeds,
         tasteMarkdown,
         styleTraits,
+        formatMenu,
+        research: research.markdown,
+        positiveOnly,
       });
       writerCostUsd = written.costUsd;
       const parent = kind === "range" ? targetRows[0] : null;
       const familyId = parent ? parent.familyId : (await deps.store.createFamily(brand, written.family || "Untitled", line.id)).id;
       for (const brief of written.briefs.slice(0, count)) {
-        jobs.push({ brief: stripTags(brief), tags: brief.tags, parent, familyId, editNote: null });
+        jobs.push({ brief: stripTags(brief), tags: brief.tags, formatId: await resolveFormat(brief.format, parent), parent, familyId, editNote: null });
       }
     }
     if (!jobs.length) throw new Error("The writer returned no briefs.");
 
     let failures = 0;
+    let dropped = 0;
     let lastError = "";
+    const insertedIds: string[] = [];
     for (const job of jobs) {
       if (await deps.store.feedbackCancelRequested(line.id)) throw new FeedbackCancelled();
       try {
         const referencePng = job.editNote && job.parent ? await deps.readArtwork(job.parent.artworkPath) : null;
-        const rendered = await deps.renderThumbnail({ brand, brief: job.brief, renderer, referencePng, editNote: job.editNote });
+        // Render → read the lettering → redo with the words spelled out → drop after CRAFT_RETRIES.
+        let rendered: CheapRenderResult | null = null;
+        let craft: ConceptCraft = { status: "skipped", attempts: 0, readText: "", missing: [], extra: [], misspelled: [], fix: "", costUsd: null };
+        let letterNote: string | null = null;
+        let renderCost: number | null = null;
+        let usage: unknown = null;
+        let durationMs = 0;
+        for (let attempt = 1; attempt <= CRAFT_RETRIES + 1; attempt++) {
+          rendered = await deps.renderThumbnail({ brand, brief: job.brief, renderer, referencePng, editNote: job.editNote, letterNote, promptShape });
+          if (rendered.costUsd != null) renderCost = (renderCost ?? 0) + rendered.costUsd;
+          usage = rendered.usage;
+          durationMs += rendered.durationMs;
+          let check: CraftCheckResult;
+          try {
+            check = await deps.craftCheck(rendered.png, job.brief);
+          } catch (err) {
+            log(`craft check skipped: ${err instanceof Error ? err.message : String(err)}`);
+            check = { craft: { status: "skipped", readText: "", missing: [], extra: [], misspelled: [], fix: "", costUsd: null }, costUsd: null };
+          }
+          addPasses(check.costUsd);
+          craft = { ...check.craft, attempts: attempt, fix: letterNote ? "respelled" : "", costUsd: (craft.costUsd ?? 0) + (check.costUsd ?? 0) || null };
+          if (craft.status !== "fail") break;
+          if (attempt > CRAFT_RETRIES) break;
+          letterNote = deps.letterNote(job.brief.exactWords, craft);
+          log(`lettering miss on "${job.brief.title}" (read "${craft.readText}"), redo ${attempt}/${CRAFT_RETRIES}`);
+        }
+        if (!rendered) throw new Error("No render came back.");
+        const failed = craft.status === "fail";
         const number = await deps.store.allocateNumber(brand);
-        await deps.store.insertConcept({
+        const row = await deps.store.insertConcept({
           brand,
           number,
           familyId: job.familyId,
@@ -153,13 +243,19 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
           quality: renderer.quality,
           size: rendered.size,
           transparent: rendered.transparent,
-          usage: rendered.usage,
-          costUsd: rendered.costUsd,
-          durationMs: rendered.durationMs,
+          usage,
+          costUsd: renderCost,
+          durationMs,
+          formatId: job.formatId,
+          craft,
+          status: failed ? "dropped" : "working",
+          dropReason: failed ? "spelling" : null,
         });
         await deps.store.appendProduced(line.id, number, job.familyId);
         produced.push(number);
-        log(`#${number} ${renderer.model}/${renderer.quality} ${rendered.costUsd != null ? `$${rendered.costUsd.toFixed(4)}` : "cost unknown"} ${rendered.durationMs}ms`);
+        if (failed) dropped += 1;
+        else insertedIds.push(row.id);
+        log(`#${number} ${failed ? "DROPPED (spelling) " : ""}${renderer.model}/${renderer.quality} ${renderCost != null ? `$${renderCost.toFixed(4)}` : "cost unknown"} ${durationMs}ms craft=${craft.status}×${craft.attempts}`);
       } catch (err) {
         failures += 1;
         lastError = err instanceof Error ? err.message : String(err);
@@ -168,25 +264,68 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
         if (/not set|No model|credential|PROVIDER_CREDENTIAL|auth/i.test(lastError) || failures >= 3) throw new Error(lastError);
       }
     }
+
+    // End of line: one text-only judge call scores every surviving concept (dropped rows are never scored).
+    if (insertedIds.length) {
+      try {
+        const scoreCost = await scoreLineConcepts(brand, insertedIds, formats, research, deps);
+        addPasses(scoreCost);
+      } catch (err) {
+        log(`score pass skipped: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    const notes: string[] = [];
+    if (failures) notes.push(`${failures} of ${jobs.length} thumbnails failed: ${lastError}`);
+    if (dropped) notes.push(`${dropped} dropped for spelling`);
     await deps.store.finishFeedback(line.id, {
       status: "done",
-      error: failures ? `${failures} of ${jobs.length} thumbnails failed: ${lastError}` : "",
+      error: notes.join(" · "),
       writerCostUsd,
+      passesCostUsd,
     });
     return { produced };
   } catch (err) {
     if (err instanceof FeedbackCancelled) {
-      await deps.store.finishFeedback(line.id, { status: "cancelled", writerCostUsd });
+      await deps.store.finishFeedback(line.id, { status: "cancelled", writerCostUsd, passesCostUsd });
       return { produced };
     }
     const message = err instanceof Error ? err.message : String(err);
-    await deps.store.finishFeedback(line.id, { status: "failed", error: message, writerCostUsd });
+    await deps.store.finishFeedback(line.id, { status: "failed", error: message, writerCostUsd, passesCostUsd });
     return { produced };
   }
 }
 
-function stripTags(brief: ConceptBoardBrief & { tags: string[] }): ConceptBoardBrief {
-  const { tags: _tags, ...rest } = brief;
+/** Score / saying / rights pass for a set of concept ids. Returns the judge call's cost. Also used by the rescore route. */
+export async function scoreLineConcepts(
+  brand: string,
+  ids: string[],
+  formats: FormatView[],
+  research: { markdown: string; sayings: Array<{ id: string; text: string }> },
+  deps: Pick<FeedbackDeps, "scoreLine" | "store">,
+): Promise<number | null> {
+  const concepts = (await deps.store.conceptsById(brand, ids)).filter((row) => row.status !== "dropped");
+  if (!concepts.length) return null;
+  const all = await deps.store.listConcepts(brand);
+  const existing = all
+    .filter((row) => (row.status === "approved" || row.status === "sent") && !ids.includes(row.id))
+    .map((row) => ({ number: row.number, title: row.brief.title, exactWords: row.brief.exactWords }));
+  const { scored, costUsd } = await deps.scoreLine({ concepts, formats, sayings: research.sayings, existing, grounding: research.markdown });
+  for (const row of scored) {
+    await deps.store.saveConceptScore(row.id, {
+      score: row.score,
+      breakdown: row.breakdown,
+      why: row.why,
+      saying: row.saying,
+      sayingRecordId: row.sayingRecordId,
+      rights: row.rights,
+    });
+  }
+  return costUsd;
+}
+
+function stripTags(brief: ConceptBoardBrief & { tags: string[]; format?: string | null }): ConceptBoardBrief {
+  const { tags: _tags, format: _format, ...rest } = brief;
   return rest;
 }
 
@@ -215,20 +354,36 @@ export async function processSend(concept: ConceptRow, deps: SendDeps): Promise<
 let started = false;
 let feedbackBusy = false;
 let sendBusy = false;
+let researchBusy = false;
 const runningFeedback = new Set<string>();
 const runningSends = new Set<string>();
 
-async function realFeedbackDeps(): Promise<FeedbackDeps> {
-  const [{ readConceptBoardEnv, resolveBoardRender, boardRenderer }, { writeBriefs }, { renderCheapThumbnail }, { readLibraryObject }, { seedsForLine }, { approvedTasteMarkdown }, { styleTraitsFromUrl }] =
-    await Promise.all([
-      import("./config"),
-      import("./writer"),
-      import("./render"),
-      import("../mockup-library-store"),
-      import("./seeds"),
-      import("./taste"),
-      import("./reference"),
-    ]);
+export async function realFeedbackDeps(): Promise<FeedbackDeps> {
+  const [
+    { readConceptBoardEnv, resolveBoardRender, boardRenderer },
+    { writeBriefs },
+    { renderCheapThumbnail },
+    { readLibraryObject },
+    { seedsForLine },
+    { approvedTasteMarkdown },
+    { styleTraitsFromUrl },
+    { checkLettering, letterNoteFor },
+    { formatsWithHitRates },
+    { researchGroundingMarkdown },
+    { scoreConcepts },
+  ] = await Promise.all([
+    import("./config"),
+    import("./writer"),
+    import("./render"),
+    import("../mockup-library-store"),
+    import("./seeds"),
+    import("./taste"),
+    import("./reference"),
+    import("./craft"),
+    import("./formats"),
+    import("./research"),
+    import("./score"),
+  ]);
   return {
     resolveRenderer: async (brand) => {
       const env = readConceptBoardEnv();
@@ -240,8 +395,31 @@ async function realFeedbackDeps(): Promise<FeedbackDeps> {
     seedsForLine,
     tasteMarkdown: approvedTasteMarkdown,
     styleTraitsFromUrl,
+    craftCheck: (png, brief) => checkLettering(png, brief),
+    letterNote: letterNoteFor,
+    formatsForBrand: formatsWithHitRates,
+    researchForBrand: researchGroundingMarkdown,
+    scoreLine: (input) => scoreConcepts(input),
+    promptShapeFor: async (brand) => ((await store.readSettings(brand))?.promptShape === "structured" ? "structured" : "house"),
     store,
   };
+}
+
+async function pumpResearch(): Promise<void> {
+  if (researchBusy) return;
+  researchBusy = true;
+  try {
+    const { processResearchRun } = await import("./research");
+    for (;;) {
+      const run: ResearchRunRow | null = await store.claimNextResearchRun();
+      if (!run) break;
+      await processResearchRun(run);
+    }
+  } catch (err) {
+    console.error("[concept-board] research lane failed:", (err as Error).message);
+  } finally {
+    researchBusy = false;
+  }
 }
 
 async function realSendDeps(): Promise<SendDeps> {
@@ -318,6 +496,7 @@ export function kickConceptBoardWorker(): void {
   if (!started) return;
   void pumpFeedback();
   void pumpSends();
+  void pumpResearch();
 }
 
 export async function startConceptBoardWorker(): Promise<void> {
@@ -335,6 +514,7 @@ export async function startConceptBoardWorker(): Promise<void> {
     if (recovered) console.log(`[concept-board] requeued ${recovered} stale item(s)`);
     void pumpFeedback();
     void pumpSends();
+    void pumpResearch();
   };
   const timer = setInterval(() => void sweep(), CONCEPT_BOARD_SWEEP_MS);
   timer.unref?.();

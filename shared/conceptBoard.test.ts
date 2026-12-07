@@ -1,13 +1,131 @@
 import { describe, expect, it } from "vitest";
 import {
   CONCEPT_BOARD_MAX_PER_LINE,
+  HIT_RATE_K,
+  blendHitRate,
+  blendWeight,
+  compareLettering,
   conceptBoardModelOptions,
   conceptNumbersLabel,
   estimateConceptCostUsd,
   formatCents,
+  formatSlug,
+  formatTrackPoints,
+  negativePhrasing,
+  nicheHitRate,
   parseFeedbackLine,
   parsePricingPerM,
+  rankTestFirst,
+  reasonLineProblems,
+  spellOut,
+  type FormatHitRate,
 } from "./conceptBoard";
+
+function rate(over: Partial<FormatHitRate> & { formatId: string }): FormatHitRate {
+  return {
+    nicheHits: 0, nicheObserved: 0, nicheRate: null,
+    ownMade: 0, ownHits: 0, ownRate: null,
+    approvalRate: null, approvalCount: 0,
+    blendWeight: 0, blendedRate: null,
+    ...over,
+  };
+}
+
+describe("hit rate by format: niche start blending into own data", () => {
+  it("zero own designs is a pure niche prior; K own designs weigh equally; 40 leaves niche at 20%", () => {
+    expect(blendWeight(0)).toBe(0);
+    expect(blendWeight(HIT_RATE_K)).toBeCloseTo(0.5);
+    expect(blendWeight(40)).toBeCloseTo(0.8);
+    expect(blendHitRate({ nicheRate: 0.4, ownRate: null, ownMade: 0 })).toEqual({ weight: 0, rate: 0.4 });
+    expect(blendHitRate({ nicheRate: 0.4, ownRate: 0.2, ownMade: 10 }).rate).toBeCloseTo(0.3);
+    expect(blendHitRate({ nicheRate: null, ownRate: 0.2, ownMade: 3 }).rate).toBe(0.2);
+    expect(blendHitRate({ nicheRate: null, ownRate: null, ownMade: 0 }).rate).toBeNull();
+  });
+
+  it("niche rate is a smoothed share of observed best sellers", () => {
+    expect(nicheHitRate(0, 0, 5)).toBeNull();
+    expect(nicheHitRate(30, 90, 10)!).toBeCloseTo(31 / 100);
+  });
+
+  it("track-record points: best format 30, one hit at a third, unknown formats stay neutral at 15", () => {
+    const points = formatTrackPoints([
+      rate({ formatId: "review", nicheHits: 30, nicheObserved: 90, blendedRate: 0.33 }),
+      rate({ formatId: "label", nicheHits: 15, nicheObserved: 90, blendedRate: 0.165 }),
+      rate({ formatId: "one-hit", nicheHits: 1, nicheObserved: 90, blendedRate: 0.33 }),
+      rate({ formatId: "unknown" }),
+    ]);
+    expect(points.get("review")).toBe(30);
+    expect(points.get("label")).toBe(15);
+    expect(points.get("one-hit")).toBe(10);
+    expect(points.get("unknown")).toBe(15);
+  });
+
+  it("slugs format names", () => {
+    expect(formatSlug("Fake one-star review")).toBe("fake-one-star-review");
+    expect(formatSlug("Pet’s scheming freeze-frame!")).toBe("pets-scheming-freeze-frame");
+  });
+});
+
+describe("letter-by-letter lettering check", () => {
+  it("exactWords is the source of truth: the operator's AU spelling passes, the US respelling fails", () => {
+    expect(compareLettering("Unravelling", "UNRAVELLING").pass).toBe(true);
+    const verdict = compareLettering("Unravelling", "Unraveling");
+    expect(verdict.pass).toBe(false);
+    expect(verdict.missing).toEqual(["unravelling"]);
+    expect(verdict.extra).toEqual(["unraveling"]);
+  });
+
+  it("ignores case, quote style and dash variants; catches missing and extra words", () => {
+    expect(compareLettering("Not today, Karen", "NOT TODAY KAREN").pass).toBe(true);
+    expect(compareLettering("Don’t Ask", "DON'T ASK").pass).toBe(true);
+    expect(compareLettering("Ten–Minute Walk", "ten-minute walk").pass).toBe(true);
+    expect(compareLettering("Bone Duty", "Bone").missing).toEqual(["duty"]);
+    expect(compareLettering("Bone Duty", "Bone Duty Now").extra).toEqual(["now"]);
+    expect(compareLettering("", "").pass).toBe(true);
+    expect(compareLettering("", "STRAY").pass).toBe(false);
+  });
+
+  it("a misspelled in-drawing label fails even when the main line is right", () => {
+    expect(compareLettering("Bone Duty", "BONE DUTY", ["TRIAL MIX"]).pass).toBe(false);
+  });
+
+  it("spells a word out letter by letter for the redo prompt", () => {
+    expect(spellOut("Unravelling")).toBe("UNRAVELLING = U-N-R-A-V-E-L-L-I-N-G");
+  });
+});
+
+describe("positive-only prompt lint", () => {
+  it("flags the banned words and passes positive text", () => {
+    expect(negativePhrasing("The dog sits on the bed. Do not draw a moon, never add hearts, avoid clutter, a scene without people.")).toEqual(["do not", "never", "avoid", "without"]);
+    expect(negativePhrasing("Don't add a collar")).toEqual(["don't"]);
+    expect(negativePhrasing("The bed is empty; the person is gone. There is no text anywhere.")).toEqual([]);
+  });
+});
+
+describe("reason line and Test these first", () => {
+  it("rejects numbers, length and scorer shorthand", () => {
+    expect(reasonLineProblems("Built on your best-selling joke format, with an animal your competitors sell well.")).toEqual([]);
+    expect(reasonLineProblems("3 of top 30 use this format")).toContain("contains a number");
+    expect(reasonLineProblems("Unproven subject")).toContain("scorer shorthand");
+    expect(reasonLineProblems("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen")).toContain("over 16 words");
+  });
+
+  it("one per format, rights-flagged and filler never make the list, duds and dropped excluded", () => {
+    const rows = [
+      { id: "a", status: "working" as const, score: 91, formatId: "review", saying: "real" as const, rights: null },
+      { id: "b", status: "approved" as const, score: 88, formatId: "review", saying: "real" as const, rights: null },
+      { id: "c", status: "working" as const, score: 85, formatId: "label", saying: "stretch" as const, rights: { flag: true, reasons: ["real brand"] } },
+      { id: "d", status: "working" as const, score: 80, formatId: "label", saying: "filler" as const, rights: null },
+      { id: "e", status: "working" as const, score: 70, formatId: "label", saying: "none" as const, rights: null },
+      { id: "f", status: "dud" as const, score: 99, formatId: "scene", saying: "none" as const, rights: null },
+      { id: "g", status: "dropped" as const, score: 99, formatId: "scene", saying: "none" as const, rights: null },
+      { id: "h", status: "working" as const, score: 60, formatId: "scene", saying: "none" as const, rights: { flag: true, reasons: [], clearedAt: "2026-12-07" } },
+    ];
+    const ranked = rankTestFirst(rows);
+    expect(ranked.picks.map((row) => row.id)).toEqual(["a", "e", "h"]);
+    expect(ranked.alsoStrong.map((row) => row.id)).toEqual(["b"]);
+  });
+});
 
 describe("concept board feedback parser", () => {
   it("107, ten more like it → range on 107 × 10", () => {

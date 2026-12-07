@@ -39,6 +39,19 @@ import {
 const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "concept_board_feedback", column: "reference_url", type: "TEXT" },
   { table: "concept_board_feedback", column: "style_traits", type: "TEXT" },
+  // Concept Board Phase 2 — research grounding + sales-likelihood scoring.
+  { table: "concept_board_feedback", column: "passes_cost_usd", type: "NUMERIC(10,6)" },
+  { table: "concept_board_settings", column: "prompt_shape", type: "TEXT" },
+  { table: "concept_board_concepts", column: "format_id", type: "VARCHAR" },
+  { table: "concept_board_concepts", column: "score", type: "INTEGER" },
+  { table: "concept_board_concepts", column: "score_breakdown", type: "JSONB" },
+  { table: "concept_board_concepts", column: "score_why", type: "TEXT" },
+  { table: "concept_board_concepts", column: "scored_at", type: "TIMESTAMP" },
+  { table: "concept_board_concepts", column: "craft", type: "JSONB" },
+  { table: "concept_board_concepts", column: "saying", type: "TEXT" },
+  { table: "concept_board_concepts", column: "saying_record_id", type: "VARCHAR" },
+  { table: "concept_board_concepts", column: "rights", type: "JSONB" },
+  { table: "concept_board_concepts", column: "drop_reason", type: "TEXT" },
   { table: "flat_order_submissions", column: "print_file_paths", type: "JSONB" },
   { table: "flat_order_submissions", column: "attempt_count", type: "INTEGER NOT NULL DEFAULT 0" },
   { table: "flat_order_submissions", column: "next_attempt_at", type: "TIMESTAMP" },
@@ -2482,6 +2495,86 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
       )
     `,
   },
+  // Concept Board Phase 2 — research sources (approval gate), runs, scrubbed
+  // records, and the per-brand format taxonomy. SQL matches shared/schema.ts.
+  {
+    name: "concept_board_sources",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "concept_board_sources" (
+        "id" varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        "brand" text NOT NULL,
+        "kind" text NOT NULL,
+        "domain" text NOT NULL,
+        "label" text NOT NULL DEFAULT '',
+        "reason" text NOT NULL DEFAULT '',
+        "status" text NOT NULL DEFAULT 'proposed',
+        "added_by" text NOT NULL DEFAULT 'board',
+        "decided_at" timestamp,
+        "created_at" timestamp DEFAULT NOW() NOT NULL,
+        "updated_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
+  {
+    name: "concept_board_research_runs",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "concept_board_research_runs" (
+        "id" varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        "brand" text NOT NULL,
+        "kind" text NOT NULL,
+        "source_ids" jsonb NOT NULL DEFAULT '[]'::jsonb,
+        "status" text NOT NULL DEFAULT 'queued',
+        "summary" text NOT NULL DEFAULT '',
+        "observed" integer NOT NULL DEFAULT 0,
+        "searches" integer NOT NULL DEFAULT 0,
+        "cost_usd" numeric(10,6),
+        "error" text NOT NULL DEFAULT '',
+        "attempts" integer NOT NULL DEFAULT 0,
+        "started_at" timestamp,
+        "heartbeat_at" timestamp,
+        "finished_at" timestamp,
+        "created_at" timestamp DEFAULT NOW() NOT NULL,
+        "updated_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
+  {
+    name: "concept_board_research_records",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "concept_board_research_records" (
+        "id" varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        "brand" text NOT NULL,
+        "run_id" varchar NOT NULL,
+        "source_id" varchar,
+        "kind" text NOT NULL,
+        "format_id" varchar,
+        "subject" text NOT NULL DEFAULT '',
+        "text" text NOT NULL DEFAULT '',
+        "has_words" boolean,
+        "count" integer NOT NULL DEFAULT 1,
+        "note" text NOT NULL DEFAULT '',
+        "url" text,
+        "created_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
+  {
+    name: "concept_board_formats",
+    sql: `
+      CREATE TABLE IF NOT EXISTS "concept_board_formats" (
+        "id" varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+        "brand" text NOT NULL,
+        "slug" text NOT NULL,
+        "name" text NOT NULL,
+        "description" text NOT NULL DEFAULT '',
+        "status" text NOT NULL DEFAULT 'active',
+        "merged_into" varchar,
+        "origin" text NOT NULL DEFAULT 'starter',
+        "created_at" timestamp DEFAULT NOW() NOT NULL,
+        "updated_at" timestamp DEFAULT NOW() NOT NULL
+      )
+    `,
+  },
   // My Pet — storefront pet-swap on a published Petposterous catalogue design.
   // SQL matches shared/schema.ts's myPetSettings/myPetPetPhotos/myPetRenders/
   // myPetEmailCaptures exactly (see shared/myPetSettings.ts for the logic that
@@ -2718,6 +2811,46 @@ const INDEX_MIGRATIONS: { name: string; sql: string }[] = [
     name: "concept_board_taste_rules_brand_idx",
     sql: `CREATE INDEX IF NOT EXISTS "concept_board_taste_rules_brand_idx"
       ON "concept_board_taste_rules" ("brand", "status")`,
+  },
+  {
+    name: "concept_board_sources_brand_domain_uidx",
+    sql: `CREATE UNIQUE INDEX IF NOT EXISTS "concept_board_sources_brand_domain_uidx"
+      ON "concept_board_sources" ("brand", "domain")`,
+  },
+  {
+    name: "concept_board_sources_brand_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_sources_brand_idx"
+      ON "concept_board_sources" ("brand", "status")`,
+  },
+  {
+    name: "concept_board_research_runs_brand_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_research_runs_brand_idx"
+      ON "concept_board_research_runs" ("brand", "created_at")`,
+  },
+  {
+    name: "concept_board_research_runs_status_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_research_runs_status_idx"
+      ON "concept_board_research_runs" ("status")`,
+  },
+  {
+    name: "concept_board_research_records_brand_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_research_records_brand_idx"
+      ON "concept_board_research_records" ("brand", "kind")`,
+  },
+  {
+    name: "concept_board_research_records_run_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_research_records_run_idx"
+      ON "concept_board_research_records" ("run_id")`,
+  },
+  {
+    name: "concept_board_formats_brand_slug_uidx",
+    sql: `CREATE UNIQUE INDEX IF NOT EXISTS "concept_board_formats_brand_slug_uidx"
+      ON "concept_board_formats" ("brand", "slug")`,
+  },
+  {
+    name: "concept_board_formats_brand_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "concept_board_formats_brand_idx"
+      ON "concept_board_formats" ("brand", "status")`,
   },
   {
     name: "shadow_mint_jobs_claim_idx",

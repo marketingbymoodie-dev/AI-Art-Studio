@@ -1,8 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ConceptBoardBrief } from "@shared/conceptBoard";
 import { boardRenderer, resolveBoardRender } from "./config";
-import { processFeedbackLine, processSend, type FeedbackDeps, type SendDeps } from "./worker";
+import { CRAFT_RETRIES, processFeedbackLine, processSend, type FeedbackDeps, type SendDeps } from "./worker";
 import type { ConceptRow, FeedbackRow } from "./store";
+import type { FormatView } from "./formats";
+
+const reviewFormat: FormatView = {
+  id: "fmt-review", brand: "petstage.myshopify.com", slug: "fake-one-star-review", name: "Fake one-star review", description: "",
+  status: "active", mergedInto: null, origin: "starter", createdAt: new Date(), updatedAt: new Date(),
+  hitRate: { formatId: "fmt-review", nicheHits: 12, nicheObserved: 40, nicheRate: 0.3, ownMade: 0, ownHits: 0, ownRate: null, approvalRate: null, approvalCount: 0, blendWeight: 0, blendedRate: 0.3 },
+  points: 30,
+};
+
+const passCraft = { craft: { status: "pass" as const, readText: "", missing: [], extra: [], misspelled: [], fix: "", costUsd: 0.001 }, costUsd: 0.001 };
+const failCraft = (read: string) => ({ craft: { status: "fail" as const, readText: read, missing: ["unravelling"], extra: [read.toLowerCase()], misspelled: [], fix: "", costUsd: 0.001 }, costUsd: 0.001 });
 
 const brief: ConceptBoardBrief = {
   title: "Bed edge",
@@ -33,6 +44,7 @@ function line(over: Partial<FeedbackRow>): FeedbackRow {
     producedNumbers: [],
     familyId: null,
     writerCostUsd: null,
+    passesCostUsd: null,
     startedAt: new Date(),
     finishedAt: null,
     createdAt: new Date(),
@@ -67,6 +79,16 @@ function concept(over: Partial<ConceptRow>): ConceptRow {
     sendAttempts: 1,
     candidateId: null,
     sentAt: null,
+    formatId: null,
+    score: null,
+    scoreBreakdown: null,
+    scoreWhy: null,
+    scoredAt: null,
+    craft: null,
+    saying: null,
+    sayingRecordId: null,
+    rights: null,
+    dropReason: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...over,
@@ -75,17 +97,31 @@ function concept(over: Partial<ConceptRow>): ConceptRow {
 
 function fakeDeps(over: Partial<FeedbackDeps> = {}) {
   let next = 500;
-  const inserted: unknown[] = [];
+  const inserted: Array<Parameters<FeedbackDeps["store"]["insertConcept"]>[0]> = [];
   const finished: unknown[] = [];
+  const scored: unknown[] = [];
   const renderer = { id: "concept-board:gpt-image-2", provider: "openai" as const, model: "gpt-image-2", quality: "low" as const, pricing: { textInPerM: 5, imageInPerM: 8, outputPerM: 30 } };
   const deps: FeedbackDeps = {
     resolveRenderer: vi.fn(async () => renderer),
     writeBriefs: vi.fn(async (input) => ({
       family: "Bone Duty",
-      briefs: Array.from({ length: input.count }, (_, index) => ({ ...brief, title: `Brief ${index + 1}`, tags: ["theme:bed"] })),
+      briefs: Array.from({ length: input.count }, (_, index) => ({ ...brief, title: `Brief ${index + 1}`, tags: ["theme:bed"], format: "fake-one-star-review" })),
       costUsd: 0.004,
       model: "claude",
     })),
+    craftCheck: vi.fn(async () => passCraft),
+    letterNote: vi.fn((words: string) => `Text reads exactly: "${words}".`),
+    formatsForBrand: vi.fn(async () => [reviewFormat]),
+    researchForBrand: vi.fn(async () => ({ markdown: "", sayings: [] })),
+    scoreLine: vi.fn(async (input) => ({
+      scored: input.concepts.map((row) => ({
+        id: row.id, number: row.number, score: 72,
+        breakdown: { format: 30, subject: 14, twoSeconds: 10, looks: 8, buyersSay: 5, clean: 5, storyPull: 5, tooClose: false },
+        why: "Built on a format that sells.", saying: "none" as const, sayingRecordId: null, rights: { flag: false, reasons: [] },
+      })),
+      costUsd: 0.003,
+    })),
+    promptShapeFor: vi.fn(async () => "house" as const),
     renderThumbnail: vi.fn(async () => ({
       artworkPath: "concept-board/petstage/x.png",
       thumbPath: "concept-board/petstage/x-thumb.webp",
@@ -103,23 +139,31 @@ function fakeDeps(over: Partial<FeedbackDeps> = {}) {
     store: {
       saveStyleTraits: vi.fn(async () => undefined),
       conceptsByNumber: vi.fn(async (_brand, numbers: number[]) => numbers.filter((n) => n === 107).map((n) => concept({ number: n }))),
+      conceptsById: vi.fn(async (_brand, ids: string[]) =>
+        inserted.filter((row) => ids.includes(`c${row.number}`)).map((row) => concept({ id: `c${row.number}`, number: row.number, status: row.status ?? "working", formatId: row.formatId ?? null, craft: row.craft ?? null })),
+      ),
+      listConcepts: vi.fn(async () => [concept({ id: "c107", number: 107, status: "approved" })]),
       listFamilies: vi.fn(async () => [{ id: "fam1", brand: "petstage.myshopify.com", name: "Bone Duty", feedbackId: null, createdAt: new Date() }]),
       createFamily: vi.fn(async (brand, name) => ({ id: "fam-new", brand, name, feedbackId: null, createdAt: new Date() })),
       allocateNumber: vi.fn(async () => next++),
       insertConcept: vi.fn(async (values) => {
         inserted.push(values);
-        return concept({ id: `c${values.number}`, number: values.number });
+        return concept({ id: `c${values.number}`, number: values.number, status: values.status ?? "working" });
       }),
+      insertFormats: vi.fn(async (rows) => rows.map((row, index) => ({ ...row, id: `fmt-new-${index}`, mergedInto: null, createdAt: new Date(), updatedAt: new Date() }))),
       appendProduced: vi.fn(async () => undefined),
       feedbackCancelRequested: vi.fn(async () => false),
       finishFeedback: vi.fn(async (_id, outcome) => {
         finished.push(outcome);
       }),
+      saveConceptScore: vi.fn(async (id, value) => {
+        scored.push({ id, ...value });
+      }),
     },
     log: () => undefined,
     ...over,
   };
-  return { deps, inserted, finished };
+  return { deps, inserted, finished, scored };
 }
 
 describe("concept board feedback lane", () => {
@@ -136,6 +180,79 @@ describe("concept board feedback lane", () => {
     expect(finished[0]).toMatchObject({ status: "done", error: "", writerCostUsd: 0.004 });
     // Nothing on the feedback lane calls the premium pipeline.
     expect(deps.readArtwork).not.toHaveBeenCalled();
+    // Every brief is filed under the writer's format; every render is read once when it passes.
+    expect(inserted.every((row) => row.formatId === "fmt-review" && row.status === "working")).toBe(true);
+    expect(deps.craftCheck).toHaveBeenCalledTimes(3);
+  });
+
+  it("craft check: a lettering miss gets a respelled redo; after CRAFT_RETRIES it is dropped, numbered, and never scored", async () => {
+    const { deps, inserted, finished, scored } = fakeDeps();
+    (deps.writeBriefs as ReturnType<typeof vi.fn>).mockResolvedValue({
+      family: "Loose Threads",
+      briefs: [
+        { ...brief, title: "Good", exactWords: "Unravelling", tags: [], format: "fake-one-star-review" },
+        { ...brief, title: "Bad", exactWords: "Unravelling", tags: [], format: "fake-one-star-review" },
+      ],
+      costUsd: 0.004,
+      model: "claude",
+    });
+    let reads = 0;
+    (deps.craftCheck as ReturnType<typeof vi.fn>).mockImplementation(async (_png: Buffer, b: ConceptBoardBrief) => {
+      if (b.title === "Good") return passCraft;
+      reads += 1;
+      return failCraft("Unraveling");
+    });
+    const result = await processFeedbackLine(line({ requestedCount: 2 }), deps);
+    // Good: 1 render. Bad: 1 + CRAFT_RETRIES renders, each after a redo note.
+    expect(deps.renderThumbnail).toHaveBeenCalledTimes(1 + 1 + CRAFT_RETRIES);
+    expect(reads).toBe(1 + CRAFT_RETRIES);
+    const redoCalls = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls.filter((call) => call[0].letterNote);
+    expect(redoCalls).toHaveLength(CRAFT_RETRIES);
+    expect(redoCalls[0][0].letterNote).toContain("Unravelling");
+    // Both got numbers; the bad one is dropped for spelling with the full cost of its attempts.
+    expect(result.produced).toEqual([500, 501]);
+    const bad = inserted.find((row) => row.brief.title === "Bad")!;
+    expect(bad).toMatchObject({ status: "dropped", dropReason: "spelling" });
+    expect(bad.craft).toMatchObject({ status: "fail", attempts: 1 + CRAFT_RETRIES, readText: "Unraveling" });
+    expect(bad.costUsd).toBeCloseTo(0.011 * (1 + CRAFT_RETRIES));
+    expect(inserted.find((row) => row.brief.title === "Good")).toMatchObject({ status: "working", dropReason: null });
+    // The judge only ever saw the survivor.
+    const scoreInput = (deps.scoreLine as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(scoreInput.concepts.map((row: ConceptRow) => row.number)).toEqual([500]);
+    expect(scored).toHaveLength(1);
+    expect(finished[0]).toMatchObject({ status: "done", error: "1 dropped for spelling" });
+    // Passes spend = every lettering read + the judge call.
+    expect((finished[0] as { passesCostUsd: number }).passesCostUsd).toBeCloseTo(0.001 * (2 + CRAFT_RETRIES) + 0.003);
+  });
+
+  it("score pass: one judge call per line, text only, stored per concept; a 'new:' format becomes a proposal", async () => {
+    const { deps, inserted, scored } = fakeDeps();
+    (deps.writeBriefs as ReturnType<typeof vi.fn>).mockResolvedValue({
+      family: "Stars",
+      briefs: [{ ...brief, title: "Horoscope", tags: [], format: "new:Pet horoscope" }],
+      costUsd: 0.004,
+      model: "claude",
+    });
+    await processFeedbackLine(line({ requestedCount: 1 }), deps);
+    expect(deps.store.insertFormats).toHaveBeenCalledWith([expect.objectContaining({ slug: "pet-horoscope", name: "Pet horoscope", status: "proposed", origin: "board" })]);
+    expect(inserted[0].formatId).toBe("fmt-new-0");
+    expect(deps.scoreLine).toHaveBeenCalledTimes(1);
+    const input = (deps.scoreLine as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    // Text only: no image bytes, no data URLs reach the judge.
+    expect(JSON.stringify(input)).not.toMatch(/base64|data:image|\\u0089PNG/);
+    expect(input.existing).toEqual([{ number: 107, title: "Bed edge", exactWords: "" }]);
+    expect(scored[0]).toMatchObject({ id: "c500", score: 72, why: "Built on a format that sells." });
+  });
+
+  it("structured prompt shape reaches every render and turns the positive-only rule on for the writer", async () => {
+    const { deps } = fakeDeps({ promptShapeFor: vi.fn(async () => "structured" as const) });
+    await processFeedbackLine(line({ requestedCount: 2 }), deps);
+    for (const call of (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls) expect(call[0].promptShape).toBe("structured");
+    expect((deps.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0].positiveOnly).toBe(true);
+    const { deps: house } = fakeDeps();
+    await processFeedbackLine(line({ requestedCount: 1 }), house);
+    expect((house.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls[0][0].promptShape).toBe("house");
+    expect((house.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0].positiveOnly).toBe(false);
   });
 
   it("range: children of the target, same family, no new family", async () => {
