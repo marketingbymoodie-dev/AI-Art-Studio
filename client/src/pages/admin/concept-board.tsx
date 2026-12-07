@@ -18,69 +18,16 @@ import {
   conceptNumbersLabel,
   formatCents,
   parseFeedbackLine,
-  type ConceptBoardBrief,
-  type ConceptBoardFeedbackStatus,
   type ConceptBoardLever,
+  type ConceptBoardPromptShape,
   type ConceptBoardQuality,
-  type ConceptBoardSendStatus,
-  type ConceptBoardSettingsView,
-  type ConceptBoardStatus,
 } from "@shared/conceptBoard";
-
-type Family = { id: string; name: string; feedbackId: string | null; createdAt: string };
-
-type Concept = {
-  id: string;
-  number: number;
-  familyId: string;
-  parentId: string | null;
-  feedbackId: string | null;
-  status: ConceptBoardStatus;
-  brief: ConceptBoardBrief;
-  tags: string[];
-  thumbUrl: string | null;
-  model: string;
-  quality: string;
-  transparent: boolean;
-  costUsd: number | null;
-  durationMs: number | null;
-  viewedAt: string | null;
-  sendStatus: ConceptBoardSendStatus | null;
-  sendError: string | null;
-  candidateId: string | null;
-  studioPath: string | null;
-  sentAt: string | null;
-  createdAt: string;
-};
-
-type FeedbackLine = {
-  id: string;
-  text: string;
-  lever: ConceptBoardLever;
-  targets: number[];
-  requestedCount: number;
-  seedCandidateIds: string[];
-  referenceUrl: string | null;
-  styleTraits: string | null;
-  status: ConceptBoardFeedbackStatus;
-  cancelRequested: boolean;
-  error: string;
-  producedNumbers: number[];
-  familyId: string | null;
-  writerCostUsd: number | null;
-  startedAt: string | null;
-  finishedAt: string | null;
-  createdAt: string;
-};
-
-type BoardState = {
-  settings: ConceptBoardSettingsView;
-  spend: { thumbnailsUsd: number; writerUsd: number; count: number };
-  queueActive: boolean;
-  families: Family[];
-  concepts: Concept[];
-  feedback: FeedbackLine[];
-};
+import { MicButton } from "./concept-board-parts/MicButton";
+import { ResearchPanel } from "./concept-board-parts/ResearchPanel";
+import { FormatsPanel } from "./concept-board-parts/FormatsPanel";
+import { TestFirstView } from "./concept-board-parts/TestFirstView";
+import { ScoreBadge, ScoreDetail } from "./concept-board-parts/ScoreBits";
+import { STATE_KEY, readJson, usd, type BoardState, type Concept, type Format } from "./concept-board-parts/types";
 
 type Seed = {
   id: string;
@@ -105,12 +52,11 @@ type TasteRule = {
   createdAt: string;
 };
 
-type View = "board" | "approved" | "duds" | "sent" | "progress";
+type View = "board" | "test" | "approved" | "duds" | "sent" | "progress";
 type Layout = "grid" | "tree";
 type Freshness = "all" | "new" | "untouched";
 type GallerySize = "s" | "m" | "l";
 
-const STATE_KEY = ["/api/platform/concept-board/state"];
 const SEEDS_KEY = ["/api/platform/concept-board/seeds"];
 const TASTE_KEY = ["/api/platform/concept-board/taste"];
 /** Signed thumb URLs last 6h; keep the first one we saw per concept so polls don't re-download. */
@@ -125,17 +71,6 @@ function cachedThumb(concept: Concept): string | null {
     return concept.thumbUrl;
   }
   return hit?.url ?? null;
-}
-
-async function readJson<T>(res: Response): Promise<T> {
-  const text = await res.text();
-  if (!res.ok) throw new Error(parseApiErrorMessage(`${res.status}: ${text}`));
-  return (text ? JSON.parse(text) : {}) as T;
-}
-
-function usd(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "—";
-  return value < 0.1 ? `${(value * 100).toFixed(1)}c` : `$${value.toFixed(2)}`;
 }
 
 function leverLabel(lever: ConceptBoardLever): string {
@@ -164,6 +99,9 @@ export default function ConceptBoardPage() {
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [focusFamily, setFocusFamily] = useState<string | null>(null);
   const [tasteOpen, setTasteOpen] = useState(false);
+  const [researchOpen, setResearchOpen] = useState(false);
+  const [formatsOpen, setFormatsOpen] = useState(false);
+  const [interim, setInterim] = useState("");
   const [ruleText, setRuleText] = useState("");
   const viewedSent = useRef<Set<string>>(new Set());
   const familyRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -210,7 +148,7 @@ export default function ConceptBoardPage() {
   });
 
   const saveSettings = useMutation({
-    mutationFn: async (patch: { model?: string | null; quality?: ConceptBoardQuality | null }) =>
+    mutationFn: async (patch: { model?: string | null; quality?: ConceptBoardQuality | null; promptShape?: ConceptBoardPromptShape }) =>
       readJson(await apiFetch("/api/platform/concept-board/settings", { method: "POST", body: JSON.stringify(patch) })),
     onSuccess: () => { setNotice(""); void refresh(); },
     onError: fail,
@@ -256,8 +194,12 @@ export default function ConceptBoardPage() {
   });
 
   const data = state.data;
-  const concepts = data?.concepts ?? [];
+  // Dropped rows (failed lettering check) are board-made, not verdicts: hidden everywhere except the log count.
+  const allConcepts = data?.concepts ?? [];
+  const concepts = useMemo(() => allConcepts.filter((row) => row.status !== "dropped"), [allConcepts]);
+  const droppedCount = allConcepts.length - concepts.length;
   const families = data?.families ?? [];
+  const formats: Format[] = data?.formats ?? [];
   const settings = data?.settings;
 
   // Mark fresh thumbnails as viewed once they have been on screen for a bit.
@@ -287,6 +229,7 @@ export default function ConceptBoardPage() {
   const duds = concepts.filter((row) => row.status === "dud");
   const sent = concepts.filter((row) => row.status === "sent" || row.sendStatus === "queued" || row.sendStatus === "running");
   const inProgress = concepts.filter((row) => row.status === "working");
+  const testFirstCount = concepts.filter((row) => row.score != null && (row.status === "working" || row.status === "approved") && !(row.rights?.flag && !row.rights.clearedAt) && row.saying !== "filler").length;
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
     for (const row of concepts) for (const tag of row.tags) counts.set(tag, (counts.get(tag) || 0) + 1);
@@ -342,7 +285,7 @@ export default function ConceptBoardPage() {
           </div>
           {data ? (
             <p className="text-sm" data-testid="concept-board-spend">
-              {data.spend.count} thumbnails · {usd(data.spend.thumbnailsUsd)} on images · {usd(data.spend.writerUsd)} on writing (actual)
+              {data.spend.count} thumbnails{droppedCount ? ` (${droppedCount} dropped)` : ""} · {usd(data.spend.thumbnailsUsd)} on images · {usd(data.spend.writerUsd)} on writing · {usd(data.spend.passesUsd)} on checks and scoring · {usd(data.spend.researchUsd)} on research (actual)
             </p>
           ) : null}
         </div>
@@ -388,6 +331,18 @@ export default function ConceptBoardPage() {
               <span className="text-muted-foreground">
                 {activeEstimate != null ? `${formatCents(activeEstimate)} per thumbnail (estimate; the spend counter above is actual)` : "No price known for this model — actual cost still recorded per thumbnail"}
               </span>
+              <label title="House = the shared Petposterous prompt (unchanged). Structured = a board-only five-line prompt with positive-only briefs and the exact-text line. Thumbnails only; the premium send path is untouched.">
+                Prompt{" "}
+                <select
+                  className="ml-1 rounded-md border bg-background px-2 py-1"
+                  value={settings.promptShape}
+                  onChange={(event) => saveSettings.mutate({ promptShape: event.target.value as ConceptBoardPromptShape })}
+                  data-testid="concept-board-prompt-shape"
+                >
+                  <option value="house">house</option>
+                  <option value="structured">structured (positive-only)</option>
+                </select>
+              </label>
             </div>
             <p className="text-xs text-muted-foreground">
               Model {settings.modelSource === "board" ? "chosen on this board" : settings.modelSource === "env" ? "from CONCEPT_BOARD_IMAGE_MODEL" : "not set"},
@@ -419,6 +374,7 @@ export default function ConceptBoardPage() {
               maxLength={600}
               data-testid="concept-board-input"
             />
+            <MicButton value={text} onCommit={setText} onInterim={setInterim} disabled={submit.isPending} />
             <Button type="submit" disabled={!text.trim() || !canGenerate || submit.isPending} data-testid="concept-board-submit">
               Go
             </Button>
@@ -428,7 +384,18 @@ export default function ConceptBoardPage() {
             <Button type="button" variant="outline" onClick={() => setTasteOpen((open) => !open)}>
               Taste
             </Button>
+            <Button type="button" variant="outline" onClick={() => setResearchOpen((open) => !open)} data-testid="concept-board-research-toggle">
+              Research{data?.sources.some((row) => row.status === "proposed") ? " •" : ""}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setFormatsOpen((open) => !open)} data-testid="concept-board-formats-toggle">
+              Formats{formats.some((row) => row.status === "proposed") ? " •" : ""}
+            </Button>
           </form>
+          {interim ? (
+            <p className="text-xs italic text-muted-foreground" data-testid="concept-board-interim" aria-live="polite">
+              hearing: “{interim}” — press Go when it reads right
+            </p>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             <Input
               value={referenceUrl}
@@ -512,6 +479,9 @@ export default function ConceptBoardPage() {
             </div>
           ) : null}
 
+          {researchOpen && data ? <ResearchPanel sources={data.sources} runs={data.researchRuns} onNotice={setNotice} /> : null}
+          {formatsOpen && data ? <FormatsPanel formats={formats} onNotice={setNotice} /> : null}
+
           {activeLines.length ? (
             <ul className="space-y-1 text-sm" data-testid="concept-board-queue">
               {activeLines.map((line) => (
@@ -529,9 +499,9 @@ export default function ConceptBoardPage() {
         </section>
 
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          {(["board", "progress", "approved", "duds", "sent"] as View[]).map((item) => {
-            const count = item === "board" ? concepts.length : item === "progress" ? inProgress.length : item === "approved" ? approved.length : item === "duds" ? duds.length : sent.length;
-            const label = item === "board" ? "Board" : item === "progress" ? "Still in progress" : item === "approved" ? "Approved" : item === "duds" ? "Duds" : "Sent";
+          {(["board", "test", "progress", "approved", "duds", "sent"] as View[]).map((item) => {
+            const count = item === "board" ? concepts.length : item === "test" ? testFirstCount : item === "progress" ? inProgress.length : item === "approved" ? approved.length : item === "duds" ? duds.length : sent.length;
+            const label = item === "board" ? "Board" : item === "test" ? "Test these first" : item === "progress" ? "Still in progress" : item === "approved" ? "Approved" : item === "duds" ? "Duds" : "Sent";
             return (
               <Button key={item} type="button" size="sm" variant={view === item ? "default" : "outline"} onClick={() => setView(item)} data-testid={`concept-board-view-${item}`}>
                 {label} ({count})
@@ -652,6 +622,17 @@ export default function ConceptBoardPage() {
           )
         ) : null}
 
+        {view === "test" ? (
+          <TestFirstView
+            concepts={concepts}
+            formats={formats}
+            thumbFor={cachedThumb}
+            onPreview={setPreview}
+            onApprove={(row) => setStatus.mutate({ ids: [row.id], status: row.status === "approved" ? "working" : "approved" })}
+            onNotice={setNotice}
+          />
+        ) : null}
+
         {view === "approved" ? (
           <section className="space-y-2" data-testid="concept-board-approved">
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -719,6 +700,7 @@ export default function ConceptBoardPage() {
                 <th className="p-1">Produced</th>
                 <th className="p-1">Status</th>
                 <th className="p-1">Writer</th>
+                <th className="p-1" title="Lettering checks + score pass">Checks</th>
               </tr>
             </thead>
             <tbody>
@@ -739,6 +721,7 @@ export default function ConceptBoardPage() {
                   </td>
                   <td className="p-1">{line.status}{line.error ? ` — ${line.error}` : ""}</td>
                   <td className="p-1">{usd(line.writerCostUsd)}</td>
+                  <td className="p-1">{usd(line.passesCostUsd)}</td>
                 </tr>
               ))}
             </tbody>
@@ -748,6 +731,7 @@ export default function ConceptBoardPage() {
         {preview ? (
           <ConceptPreview
             concept={preview}
+            formats={formats}
             crumbs={crumbs(preview)}
             parent={preview.parentId ? byId.get(preview.parentId) ?? null : null}
             siblings={(byFamily.get(preview.familyId) || []).filter((row) => row.id !== preview.id).slice(0, 12)}
@@ -790,6 +774,7 @@ function ConceptCard(props: {
         {concept.status === "sent" ? <span className="absolute bottom-1 left-1 rounded bg-sky-600 px-1 text-white">sent</span> : null}
         {sending ? <span className="absolute bottom-1 left-1 rounded bg-sky-600/80 px-1 text-white">sending…</span> : null}
         {concept.sendStatus === "failed" ? <span className="absolute bottom-1 left-1 rounded bg-red-600 px-1 text-white" title={concept.sendError || ""}>send failed</span> : null}
+        <ScoreBadge concept={concept} />
       </button>
       <div className="flex items-center gap-1 p-1">
         {props.onTick ? (
@@ -821,6 +806,7 @@ function ConceptCard(props: {
 
 function ConceptPreview(props: {
   concept: Concept;
+  formats: Format[];
   crumbs: string;
   parent: Concept | null;
   siblings: Concept[];
@@ -864,6 +850,7 @@ function ConceptPreview(props: {
             {concept.brief.species} · {concept.brief.humor} · {concept.brief.look} · {concept.brief.garment} garment
           </p>
           {concept.tags.length ? <p className="text-xs text-muted-foreground">{concept.tags.join(" · ")}</p> : null}
+          <ScoreDetail concept={concept} formats={props.formats} />
           <p className="text-xs text-muted-foreground">
             {concept.model} · {concept.quality} · {concept.transparent ? "transparent" : "opaque"} · {usd(concept.costUsd)} actual · {concept.durationMs ? `${Math.round(concept.durationMs / 1000)}s` : ""}
           </p>
