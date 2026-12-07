@@ -16,7 +16,32 @@ export type ConceptEngineUsage = {
   output_tokens?: number;
   cache_creation_input_tokens?: number;
   cache_read_input_tokens?: number;
+  /** Present when a server tool (web search) ran. */
+  server_tool_use?: { web_search_requests?: number };
 };
+
+/**
+ * Anthropic server tool definitions (only web search is used). `allowed_domains`
+ * is the hard allowlist: the model can only ever fetch results from these hosts.
+ */
+export type ConceptEngineTool = {
+  type: "web_search_20250305";
+  name: "web_search";
+  max_uses?: number;
+  allowed_domains?: string[];
+};
+
+/** Sum of per-call usage across a pause_turn continuation. */
+function addUsage(into: ConceptEngineUsage, more: ConceptEngineUsage | undefined): ConceptEngineUsage {
+  if (!more) return into;
+  into.input_tokens = (into.input_tokens || 0) + (more.input_tokens || 0);
+  into.output_tokens = (into.output_tokens || 0) + (more.output_tokens || 0);
+  into.cache_creation_input_tokens = (into.cache_creation_input_tokens || 0) + (more.cache_creation_input_tokens || 0);
+  into.cache_read_input_tokens = (into.cache_read_input_tokens || 0) + (more.cache_read_input_tokens || 0);
+  const searches = (into.server_tool_use?.web_search_requests || 0) + (more.server_tool_use?.web_search_requests || 0);
+  if (searches > 0 || into.server_tool_use || more.server_tool_use) into.server_tool_use = { web_search_requests: searches };
+  return into;
+}
 
 let lastConceptEngineUsage: { model: string; usage: ConceptEngineUsage } | null = null;
 
@@ -90,7 +115,11 @@ export type ConceptEngine<TOption> = {
   system: string;
   maxTokens: number;
   parse(raw: unknown): TOption[] | null;
+  /** Server tools. When set, a `pause_turn` stop is continued (up to 4 rounds) before parsing. */
+  tools?: ConceptEngineTool[];
 };
+
+const MAX_PAUSE_TURNS = 4;
 
 export type ConceptStage = "fetch" | "json-parse" | "validation";
 
@@ -116,48 +145,61 @@ export async function runConceptEngine<TOption>(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let quoteStage: ConceptStage = "fetch";
   try {
-    const res = await fetch(ANTHROPIC_MESSAGES_URL, {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": key,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: anthropicQuotesModel(),
-        max_tokens: engine.maxTokens,
-        system: engine.system,
-        messages: [{ role: "user", content: userMessage }],
-      }),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      const safeBody = redactAnthropicSecrets(body);
-      console.warn(`${engine.logTag} Anthropic`, res.status, safeBody.slice(0, 400));
-      throw Object.assign(new Error(`${engine.noun} is unavailable`), {
-        status: 502,
-        quoteStage: "fetch",
-        ...summarizeAnthropicError(res.status, safeBody),
+    type Block = { type?: string; text?: string } & Record<string, unknown>;
+    type Reply = { content?: Array<Block | null>; usage?: ConceptEngineUsage; stop_reason?: string };
+    const messages: Array<{ role: "user" | "assistant"; content: unknown }> = [{ role: "user", content: userMessage }];
+    const totalUsage: ConceptEngineUsage = {};
+    let json: Reply = {};
+    // Server tools may stop with `pause_turn` mid-search; the whole assistant turn
+    // is echoed back and the same request continues. Tools are the same every round.
+    for (let round = 0; round < MAX_PAUSE_TURNS; round++) {
+      quoteStage = "fetch";
+      const res = await fetch(ANTHROPIC_MESSAGES_URL, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": key,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+          model: anthropicQuotesModel(),
+          max_tokens: engine.maxTokens,
+          system: engine.system,
+          messages,
+          ...(engine.tools && engine.tools.length ? { tools: engine.tools } : {}),
+        }),
       });
-    }
-    quoteStage = "json-parse";
-    let json: { content?: Array<{ type?: string; text?: string } | null>; usage?: ConceptEngineUsage };
-    try {
-      json = (await res.json()) as typeof json;
-      lastConceptEngineUsage = { model: anthropicQuotesModel(), usage: json.usage || {} };
-    } catch (parseErr: any) {
-      console.warn(`${engine.logTag} json-parse`, parseErr?.message || parseErr);
-      throw Object.assign(new Error("Anthropic response was not JSON"), {
-        status: 502,
-        quoteStage: "json-parse",
-        quoteDetail: redactAnthropicSecrets(String(parseErr?.message || "")).slice(0, 300),
-      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        const safeBody = redactAnthropicSecrets(body);
+        console.warn(`${engine.logTag} Anthropic`, res.status, safeBody.slice(0, 400));
+        throw Object.assign(new Error(`${engine.noun} is unavailable`), {
+          status: 502,
+          quoteStage: "fetch",
+          ...summarizeAnthropicError(res.status, safeBody),
+        });
+      }
+      quoteStage = "json-parse";
+      try {
+        json = (await res.json()) as Reply;
+        addUsage(totalUsage, json.usage);
+        lastConceptEngineUsage = { model: anthropicQuotesModel(), usage: totalUsage };
+      } catch (parseErr: any) {
+        console.warn(`${engine.logTag} json-parse`, parseErr?.message || parseErr);
+        throw Object.assign(new Error("Anthropic response was not JSON"), {
+          status: 502,
+          quoteStage: "json-parse",
+          quoteDetail: redactAnthropicSecrets(String(parseErr?.message || "")).slice(0, 300),
+        });
+      }
+      if (json.stop_reason !== "pause_turn" || !engine.tools?.length) break;
+      messages.push({ role: "assistant", content: Array.isArray(json.content) ? json.content : [] });
     }
     const blocks = Array.isArray(json.content) ? json.content : [];
     const text = blocks
       .filter((b) => b && b.type === "text" && b.text)
-      .map((b) => b.text)
+      .map((b) => b!.text)
       .join("\n")
       .trim();
     quoteStage = "validation";
