@@ -107,7 +107,19 @@ export function ResearchPanel(props: { sources: Source[]; runs: ResearchRun[]; o
             <ul className="space-y-1">
               {rows.map((row) => (
                 <li key={row.id} className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono">{row.domain}</span>
+                  {status === "removed" ? (
+                    <span className="font-mono">{row.domain}</span>
+                  ) : (
+                    <a
+                      href={`https://${row.domain}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono underline"
+                      data-testid={`concept-board-source-link-${row.domain}`}
+                    >
+                      {row.domain}
+                    </a>
+                  )}
                   {row.label ? <span>{row.label}</span> : null}
                   {row.reason ? <span className="text-muted-foreground">{row.reason}</span> : null}
                   <span className="text-muted-foreground">{row.addedBy === "operator" ? "yours" : "proposed by the board"}</span>
