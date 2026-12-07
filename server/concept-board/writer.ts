@@ -6,6 +6,7 @@
 import {
   CONCEPT_BOARD_ASPECT,
   CONCEPT_BOARD_MAX_PER_LINE,
+  negativePhrasing,
   type ConceptBoardBrief,
   type ConceptBoardLever,
 } from "@shared/conceptBoard";
@@ -43,11 +44,19 @@ export type WriterInput = {
   tasteMarkdown: string;
   /** Style traits only, from a reference URL. Never content. */
   styleTraits?: string | null;
+  /** Format menu (slug: name — description, track record). Empty = no format field required. */
+  formatMenu?: string;
+  /** Patterns-only research grounding (recurring subjects, buyer sayings). */
+  research?: string;
+  /** Rewrite concepts that use banned negative phrasing (one retry); leftovers are tagged. */
+  positiveOnly?: boolean;
 };
+
+export type WrittenBrief = ConceptBoardBrief & { tags: string[]; format: string | null };
 
 export type WriterOutput = {
   family: string;
-  briefs: Array<ConceptBoardBrief & { tags: string[] }>;
+  briefs: WrittenBrief[];
   costUsd: number | null;
   model: string;
 };
@@ -56,7 +65,7 @@ function clip(value: unknown, max: number): string {
   return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-function normaliseBrief(raw: unknown, fallback: Partial<ConceptBoardBrief>): (ConceptBoardBrief & { tags: string[] }) | null {
+function normaliseBrief(raw: unknown, fallback: Partial<ConceptBoardBrief>): WrittenBrief | null {
   if (!raw || typeof raw !== "object") return null;
   const row = raw as Record<string, unknown>;
   const concept = clip(row.concept, 420);
@@ -80,6 +89,7 @@ function normaliseBrief(raw: unknown, fallback: Partial<ConceptBoardBrief>): (Co
     garment,
     aspect: CONCEPT_BOARD_ASPECT,
     tags,
+    format: clip(row.format, 60) || null,
   };
 }
 
@@ -100,13 +110,81 @@ export function buildWriterSystem(input: WriterInput): string {
     "The joke is always ours. Reference material, when given, supplies STYLE TRAITS ONLY (palette, line weight, layout, texture, finish). Never reuse another brand's subject, scene, joke, wording or character.",
     leverRule,
     input.tasteMarkdown.trim() ? `HOUSE RULES (always obey):\n${input.tasteMarkdown.trim()}` : "",
+    input.formatMenu?.trim()
+      ? `JOKE FORMATS (file every brief under one; spread the set across formats with a track record, with at most a third in formats that have none):\n${input.formatMenu.trim()}\nformat: the slug. If no slug fits, give a short new format name prefixed "new:" (e.g. "new:pet horoscope").`
+      : "",
+    input.research?.trim()
+      ? `NICHE RESEARCH (patterns only — what sells and how buyers talk; never a competitor's design):\n${input.research.trim()}\nLean on recurring subjects. When words are used, prefer something owners really say over invented shirt-speak.`
+      : "",
     `Allowed humor ids:\n${humours}`,
     `Allowed look ids:\n${looks}`,
     "exactWords: the lettering on the design, 6 words or fewer, or an empty string when the picture carries the joke (prefer empty).",
     "garment: \"dark\" or \"light\" — the shirt the art must read on.",
     "tags: 2–5 short lowercase tags prefixed style:, theme: or joke: (e.g. \"style:deadpan\", \"theme:bed\", \"joke:territory\").",
-    `Return only {"family": string, "briefs": [{"title": string, "concept": string, "species": string, "humor": string, "look": string, "exactWords": string, "garment": "dark"|"light", "tags": string[]}]} with exactly ${input.count} briefs. concept is 1–3 sentences describing the scene and the visual punchline.`,
+    input.positiveOnly
+      ? "concept is written POSITIVELY: say what IS in the scene. The words do not, don't, never, avoid, without and must not are banned — describe the presence of things, not absences (write \"the bed is empty\", not \"no one is on the bed\")."
+      : "",
+    `Return only {"family": string, "briefs": [{"title": string, "concept": string, "species": string, "humor": string, "look": string, "exactWords": string, "garment": "dark"|"light", "tags": string[]${input.formatMenu?.trim() ? ', "format": string' : ""}}]} with exactly ${input.count} briefs. concept is 1–3 sentences describing the scene and the visual punchline.`,
   ].filter(Boolean).join("\n\n");
+}
+
+const REWRITE_ENGINE: ConceptEngine<{ index: number; concept: string }> = {
+  id: "concept-board-positive-rewrite",
+  logTag: "[concept-board-writer:positive]",
+  noun: "Brief writer",
+  system: [
+    "You rewrite design-brief sentences so they only describe what IS in the scene. Return JSON only: {\"rewrites\": [{\"index\": int, \"concept\": string}]}.",
+    "Keep the subject, joke and layout identical. Replace every absence with a presence (\"no moon\" → \"a clear night sky\"; \"the dog doesn't move\" → \"the dog lies still\").",
+    "Banned words: do not, don't, never, avoid, without, must not. 1–3 sentences each.",
+  ].join("\n"),
+  maxTokens: 2000,
+  parse(raw) {
+    const list = (raw as { rewrites?: unknown })?.rewrites;
+    if (!Array.isArray(list)) return null;
+    const rows = list
+      .map((item) => ({ index: Math.round(Number((item as { index?: unknown })?.index)), concept: clip((item as { concept?: unknown })?.concept, 420) }))
+      .filter((row) => Number.isFinite(row.index) && row.concept);
+    return rows.length ? rows : null;
+  },
+};
+
+/**
+ * Positive-only lint on `concept` (not on exactWords — lettering is whatever the
+ * operator wants). One rewrite call for the offending briefs; anything still
+ * negative is tagged lint:negative so the operator can see it.
+ */
+export async function lintPositive(
+  briefs: WrittenBrief[],
+  run: typeof runConceptEngine = runConceptEngine,
+): Promise<{ briefs: WrittenBrief[]; costUsd: number | null; rewritten: number; tagged: number }> {
+  const offending = briefs.map((brief, index) => ({ brief, index })).filter(({ brief }) => negativePhrasing(brief.concept).length);
+  if (!offending.length) return { briefs, costUsd: null, rewritten: 0, tagged: 0 };
+  let costUsd: number | null = null;
+  let rewrites: Array<{ index: number; concept: string }> = [];
+  try {
+    rewrites = await run(
+      REWRITE_ENGINE,
+      offending.map(({ brief, index }) => `${index}: ${brief.concept}`).join("\n"),
+      WRITER_TIMEOUT_MS,
+    );
+    const usage = takeConceptEngineUsage();
+    costUsd = usage ? catalogueDraftCostUsd(usage.usage, usage.model) : null;
+  } catch {
+    rewrites = [];
+  }
+  let rewritten = 0;
+  let tagged = 0;
+  const out = briefs.map((brief, index) => {
+    if (!offending.some((row) => row.index === index)) return brief;
+    const rewrite = rewrites.find((row) => row.index === index);
+    if (rewrite && !negativePhrasing(rewrite.concept).length) {
+      rewritten += 1;
+      return { ...brief, concept: rewrite.concept };
+    }
+    tagged += 1;
+    return { ...brief, tags: Array.from(new Set([...brief.tags, "lint:negative"])) };
+  });
+  return { briefs: out, costUsd, rewritten, tagged };
 }
 
 export function buildWriterUser(input: WriterInput): string {
@@ -136,7 +214,7 @@ export async function writeBriefs(input: WriterInput): Promise<WriterOutput> {
   const fallback: Partial<ConceptBoardBrief> = target
     ? { humor: target.brief.humor, look: target.brief.look, garment: target.brief.garment, species: target.brief.species }
     : {};
-  const engine: ConceptEngine<{ family: string; briefs: Array<ConceptBoardBrief & { tags: string[] }> }> = {
+  const engine: ConceptEngine<{ family: string; briefs: WrittenBrief[] }> = {
     id: "concept-board-writer",
     logTag: "[concept-board-writer]",
     noun: "Brief writer",
@@ -154,6 +232,12 @@ export async function writeBriefs(input: WriterInput): Promise<WriterOutput> {
   };
   const [result] = await runConceptEngine(engine, buildWriterUser(input), WRITER_TIMEOUT_MS);
   const usage = takeConceptEngineUsage();
-  const costUsd = usage ? catalogueDraftCostUsd(usage.usage, usage.model) : null;
-  return { family: result.family, briefs: result.briefs, costUsd, model: usage?.model || "" };
+  let costUsd = usage ? catalogueDraftCostUsd(usage.usage, usage.model) : null;
+  let briefs = result.briefs;
+  if (input.positiveOnly) {
+    const linted = await lintPositive(briefs);
+    briefs = linted.briefs;
+    if (linted.costUsd != null) costUsd = (costUsd ?? 0) + linted.costUsd;
+  }
+  return { family: result.family, briefs, costUsd, model: usage?.model || "" };
 }
