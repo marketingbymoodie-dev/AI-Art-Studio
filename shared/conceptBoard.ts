@@ -16,7 +16,8 @@ export const CONCEPT_BOARD_THUMB_PX = 512;
 export type ConceptBoardQuality = "low" | "medium" | "high";
 export const CONCEPT_BOARD_QUALITIES: ConceptBoardQuality[] = ["low", "medium", "high"];
 
-export type ConceptBoardStatus = "working" | "approved" | "dud" | "sent";
+/** `dropped` is board-made (a failed craft check), never an operator verdict. */
+export type ConceptBoardStatus = "working" | "approved" | "dud" | "sent" | "dropped";
 export type ConceptBoardSendStatus = "queued" | "running" | "sent" | "failed";
 export type ConceptBoardFeedbackStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 export type ConceptBoardLever = "new" | "edit" | "range";
@@ -45,11 +46,15 @@ export type ConceptBoardBrief = {
   aspect: string;
 };
 
+/** `house` = the shared Petposterous apparel prompt; `structured` = the five-line board prompt. */
+export type ConceptBoardPromptShape = "house" | "structured";
+
 export type ConceptBoardSettingsView = {
   brand: string;
   brandLabel: string;
   model: string | null;
   quality: ConceptBoardQuality;
+  promptShape: ConceptBoardPromptShape;
   /** Where the active model came from. */
   modelSource: "board" | "env" | "none";
   qualitySource: "board" | "env" | "default";
@@ -227,6 +232,266 @@ export function conceptBoardBrandLabel(shop: string | null | undefined): string 
   const domain = String(shop || "").toLowerCase();
   if (domain.startsWith("h7epay-gh") || domain.startsWith("petstage")) return "petposterous";
   return domain.replace(/\.myshopify\.com$/, "") || "brand";
+}
+
+// ── Phase 2: formats, hit rate, lettering, prompt lint, scoring ──────────────
+
+export type ConceptBoardSourceKind = "competitor" | "market" | "buyer_language";
+export type ConceptBoardSourceStatus = "proposed" | "approved" | "removed";
+export type ConceptBoardResearchKind = ConceptBoardSourceKind;
+/** format_observation / subject_observation come from competitor + market sources; saying / story from buyer language. */
+export type ConceptBoardRecordKind = "format_observation" | "subject_observation" | "saying" | "story";
+
+export type ConceptBoardFormatStatus = "active" | "proposed" | "merged";
+
+/** The starting taxonomy. Operators rename, merge and add; the writer proposes new names. */
+export const STARTER_FORMATS: Array<{ slug: string; name: string; description: string }> = [
+  { slug: "fake-one-star-review", name: "Fake one-star review", description: "A pet or situation reviewed one star, with a deadpan complaint." },
+  { slug: "deadpan-single-pet-line", name: "Deadpan single-pet line", description: "One pet, one flat line of text that states the obvious truth." },
+  { slug: "pet-scheming-freeze-frame", name: "Pet-scheming freeze-frame", description: "The moment a plan is caught mid-execution; the picture carries the joke." },
+  { slug: "negotiation-caption", name: "Negotiation caption", description: "A pet and a person mid-bargain; the caption is the pet's terms." },
+  { slug: "fake-product-label", name: "Fake product label", description: "Packaging, warning label or spec sheet for a pet behaviour." },
+  { slug: "identity-statement", name: "Identity statement", description: "Words first: who the wearer is in the pet's eyes." },
+  { slug: "wordless-scene", name: "Wordless scene", description: "No text. One readable scene with a visual punchline." },
+];
+
+export function formatSlug(name: string): string {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+}
+
+/** Own-data weight: w = n_own / (n_own + K). Zero own designs → pure niche prior. */
+export const HIT_RATE_K = 10;
+/** Neutral points when a format has no track record anywhere (unknown, not bad). */
+export const FORMAT_NEUTRAL_POINTS = 15;
+export const FORMAT_MAX_POINTS = 30;
+
+export type FormatHitRate = {
+  formatId: string;
+  /** Best-sellers seen in this format across approved research runs. */
+  nicheHits: number;
+  /** All best-sellers observed (the denominator for every format). */
+  nicheObserved: number;
+  nicheRate: number | null;
+  /** Own published designs in this format (board concepts that were sent and listed). */
+  ownMade: number;
+  /** Of those, how many have at least one sale. */
+  ownHits: number;
+  ownRate: number | null;
+  /** Operator verdicts on board concepts in this format: approved+sent over approved+sent+dud. */
+  approvalRate: number | null;
+  approvalCount: number;
+  /** Weight on own data, 0..1. */
+  blendWeight: number;
+  blendedRate: number | null;
+};
+
+/** Laplace-smoothed share of observed best-sellers. Null when nothing was observed. */
+export function nicheHitRate(hits: number, observed: number, formatCount: number): number | null {
+  if (observed <= 0) return null;
+  return (hits + 1) / (observed + Math.max(1, formatCount));
+}
+
+export function blendWeight(ownMade: number, k: number = HIT_RATE_K): number {
+  if (ownMade <= 0) return 0;
+  return ownMade / (ownMade + k);
+}
+
+/** blended = w·own + (1−w)·niche. Whichever side is missing yields to the other. */
+export function blendHitRate(args: { nicheRate: number | null; ownRate: number | null; ownMade: number; k?: number }): { weight: number; rate: number | null } {
+  const weight = blendWeight(args.ownMade, args.k);
+  if (args.ownRate == null && args.nicheRate == null) return { weight, rate: null };
+  if (args.ownRate == null) return { weight, rate: args.nicheRate };
+  if (args.nicheRate == null) return { weight, rate: args.ownRate };
+  return { weight, rate: weight * args.ownRate + (1 - weight) * args.nicheRate };
+}
+
+/**
+ * Format track record, 0–30. One hit counts at a third of its rate, two at two
+ * thirds. The best format earns 30; others earn their share. No evidence at all
+ * (no observations, no own designs) is unknown, not bad: the neutral 15.
+ */
+export function formatTrackPoints(rows: FormatHitRate[]): Map<string, number> {
+  const adjusted = new Map<string, number | null>();
+  for (const row of rows) {
+    const hits = row.nicheHits + row.ownHits;
+    const known = row.nicheObserved > 0 || row.ownMade > 0;
+    if (!known || row.blendedRate == null) {
+      adjusted.set(row.formatId, null);
+      continue;
+    }
+    const factor = hits >= 3 ? 1 : hits === 2 ? 2 / 3 : hits === 1 ? 1 / 3 : 0;
+    adjusted.set(row.formatId, row.blendedRate * factor);
+  }
+  const best = Math.max(0, ...Array.from(adjusted.values()).map((value) => value ?? 0));
+  const out = new Map<string, number>();
+  for (const [id, value] of Array.from(adjusted.entries())) {
+    if (value == null) out.set(id, FORMAT_NEUTRAL_POINTS);
+    else if (best <= 0) out.set(id, FORMAT_NEUTRAL_POINTS);
+    else out.set(id, Math.round((FORMAT_MAX_POINTS * value) / best));
+  }
+  return out;
+}
+
+// ── Lettering (craft check) ──────────────────────────────────────────────────
+
+/** Case, quote style and dash variants are display choices; everything else must match. */
+export function normaliseLettering(text: string): string[] {
+  return String(text || "")
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/\s*\/\s*/g, " ")
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => word.replace(/^[^a-z0-9'&$%!?.-]+|[^a-z0-9'&$%!?.-]+$/g, ""))
+    .map((word) => word.replace(/[.!?,;:]+$/g, ""))
+    .filter(Boolean);
+}
+
+export type LetteringVerdict = {
+  pass: boolean;
+  expected: string[];
+  read: string[];
+  missing: string[];
+  extra: string[];
+  misspelled: string[];
+};
+
+/** `exactWords` is the source of truth: the spelling the operator typed is the right one. */
+export function compareLettering(exactWords: string, readMain: string, readOtherMisspelled: string[] = []): LetteringVerdict {
+  const expected = normaliseLettering(exactWords);
+  const read = normaliseLettering(readMain);
+  const remaining = [...read];
+  const missing: string[] = [];
+  for (const word of expected) {
+    const index = remaining.indexOf(word);
+    if (index === -1) missing.push(word);
+    else remaining.splice(index, 1);
+  }
+  const extra = remaining;
+  const misspelled = readOtherMisspelled.map((word) => String(word || "").trim()).filter(Boolean);
+  // A missing word paired with an unexpected one is a misspelling, not two separate faults.
+  const pass = missing.length === 0 && extra.length === 0 && misspelled.length === 0;
+  return { pass, expected, read, missing, extra, misspelled };
+}
+
+/** "unravelling → U-N-R-A-V-E-L-L-I-N-G" for the redo prompt. */
+export function spellOut(words: string): string {
+  return normaliseLettering(words)
+    .map((word) => `${word.toUpperCase()} = ${word.toUpperCase().split("").join("-")}`)
+    .join("; ");
+}
+
+// ── Positive-only prompt lint ────────────────────────────────────────────────
+
+const NEGATIVE_WORDS = /\b(do not|don'?t|never|avoid|without|must not|mustn'?t)\b/gi;
+
+/** The banned negative instructions, in the order found. Empty when the text is positive-only. */
+export function negativePhrasing(text: string): string[] {
+  const found = String(text || "").match(NEGATIVE_WORDS) || [];
+  return Array.from(new Set(found.map((word) => word.toLowerCase())));
+}
+
+// ── Scoring ──────────────────────────────────────────────────────────────────
+
+export type ConceptScoreParts = {
+  format: number;
+  subject: number;
+  twoSeconds: number;
+  looks: number;
+  buyersSay: number;
+  clean: number;
+};
+export const SCORE_MAX: ConceptScoreParts = { format: 30, subject: 20, twoSeconds: 15, looks: 15, buyersSay: 10, clean: 10 };
+
+export type ConceptSaying = "real" | "stretch" | "filler" | "none";
+export type ConceptRights = { flag: boolean; reasons: string[]; clearedAt?: string | null };
+export type ConceptCraft = {
+  status: "pass" | "fail" | "skipped";
+  attempts: number;
+  readText: string;
+  missing: string[];
+  extra: string[];
+  misspelled: string[];
+  fix: string;
+  costUsd: number | null;
+};
+
+export function clampPart(value: unknown, max: number): number {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(max, Math.max(0, n));
+}
+
+export function buyersSayPoints(saying: ConceptSaying, storyPull: number): number {
+  if (saying === "real") return 10;
+  if (saying === "stretch") return 5;
+  if (saying === "filler") return 0;
+  return clampPart(storyPull, SCORE_MAX.buyersSay);
+}
+
+export function cleanPrintPoints(craft: Pick<ConceptCraft, "status" | "fix"> | null | undefined, exactWords: string): number {
+  if (!craft || craft.status === "skipped") return 7;
+  if (craft.status === "fail") return 0;
+  if (craft.fix) return 7;
+  const words = normaliseLettering(exactWords).length;
+  return words <= 6 ? 10 : 8;
+}
+
+export function totalScore(parts: ConceptScoreParts): number {
+  return Math.min(100, parts.format + parts.subject + parts.twoSeconds + parts.looks + parts.buyersSay + parts.clean);
+}
+
+const REASON_SHORTHAND = /\b(unproven|twin|lighter proof|ring touch|off house style|calibration|scorer)\b/i;
+
+/** The reason line is for the owner: 16 words or fewer, no ranks, counts or design numbers, no scorer shorthand. */
+export function reasonLineProblems(line: string): string[] {
+  const text = String(line || "").trim();
+  const problems: string[] = [];
+  if (!text) problems.push("empty");
+  if (text.split(/\s+/).filter(Boolean).length > 16) problems.push("over 16 words");
+  if (/#|\d/.test(text)) problems.push("contains a number");
+  if (REASON_SHORTHAND.test(text)) problems.push("scorer shorthand");
+  return problems;
+}
+
+export type TestFirstCandidate = {
+  id: string;
+  status: ConceptBoardStatus;
+  score: number | null;
+  formatId: string | null;
+  saying: ConceptSaying | null;
+  rights: ConceptRights | null;
+};
+
+/**
+ * One best bet + the next nine, at most one per format. Only working or
+ * approved concepts with a score; rights-flagged and filler never make the list.
+ */
+export function rankTestFirst<T extends TestFirstCandidate>(rows: T[], limit = 10): { picks: T[]; alsoStrong: T[] } {
+  const eligible = rows
+    .filter((row) => (row.status === "working" || row.status === "approved") && row.score != null)
+    .filter((row) => !(row.rights?.flag && !row.rights.clearedAt))
+    .filter((row) => row.saying !== "filler")
+    .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  const picks: T[] = [];
+  const alsoStrong: T[] = [];
+  const formatsSeen = new Set<string>();
+  for (const row of eligible) {
+    const key = row.formatId || `none:${row.id}`;
+    if (picks.length < limit && !formatsSeen.has(key)) {
+      picks.push(row);
+      formatsSeen.add(key);
+    } else if (alsoStrong.length < limit) {
+      alsoStrong.push(row);
+    }
+  }
+  return { picks, alsoStrong };
 }
 
 export function conceptNumbersLabel(numbers: number[]): string {
