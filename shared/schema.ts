@@ -1593,6 +1593,8 @@ export const conceptBoardSettings = pgTable("concept_board_settings", {
   model: text("model"),
   /** Picker override. Null = CONCEPT_BOARD_IMAGE_QUALITY, else low. */
   quality: text("quality"),
+  /** house | structured — render prompt shape for cheap thumbnails. Null = house. */
+  promptShape: text("prompt_shape"),
   nextNumber: integer("next_number").notNull().default(1),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -1615,10 +1617,27 @@ export const conceptBoardConcepts = pgTable("concept_board_concepts", {
   familyId: varchar("family_id").notNull(),
   parentId: varchar("parent_id"),
   feedbackId: varchar("feedback_id"),
-  /** working | approved | dud | sent */
+  /** working | approved | dud | sent | dropped (board-made: failed craft check) */
   status: text("status").notNull().default("working"),
   brief: jsonb("brief").$type<ConceptBoardBrief>().notNull(),
   tags: jsonb("tags").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  /** concept_board_formats.id the writer filed this under. */
+  formatId: varchar("format_id"),
+  /** 0–100 sales-likelihood score; null until the end-of-line pass runs. */
+  score: integer("score"),
+  scoreBreakdown: jsonb("score_breakdown"),
+  /** One plain line for the owner, ≤16 words. */
+  scoreWhy: text("score_why"),
+  scoredAt: timestamp("scored_at"),
+  /** Letter-by-letter craft check result (ConceptCraft). */
+  craft: jsonb("craft"),
+  /** real | stretch | filler | none */
+  saying: text("saying"),
+  sayingRecordId: varchar("saying_record_id"),
+  /** Rights flag + reasons; clearedAt when the operator overrides (ConceptRights). */
+  rights: jsonb("rights"),
+  /** Why the board dropped it (e.g. spelling). Dropped rows never count as taste evidence. */
+  dropReason: text("drop_reason"),
   /** Transparent PNG as returned by the model, in the mockup-library bucket. */
   artworkPath: text("artwork_path").notNull(),
   /** 512px webp for the grid, same bucket. */
@@ -1671,6 +1690,8 @@ export const conceptBoardFeedback = pgTable("concept_board_feedback", {
   familyId: varchar("family_id"),
   /** Writer spend for this line (Anthropic). */
   writerCostUsd: decimal("writer_cost_usd", { precision: 10, scale: 6 }),
+  /** Craft-check + score/saying/rights pass spend for this line (Anthropic). */
+  passesCostUsd: decimal("passes_cost_usd", { precision: 10, scale: 6 }),
   startedAt: timestamp("started_at"),
   finishedAt: timestamp("finished_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -1700,6 +1721,100 @@ export const conceptBoardTasteRules = pgTable("concept_board_taste_rules", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (table) => [
   index("concept_board_taste_rules_brand_idx").on(table.brand, table.status),
+]);
+
+/**
+ * Research sources. The runner may only ever reach domains whose row is
+ * `approved`; proposed and removed rows never enter the allowlist.
+ */
+export const conceptBoardSources = pgTable("concept_board_sources", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  brand: text("brand").notNull(),
+  /** competitor | market | buyer_language */
+  kind: text("kind").notNull(),
+  /** Bare host, lowercase, no scheme or path. */
+  domain: text("domain").notNull(),
+  label: text("label").notNull().default(""),
+  reason: text("reason").notNull().default(""),
+  /** proposed | approved | removed */
+  status: text("status").notNull().default("proposed"),
+  /** board | operator */
+  addedBy: text("added_by").notNull().default("board"),
+  decidedAt: timestamp("decided_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("concept_board_sources_brand_domain_uidx").on(table.brand, table.domain),
+  index("concept_board_sources_brand_idx").on(table.brand, table.status),
+]);
+
+/** One research run per lane kick; summary is scrubbed to patterns only. */
+export const conceptBoardResearchRuns = pgTable("concept_board_research_runs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  brand: text("brand").notNull(),
+  /** competitor | market | buyer_language */
+  kind: text("kind").notNull(),
+  sourceIds: jsonb("source_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  /** queued | running | done | failed */
+  status: text("status").notNull().default("queued"),
+  summary: text("summary").notNull().default(""),
+  /** Best-sellers / listings observed this run (the hit-rate denominator). */
+  observed: integer("observed").notNull().default(0),
+  searches: integer("searches").notNull().default(0),
+  costUsd: decimal("cost_usd", { precision: 10, scale: 6 }),
+  error: text("error").notNull().default(""),
+  attempts: integer("attempts").notNull().default(0),
+  startedAt: timestamp("started_at"),
+  heartbeatAt: timestamp("heartbeat_at"),
+  finishedAt: timestamp("finished_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  index("concept_board_research_runs_brand_idx").on(table.brand, table.createdAt),
+  index("concept_board_research_runs_status_idx").on(table.status),
+]);
+
+/**
+ * Scrubbed research records. Competitor/market rows hold format + subject +
+ * has_words + count only (text is always empty). Buyer-language rows keep text.
+ */
+export const conceptBoardResearchRecords = pgTable("concept_board_research_records", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  brand: text("brand").notNull(),
+  runId: varchar("run_id").notNull(),
+  sourceId: varchar("source_id"),
+  /** format_observation | subject_observation | saying | story */
+  kind: text("kind").notNull(),
+  formatId: varchar("format_id"),
+  subject: text("subject").notNull().default(""),
+  text: text("text").notNull().default(""),
+  hasWords: boolean("has_words"),
+  count: integer("count").notNull().default(1),
+  note: text("note").notNull().default(""),
+  url: text("url"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("concept_board_research_records_brand_idx").on(table.brand, table.kind),
+  index("concept_board_research_records_run_idx").on(table.runId),
+]);
+
+/** Format taxonomy per brand. Seeded from STARTER_FORMATS; writer proposals land as `proposed`. */
+export const conceptBoardFormats = pgTable("concept_board_formats", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  brand: text("brand").notNull(),
+  slug: text("slug").notNull(),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  /** active | proposed | merged */
+  status: text("status").notNull().default("active"),
+  mergedInto: varchar("merged_into"),
+  /** starter | board | operator */
+  origin: text("origin").notNull().default("starter"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("concept_board_formats_brand_slug_uidx").on(table.brand, table.slug),
+  index("concept_board_formats_brand_idx").on(table.brand, table.status),
 ]);
 
 // My Pet — storefront pet-swap on a published Petposterous catalogue design. See
