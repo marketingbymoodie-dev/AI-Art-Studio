@@ -501,9 +501,18 @@ export function kickConceptBoardWorker(): void {
 
 export async function startConceptBoardWorker(): Promise<void> {
   if (started) return;
-  if (process.env.RAILWAY_ENVIRONMENT_NAME === "production") {
-    console.log("[concept-board] worker idle on production (board is staging-only for now)");
+  // Production stays idle unless the operator turns the worker on. Unset or any
+  // other value is off, so spend can be stopped from Railway without a redeploy.
+  const production = process.env.RAILWAY_ENVIRONMENT_NAME === "production";
+  const enabled = process.env.CONCEPT_BOARD_WORKER_ENABLED === "true";
+  if (production && !enabled) {
+    console.log("[concept-board] worker idle on production. CONCEPT_BOARD_WORKER_ENABLED is not \"true\" (default off).");
     return;
+  }
+  if (production) {
+    console.log("[concept-board] worker starting on production because CONCEPT_BOARD_WORKER_ENABLED=true");
+  } else {
+    console.log(`[concept-board] worker starting (RAILWAY_ENVIRONMENT_NAME=${process.env.RAILWAY_ENVIRONMENT_NAME || "unset"})`);
   }
   started = true;
   const sweep = async () => {
