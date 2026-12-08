@@ -3,6 +3,7 @@
  * Pet Stage session. Approve and dud are status writes; only POST /send reaches
  * the premium pipeline, and only through the background send lane.
  */
+import { randomUUID } from "crypto";
 import type { Express, RequestHandler, Response } from "express";
 import {
   conceptBoardBrandLabel,
@@ -15,12 +16,20 @@ import {
 import { catalogueShopDomain } from "@shared/operatorCatalogue";
 import { catalogueConceptShopAllowed } from "../catalogue-concept";
 import { requirePlatformAdmin } from "../platformAdmin";
-import { signedLibraryUrl, signedLibraryUrls } from "../mockup-library-store";
+import { removeLibraryObject, signedLibraryUrl, signedLibraryUrls, writeLibraryObject } from "../mockup-library-store";
 import { readConceptBoardEnv, resolveBoardRender } from "../concept-board/config";
 import * as store from "../concept-board/store";
 import { listOwnDesigns } from "../concept-board/seeds";
 import { kickConceptBoardWorker, realFeedbackDeps, scoreLineConcepts } from "../concept-board/worker";
-import { parseReferenceUrl } from "../concept-board/reference";
+import {
+  composeReferenceField,
+  decodeReferenceUploads,
+  parseReferenceUrl,
+  referenceImageBuffers,
+  releaseReferenceUploads,
+  removeStoredReferenceFiles,
+  reserveReferenceUploads,
+} from "../concept-board/reference";
 import { addOperatorRule, decideTasteRule, deleteTasteRule, listTasteRules, proposeTasteRules } from "../concept-board/taste";
 import { formatsWithHitRates } from "../concept-board/formats";
 import { proposeSources, researchGroundingMarkdown, researchKinds } from "../concept-board/research";
@@ -256,19 +265,39 @@ export function registerConceptBoardRoutes(app: Express, deps: { isAuthenticated
           return;
         }
       }
-      // Reference URL is validated here; the image is fetched in the worker and reduced to text traits there.
-      const referenceUrl = parseReferenceUrl(req.body?.referenceUrl)?.toString() ?? null;
-      const row = await store.enqueueFeedback({
-        brand,
-        text,
-        lever: parsed.lever,
-        targets: parsed.targets,
-        requestedCount: parsed.count,
-        seedCandidateIds: idList(req.body?.seedCandidateIds),
-        referenceUrl,
-      });
-      kickConceptBoardWorker();
-      res.json({ id: row.id, lever: parsed.lever, targets: parsed.targets, count: parsed.count, status: row.status });
+      // Reference URL is validated here. Uploaded files are resized and stored; the worker reduces either one to text traits.
+      const httpsUrl = parseReferenceUrl(req.body?.referenceUrl)?.toString() ?? null;
+      const uploads = await decodeReferenceUploads(referenceImageBuffers(req.body?.referenceImages));
+      let reserved: number[] = [];
+      const written: string[] = [];
+      try {
+        if (uploads.length) {
+          reserved = reserveReferenceUploads(brand, uploads.length);
+          for (const jpeg of uploads) {
+            const path = `concept-board/refs/${randomUUID()}.jpg`;
+            await writeLibraryObject(path, jpeg, "image/jpeg");
+            written.push(path);
+          }
+        }
+        const referenceUrl = composeReferenceField(httpsUrl, written);
+        const row = await store.enqueueFeedback({
+          brand,
+          text,
+          lever: parsed.lever,
+          targets: parsed.targets,
+          requestedCount: parsed.count,
+          seedCandidateIds: idList(req.body?.seedCandidateIds),
+          referenceUrl,
+        });
+        kickConceptBoardWorker();
+        res.json({ id: row.id, lever: parsed.lever, targets: parsed.targets, count: parsed.count, status: row.status });
+      } catch (err) {
+        for (const path of written) {
+          await removeLibraryObject(path).catch(() => undefined);
+        }
+        if (reserved.length) releaseReferenceUploads(brand, reserved);
+        throw err;
+      }
     } catch (e: any) {
       res.status(400).json({ error: String(e?.message || e) });
     }
@@ -278,11 +307,14 @@ export function registerConceptBoardRoutes(app: Express, deps: { isAuthenticated
     const brand = brandFor(req, res);
     if (!brand) return;
     try {
-      const result = await store.cancelFeedback(brand, String(req.params.id || ""));
+      const id = String(req.params.id || "");
+      const prior = await store.getFeedback(brand, id);
+      const result = await store.cancelFeedback(brand, id);
       if (result === "none") {
         res.status(400).json({ error: "That line is not queued or running." });
         return;
       }
+      if (result === "cancelled") await removeStoredReferenceFiles(prior?.referenceUrl, removeLibraryObject);
       res.json({ ok: true, result });
     } catch (e: any) {
       res.status(400).json({ error: String(e?.message || e) });

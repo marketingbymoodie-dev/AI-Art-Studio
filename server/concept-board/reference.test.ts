@@ -1,5 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import { extractStyleTraits, parseReferenceUrl, sanitizeStyleTraits, styleTraitsText } from "./reference";
+import sharp from "sharp";
+import {
+  decodeReferenceUpload,
+  decodeReferenceUploads,
+  extractStyleTraits,
+  parseReferenceUrl,
+  REFERENCE_UPLOADS_PER_HOUR,
+  releaseReferenceUploads,
+  reserveReferenceUploads,
+  resetReferenceUploadLimitForTests,
+  sanitizeStyleTraits,
+  styleTraitsText,
+} from "./reference";
 import { buildProposeUser, filterProposals, type TasteEvidence } from "./taste";
 
 describe("reference URL → style traits only", () => {
@@ -36,6 +48,55 @@ describe("reference URL → style traits only", () => {
     expect(() => parseReferenceUrl("https://localhost/a.png")).toThrow(/not allowed/);
     expect(() => parseReferenceUrl("https://user:pw@example.com/a.png")).toThrow(/credentials/);
     expect(() => parseReferenceUrl("not a url")).toThrow(/valid/);
+    expect(() => parseReferenceUrl("library:concept-board/refs/11111111-1111-4111-8111-111111111111.jpg")).toThrow(/https/);
+  });
+});
+
+describe("reference image uploads", () => {
+  const tinyJpeg = () => sharp({ create: { width: 8, height: 8, channels: 3, background: { r: 20, g: 40, b: 60 } } }).jpeg().toBuffer();
+
+  it("rejects more than four files", async () => {
+    const jpeg = await tinyJpeg();
+    await expect(decodeReferenceUploads([jpeg, jpeg, jpeg, jpeg, jpeg])).rejects.toThrow(/Up to 4 reference images/);
+  });
+
+  it("rejects a file over 12 MB", async () => {
+    const big = Buffer.alloc(12 * 1024 * 1024 + 1);
+    big[0] = 0xff; big[1] = 0xd8; big[2] = 0xff;
+    await expect(decodeReferenceUpload(big)).rejects.toThrow(/12 MB/);
+  });
+
+  it("rejects a file that is not a JPEG, PNG, WebP, or GIF", async () => {
+    await expect(decodeReferenceUpload(Buffer.from("%PDF-1.4 not an image"))).rejects.toThrow(/JPEG, PNG, WebP, or GIF/);
+  });
+
+  it("rejects an SVG with its own message", async () => {
+    const svg = Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>");
+    await expect(decodeReferenceUpload(svg)).rejects.toThrow(/SVG reference images are not accepted/);
+  });
+
+  it("rejects a file whose type looks right but sharp cannot decode", async () => {
+    const badPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from("this is not a png"),
+    ]);
+    await expect(decodeReferenceUpload(badPng)).rejects.toThrow(/could not be read as an image/);
+  });
+
+  it("turns a real JPEG into a JPEG", async () => {
+    const out = await decodeReferenceUpload(await tinyJpeg());
+    expect(out[0]).toBe(0xff);
+    expect(out[1]).toBe(0xd8);
+  });
+
+  it("stops a shop at 20 reference images an hour", () => {
+    resetReferenceUploadLimitForTests();
+    const ids = reserveReferenceUploads("petstage.myshopify.com", REFERENCE_UPLOADS_PER_HOUR, 1_000);
+    expect(() => reserveReferenceUploads("petstage.myshopify.com", 1, 1_000)).toThrow(/20 images per hour/);
+    reserveReferenceUploads("h7epay-gh.myshopify.com", 1, 1_000);
+    releaseReferenceUploads("petstage.myshopify.com", ids.slice(0, 1));
+    expect(() => reserveReferenceUploads("petstage.myshopify.com", 1, 1_000)).not.toThrow();
+    resetReferenceUploadLimitForTests();
   });
 });
 

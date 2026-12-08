@@ -271,6 +271,11 @@ export async function listFeedback(brand: string, limit = 200): Promise<Feedback
   return db.select().from(conceptBoardFeedback).where(eq(conceptBoardFeedback.brand, brand)).orderBy(desc(conceptBoardFeedback.createdAt)).limit(limit);
 }
 
+export async function getFeedback(brand: string, id: string): Promise<FeedbackRow | null> {
+  const [row] = await db.select().from(conceptBoardFeedback).where(and(eq(conceptBoardFeedback.brand, brand), eq(conceptBoardFeedback.id, id))).limit(1);
+  return row ?? null;
+}
+
 export async function cancelFeedback(brand: string, id: string): Promise<"cancelled" | "requested" | "none"> {
   const queued = await pool.query(
     `UPDATE concept_board_feedback SET status = 'cancelled', finished_at = now(), updated_at = now()
@@ -341,19 +346,21 @@ export async function finishFeedback(
 }
 
 /** Running rows whose worker stopped heartbeating go back to queued (or fail after three tries). */
-export async function reclaimStale(staleMs: number, excludeFeedbackIds: string[], excludeConceptIds: string[]): Promise<number> {
+export async function reclaimStale(staleMs: number, excludeFeedbackIds: string[], excludeConceptIds: string[]): Promise<{ recovered: number; failedReferenceUrls: string[] }> {
   const f = excludeFeedbackIds.length ? excludeFeedbackIds : ["-"];
   const c = excludeConceptIds.length ? excludeConceptIds : ["-"];
-  const feedback = await pool.query(
+  const feedback = await pool.query<{ reference_url: string | null; attempts: number }>(
     `UPDATE concept_board_feedback
      SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'queued' END,
          error = CASE WHEN attempts >= 3 THEN 'The worker stopped three times on this line.' ELSE error END,
          finished_at = CASE WHEN attempts >= 3 THEN now() ELSE finished_at END,
          updated_at = now()
      WHERE status = 'running' AND updated_at < now() - ($1::int * interval '1 millisecond')
-       AND NOT (id = ANY($2::text[]))`,
+       AND NOT (id = ANY($2::text[]))
+     RETURNING reference_url, attempts`,
     [staleMs, f],
   );
+  const failedReferenceUrls = feedback.rows.filter((row) => row.attempts >= 3 && row.reference_url).map((row) => row.reference_url as string);
   const sends = await pool.query(
     `UPDATE concept_board_concepts
      SET send_status = CASE WHEN send_attempts >= 3 THEN 'failed' ELSE 'queued' END,
@@ -372,7 +379,7 @@ export async function reclaimStale(staleMs: number, excludeFeedbackIds: string[]
      WHERE status = 'running' AND updated_at < now() - ($1::int * interval '1 millisecond')`,
     [staleMs],
   );
-  return (feedback.rowCount || 0) + (sends.rowCount || 0) + (research.rowCount || 0);
+  return { recovered: (feedback.rowCount || 0) + (sends.rowCount || 0) + (research.rowCount || 0), failedReferenceUrls };
 }
 
 export async function brandSpend(brand: string): Promise<{ thumbnailsUsd: number; writerUsd: number; passesUsd: number; researchUsd: number; count: number }> {

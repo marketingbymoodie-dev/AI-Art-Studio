@@ -20,6 +20,7 @@ import type { WriterInput, WriterOutput } from "./writer";
 import type { CheapRenderResult } from "./render";
 import type { CraftCheckResult } from "./craft";
 import { formatMenuMarkdown, matchFormat, type FormatView } from "./formats";
+import { hasStoredReference, removeStoredReferenceFiles, splitReferenceField } from "./reference";
 import type { ScoreInput, ScoredConcept } from "./score";
 
 export const CONCEPT_BOARD_SWEEP_MS = 5_000;
@@ -45,6 +46,12 @@ export type FeedbackDeps = {
   tasteMarkdown: (brand: string) => Promise<string>;
   /** Reference URL → plain-text style traits. Returns text only; the image never leaves this call. */
   styleTraitsFromUrl: (url: string) => Promise<{ text: string; costUsd: number | null }>;
+  /** Stored upload (concept-board/refs/{uuid}.jpg) → the JPEG bytes. */
+  readStoredReference?: (path: string) => Promise<Buffer>;
+  /** Those bytes → style trait text. Same vision call a URL uses. */
+  traitsFromImage?: (image: Buffer) => Promise<{ text: string; costUsd: number | null }>;
+  /** Delete a stored upload once its traits are saved, or when the line is cancelled or fails. */
+  removeStoredReference?: (path: string) => Promise<void>;
   /** Letter-by-letter lettering read of a render. Vision in, verdict out — never the renderer's input. */
   craftCheck: (png: Buffer, brief: ConceptBoardBrief) => Promise<CraftCheckResult>;
   /** Redo note for a failed read (exact words spelled out). */
@@ -94,6 +101,37 @@ function lever(value: string): ConceptBoardLever {
   return value === "edit" || value === "range" ? value : "new";
 }
 
+/** A plain https URL goes through styleTraitsFromUrl unchanged. Stored uploads are read, described, and joined. */
+async function styleTraitsForReference(
+  raw: string,
+  deps: Pick<FeedbackDeps, "styleTraitsFromUrl" | "readStoredReference" | "traitsFromImage">,
+): Promise<{ text: string; costUsd: number | null }> {
+  if (!hasStoredReference(raw)) return deps.styleTraitsFromUrl(raw);
+  const { urls, paths } = splitReferenceField(raw);
+  const chunks: string[] = [];
+  let costUsd: number | null = null;
+  const add = (cost: number | null) => {
+    if (cost != null) costUsd = (costUsd ?? 0) + cost;
+  };
+  for (const url of urls) {
+    const traits = await deps.styleTraitsFromUrl(url);
+    if (traits.text.trim()) chunks.push(traits.text.trim());
+    add(traits.costUsd);
+  }
+  if (paths.length && (!deps.readStoredReference || !deps.traitsFromImage)) {
+    throw new Error("Stored reference images are not available on this worker.");
+  }
+  for (const path of paths) {
+    const image = await deps.readStoredReference!(path);
+    const traits = await deps.traitsFromImage!(image);
+    if (traits.text.trim()) chunks.push(traits.text.trim());
+    add(traits.costUsd);
+  }
+  const text = chunks.join("\n\n");
+  if (!text) throw new Error("No usable style traits came back from that reference.");
+  return { text, costUsd };
+}
+
 /** Runs one claimed feedback line to completion. Each thumbnail is stored as soon as it renders. */
 export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps): Promise<{ produced: number[] }> {
   const log = deps.log ?? ((message: string) => console.log(`[concept-board] ${message}`));
@@ -103,6 +141,13 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
   let passesCostUsd: number | null = null;
   const addPasses = (cost: number | null | undefined) => {
     if (cost != null) passesCostUsd = (passesCostUsd ?? 0) + cost;
+  };
+  let storedReferencesRemoved = false;
+  const dropStoredReferences = async () => {
+    if (storedReferencesRemoved) return;
+    storedReferencesRemoved = true;
+    if (!deps.removeStoredReference) return;
+    await removeStoredReferenceFiles(line.referenceUrl, deps.removeStoredReference);
   };
   try {
     const renderer = await deps.resolveRenderer(brand);
@@ -123,13 +168,16 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
     const research = await deps.researchForBrand(brand).catch(() => ({ markdown: "", sayings: [] }));
     const formatMenu = formatMenuMarkdown(formats);
 
-    // Reference URL: style traits only. The writer and renderer below only ever see `styleTraits` (a string).
+    // Reference URL or stored upload: style traits only. The writer and renderer below only ever see `styleTraits` (a string).
     let styleTraits: string | null = line.styleTraits || null;
     if (line.referenceUrl && !styleTraits) {
-      const traits = await deps.styleTraitsFromUrl(line.referenceUrl);
+      const traits = await styleTraitsForReference(line.referenceUrl, deps);
       styleTraits = traits.text;
       writerCostUsd = (writerCostUsd ?? 0) + (traits.costUsd ?? 0);
       await deps.store.saveStyleTraits(line.id, styleTraits);
+      await dropStoredReferences();
+    } else if (styleTraits) {
+      await dropStoredReferences();
     }
 
     // Edit: one rewritten brief per target, rendered as an image edit of that thumbnail.
@@ -183,7 +231,8 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
         research: research.markdown,
         positiveOnly,
       });
-      writerCostUsd = written.costUsd;
+      // Add the brief-writer cost onto any reference-vision cost already counted. Replacing it dropped that spend on new and range lines.
+      writerCostUsd = (writerCostUsd ?? 0) + (written.costUsd ?? 0);
       const parent = kind === "range" ? targetRows[0] : null;
       const familyId = parent ? parent.familyId : (await deps.store.createFamily(brand, written.family || "Untitled", line.id)).id;
       for (const brief of written.briefs.slice(0, count)) {
@@ -286,6 +335,7 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
     });
     return { produced };
   } catch (err) {
+    await dropStoredReferences();
     if (err instanceof FeedbackCancelled) {
       await deps.store.finishFeedback(line.id, { status: "cancelled", writerCostUsd, passesCostUsd });
       return { produced };
@@ -363,10 +413,10 @@ export async function realFeedbackDeps(): Promise<FeedbackDeps> {
     { readConceptBoardEnv, resolveBoardRender, boardRenderer },
     { writeBriefs },
     { renderCheapThumbnail },
-    { readLibraryObject },
+    { readLibraryObject, removeLibraryObject },
     { seedsForLine },
     { approvedTasteMarkdown },
-    { styleTraitsFromUrl },
+    { styleTraitsFromUrl, extractStyleTraits },
     { checkLettering, letterNoteFor },
     { formatsWithHitRates },
     { researchGroundingMarkdown },
@@ -395,6 +445,14 @@ export async function realFeedbackDeps(): Promise<FeedbackDeps> {
     seedsForLine,
     tasteMarkdown: approvedTasteMarkdown,
     styleTraitsFromUrl,
+    readStoredReference: readLibraryObject,
+    traitsFromImage: async (image) => {
+      const result = await extractStyleTraits(image);
+      return { text: result.text, costUsd: result.costUsd };
+    },
+    removeStoredReference: async (path) => {
+      await removeLibraryObject(path);
+    },
     craftCheck: (png, brief) => checkLettering(png, brief),
     letterNote: letterNoteFor,
     formatsForBrand: formatsWithHitRates,
@@ -507,11 +565,17 @@ export async function startConceptBoardWorker(): Promise<void> {
   }
   started = true;
   const sweep = async () => {
-    const recovered = await store.reclaimStale(CONCEPT_BOARD_STALE_MS, Array.from(runningFeedback), Array.from(runningSends)).catch((err) => {
+    const reclaimed = await store.reclaimStale(CONCEPT_BOARD_STALE_MS, Array.from(runningFeedback), Array.from(runningSends)).catch((err) => {
       console.error("[concept-board] reclaim failed:", (err as Error).message);
-      return 0;
+      return { recovered: 0, failedReferenceUrls: [] as string[] };
     });
-    if (recovered) console.log(`[concept-board] requeued ${recovered} stale item(s)`);
+    if (reclaimed.recovered) console.log(`[concept-board] requeued ${reclaimed.recovered} stale item(s)`);
+    if (reclaimed.failedReferenceUrls.length) {
+      const { removeLibraryObject } = await import("../mockup-library-store");
+      for (const referenceUrl of reclaimed.failedReferenceUrls) {
+        await removeStoredReferenceFiles(referenceUrl, removeLibraryObject);
+      }
+    }
     void pumpFeedback();
     void pumpSends();
     void pumpResearch();
