@@ -136,6 +136,9 @@ function fakeDeps(over: Partial<FeedbackDeps> = {}) {
     seedsForLine: vi.fn(async () => []),
     tasteMarkdown: vi.fn(async () => ""),
     styleTraitsFromUrl: vi.fn(async () => ({ text: "Palette: muted mustard and teal\nLine weight: thick ink", costUsd: 0.002 })),
+    readStoredReference: vi.fn(async () => Buffer.from("stored-jpeg")),
+    traitsFromImage: vi.fn(async () => ({ text: "Palette: ink black\nFinish: screen-print", costUsd: 0.003 })),
+    removeStoredReference: vi.fn(async () => undefined),
     store: {
       saveStyleTraits: vi.fn(async () => undefined),
       conceptsByNumber: vi.fn(async (_brand, numbers: number[]) => numbers.filter((n) => n === 107).map((n) => concept({ number: n }))),
@@ -280,6 +283,8 @@ describe("concept board feedback lane", () => {
     const { deps } = fakeDeps();
     await processFeedbackLine(line({ requestedCount: 2, referenceUrl: "https://example.com/poster.png" }), deps);
     expect(deps.styleTraitsFromUrl).toHaveBeenCalledWith("https://example.com/poster.png");
+    expect(deps.readStoredReference).not.toHaveBeenCalled();
+    expect(deps.removeStoredReference).not.toHaveBeenCalled();
     expect(deps.store.saveStyleTraits).toHaveBeenCalledWith("f1", expect.stringContaining("Palette"));
     const writerInput = (deps.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(writerInput.styleTraits).toContain("Palette: muted mustard and teal");
@@ -292,6 +297,68 @@ describe("concept board feedback lane", () => {
       expect(call[0].editNote).toBeNull();
     }
     expect(deps.readArtwork).not.toHaveBeenCalled();
+  });
+
+  it("new and range lines add the reference vision cost onto the writer cost", async () => {
+    const fresh = fakeDeps();
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: "https://example.com/poster.png" }), fresh.deps);
+    expect((fresh.finished[0] as { writerCostUsd: number }).writerCostUsd).toBeCloseTo(0.006, 5);
+    const range = fakeDeps();
+    await processFeedbackLine(line({ lever: "range", targets: [107], requestedCount: 1, text: "107, one more", referenceUrl: "https://example.com/poster.png" }), range.deps);
+    expect((range.finished[0] as { writerCostUsd: number }).writerCostUsd).toBeCloseTo(0.006, 5);
+  });
+
+  const storedA = "concept-board/refs/11111111-1111-4111-8111-111111111111.jpg";
+  const storedB = "concept-board/refs/22222222-2222-4222-8222-222222222222.jpg";
+
+  it("stored references: each file is read, traits are joined, and the files are deleted", async () => {
+    const { deps } = fakeDeps({
+      readStoredReference: vi.fn()
+        .mockResolvedValueOnce(Buffer.from("a"))
+        .mockResolvedValueOnce(Buffer.from("b")),
+      traitsFromImage: vi.fn()
+        .mockResolvedValueOnce({ text: "Palette: mustard", costUsd: 0.002 })
+        .mockResolvedValueOnce({ text: "Finish: risograph", costUsd: 0.002 }),
+    });
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: `library:${storedA}\nlibrary:${storedB}` }), deps);
+    expect(deps.styleTraitsFromUrl).not.toHaveBeenCalled();
+    expect(deps.readStoredReference).toHaveBeenNthCalledWith(1, storedA);
+    expect(deps.readStoredReference).toHaveBeenNthCalledWith(2, storedB);
+    const writerInput = (deps.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(writerInput.styleTraits).toBe("Palette: mustard\n\nFinish: risograph");
+    expect(deps.removeStoredReference).toHaveBeenCalledWith(storedA);
+    expect(deps.removeStoredReference).toHaveBeenCalledWith(storedB);
+    expect(JSON.stringify(writerInput)).not.toMatch(/library:|storedA|base64/);
+  });
+
+  it("a URL and a stored file on the same line both contribute traits", async () => {
+    const { deps } = fakeDeps();
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: `https://example.com/poster.png\nlibrary:${storedA}` }), deps);
+    expect(deps.styleTraitsFromUrl).toHaveBeenCalledTimes(1);
+    expect(deps.styleTraitsFromUrl).toHaveBeenCalledWith("https://example.com/poster.png");
+    expect(deps.readStoredReference).toHaveBeenCalledWith(storedA);
+    const writerInput = (deps.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(writerInput.styleTraits).toContain("Palette: muted mustard and teal");
+    expect(writerInput.styleTraits).toContain("Palette: ink black");
+    expect(deps.removeStoredReference).toHaveBeenCalledWith(storedA);
+  });
+
+  it("deletes stored references when the line fails before the traits are saved", async () => {
+    const { deps, finished } = fakeDeps({
+      traitsFromImage: vi.fn(async () => { throw new Error("vision down"); }),
+    });
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: `library:${storedA}` }), deps);
+    expect(deps.removeStoredReference).toHaveBeenCalledWith(storedA);
+    expect(deps.writeBriefs).not.toHaveBeenCalled();
+    expect(finished[0]).toMatchObject({ status: "failed", error: "vision down" });
+  });
+
+  it("deletes stored references when the line is cancelled", async () => {
+    const { deps, finished } = fakeDeps();
+    (deps.store.feedbackCancelRequested as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: `library:${storedA}` }), deps);
+    expect(deps.removeStoredReference).toHaveBeenCalledWith(storedA);
+    expect(finished[0]).toMatchObject({ status: "cancelled" });
   });
 
   it("already-extracted traits are reused without fetching the URL again", async () => {

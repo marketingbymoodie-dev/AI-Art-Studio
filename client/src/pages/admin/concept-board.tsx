@@ -73,6 +73,57 @@ function cachedThumb(concept: Concept): string | null {
   return hit?.url ?? null;
 }
 
+const MAX_REFERENCE_FILES = 4;
+const MAX_REFERENCE_EDGE = 1024;
+
+type LocalReference = { id: string; preview: string; base64: string };
+
+function imageFilesFromClipboard(data: DataTransfer): File[] {
+  const fromFiles = Array.from(data.files).filter((file) => file.type.startsWith("image/"));
+  if (fromFiles.length) return fromFiles;
+  const fromItems: File[] = [];
+  for (const item of Array.from(data.items)) {
+    if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+    const file = item.getAsFile();
+    if (file) fromItems.push(file);
+  }
+  return fromItems;
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/** ≤1024px JPEG, grey behind any transparency, so the post stays small. The server resizes again. */
+async function referenceFileToJpeg(file: File): Promise<LocalReference> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, MAX_REFERENCE_EDGE / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Could not read that image.");
+    ctx.fillStyle = "#808080";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) => (result ? resolve(result) : reject(new Error("Could not read that image."))), "image/jpeg", 0.85);
+    });
+    return { id: crypto.randomUUID(), preview: URL.createObjectURL(blob), base64: await blobToBase64(blob) };
+  } finally {
+    bitmap.close();
+  }
+}
+
 function leverLabel(lever: ConceptBoardLever): string {
   return lever === "new" ? "New ideas" : lever === "edit" ? "Edit" : "Range";
 }
@@ -89,6 +140,8 @@ export default function ConceptBoardPage() {
   const [gallerySize, setGallerySize] = useState<GallerySize>("m");
   const [text, setText] = useState("");
   const [referenceUrl, setReferenceUrl] = useState("");
+  const [referenceFiles, setReferenceFiles] = useState<LocalReference[]>([]);
+  const referenceFileRef = useRef<HTMLInputElement>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [seedIds, setSeedIds] = useState<Set<string>>(new Set());
   const [seedsOpen, setSeedsOpen] = useState(false);
@@ -127,6 +180,25 @@ export default function ConceptBoardPage() {
   const refreshTaste = () => queryClient.invalidateQueries({ queryKey: TASTE_KEY });
   const fail = (err: unknown) => setNotice(parseApiErrorMessage(err));
 
+  const addReferenceFiles = async (files: File[]) => {
+    const room = MAX_REFERENCE_FILES - referenceFiles.length;
+    if (room <= 0) {
+      setNotice("Up to 4 reference images per line.");
+      return;
+    }
+    const take = files.slice(0, room);
+    if (files.length > room) setNotice("Up to 4 reference images per line.");
+    const added: LocalReference[] = [];
+    try {
+      for (const file of take) added.push(await referenceFileToJpeg(file));
+    } catch (err) {
+      for (const file of added) URL.revokeObjectURL(file.preview);
+      setNotice(err instanceof Error ? err.message : "Could not read that image.");
+      return;
+    }
+    setReferenceFiles((current) => [...current, ...added].slice(0, MAX_REFERENCE_FILES));
+  };
+
   const proposeRules = useMutation({
     mutationFn: async () => readJson<{ proposed: TasteRule[]; considered: number }>(await apiFetch("/api/platform/concept-board/taste/propose", { method: "POST" })),
     onSuccess: (result) => {
@@ -158,10 +230,17 @@ export default function ConceptBoardPage() {
       readJson<{ lever: ConceptBoardLever; count: number }>(
         await apiFetch("/api/platform/concept-board/feedback", {
           method: "POST",
-          body: JSON.stringify({ text, seedCandidateIds: Array.from(seedIds), referenceUrl: referenceUrl.trim() || undefined }),
+          body: JSON.stringify({
+            text,
+            seedCandidateIds: Array.from(seedIds),
+            referenceUrl: referenceUrl.trim() || undefined,
+            referenceImages: referenceFiles.length ? referenceFiles.map((file) => file.base64) : undefined,
+          }),
         }),
       ),
     onSuccess: (result) => {
+      for (const file of referenceFiles) URL.revokeObjectURL(file.preview);
+      setReferenceFiles([]);
       setText("");
       setReferenceUrl("");
       setNotice(`Queued: ${leverLabel(result.lever)} × ${result.count}.`);
@@ -396,7 +475,12 @@ export default function ConceptBoardPage() {
               hearing: “{interim}” — press Go when it reads right
             </p>
           ) : null}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2" onPaste={(event) => {
+            const images = imageFilesFromClipboard(event.clipboardData);
+            if (!images.length) return;
+            event.preventDefault();
+            void addReferenceFiles(images);
+          }}>
             <Input
               value={referenceUrl}
               onChange={(event) => setReferenceUrl(event.target.value)}
@@ -404,7 +488,44 @@ export default function ConceptBoardPage() {
               className="min-w-[320px] flex-1 text-xs"
               data-testid="concept-board-reference"
             />
+            <input
+              ref={referenceFileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              multiple
+              hidden
+              data-testid="concept-board-reference-file"
+              onChange={(event) => {
+                const picked = Array.from(event.target.files || []);
+                event.target.value = "";
+                if (picked.length) void addReferenceFiles(picked);
+              }}
+            />
+            <Button type="button" variant="outline" disabled={referenceFiles.length >= MAX_REFERENCE_FILES} onClick={() => referenceFileRef.current?.click()}>
+              Image{referenceFiles.length ? ` (${referenceFiles.length})` : ""}
+            </Button>
           </div>
+          {referenceFiles.length ? (
+            <div className="flex flex-wrap gap-2" data-testid="concept-board-reference-previews">
+              {referenceFiles.map((file) => (
+                <div key={file.id} className="relative">
+                  <img src={file.preview} alt="" className="h-14 w-14 rounded border object-cover" />
+                  <button
+                    type="button"
+                    className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-background text-[10px] leading-none ring-1"
+                    aria-label="Remove reference image"
+                    onClick={() => {
+                      URL.revokeObjectURL(file.preview);
+                      setReferenceFiles((current) => current.filter((item) => item.id !== file.id));
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          <p className="text-[11px] text-muted-foreground">Paste a screenshot, or choose up to 4 JPEG, PNG, WebP, or GIF files. Only palette, line weight, layout, texture, and finish are kept.</p>
           <p className="text-xs text-muted-foreground" data-testid="concept-board-parse">
             {parsed ? describeLine(parsed) : `Three levers: new ideas, edit a number, or a range from a number. Up to ${CONCEPT_BOARD_MAX_PER_LINE} per line.`}
             {parsed && activeEstimate != null ? ` · ${formatCents((parsed.lever === "edit" ? 1 : parsed.count) * activeEstimate)} estimated` : ""}
