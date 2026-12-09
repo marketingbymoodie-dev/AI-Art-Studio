@@ -9,6 +9,7 @@ import { randomUUID } from "crypto";
 import sharp from "sharp";
 import { CONCEPT_BOARD_THUMB_PX, type ConceptBoardBrief, type ConceptBoardPromptShape } from "@shared/conceptBoard";
 import { catalogueReferenceInstruction } from "@shared/catalogueConcept";
+import { referenceImageDataUrl } from "./reference";
 import { PETPOSTEROUS_PACK_SLUG, PETPOSTEROUS_PROFILE_KEY } from "@shared/packs/petposterous";
 import { PETPOSTEROUS_VISUAL_SYSTEMS } from "@shared/petposterousCreative";
 import { assembleCatalogueConceptPrompt, liveApparelGenerationModel } from "../catalogue-concept";
@@ -33,8 +34,12 @@ export type CheapRenderArgs = {
   brand: string;
   brief: ConceptBoardBrief;
   renderer: ImageRenderer;
-  /** For the edit lever: the target thumbnail's PNG. */
+  /** For the edit lever: the target thumbnail's PNG. Not set when referenceImages is. */
   referencePng?: Buffer | null;
+  /** Own-design JPEGs that supply a kept part, in the order the writer names them. */
+  referenceImages?: Buffer[] | null;
+  /** Which image supplies which part. Replaces the edit lever's "starting image" line. */
+  referenceNote?: string | null;
   /** Spelled-out change for an edit, folded into the prompt. */
   editNote?: string | null;
   /** Craft-check redo: the exact words spelled out letter by letter. */
@@ -52,15 +57,17 @@ function brandFolder(brand: string): string {
  * reference role → subject → ink/colour → exact text → flat artwork alone.
  * Positive statements only; the text line is the whole lettering instruction.
  */
-export function structuredBoardPrompt(brief: ConceptBoardBrief, withReference: boolean, editNote?: string | null): string {
+export function structuredBoardPrompt(brief: ConceptBoardBrief, withReference: boolean, editNote?: string | null, referenceNote?: string | null): string {
   const look = PETPOSTEROUS_VISUAL_SYSTEMS.find((system) => system.id === brief.look);
   const ink = brief.garment === "dark"
     ? "Pale, high-contrast ink that reads on a dark shirt; two or three flat colours."
     : "Deep, high-contrast ink that reads on a light shirt; two or three flat colours.";
   const lines = [
-    withReference
-      ? "Use the attached image as the style guide for line, palette and finish, and keep its composition where the change below allows."
-      : `Style: ${look?.prompt || look?.label || brief.look}.`,
+    referenceNote?.trim()
+      ? referenceNote.trim()
+      : withReference
+        ? "Use the attached image as the style guide for line, palette and finish, and keep its composition where the change below allows."
+        : `Style: ${look?.prompt || look?.label || brief.look}.`,
     `Subject: ${brief.concept}${editNote ? ` Change applied: ${editNote}` : ""}`,
     ink,
     brief.exactWords
@@ -76,15 +83,15 @@ export async function boardPrompt(
   brief: ConceptBoardBrief,
   withReference: boolean,
   editNote?: string | null,
-  options: { letterNote?: string | null; promptShape?: ConceptBoardPromptShape | null } = {},
+  options: { letterNote?: string | null; promptShape?: ConceptBoardPromptShape | null; referenceNote?: string | null } = {},
 ): Promise<string> {
   const base = options.promptShape === "structured"
-    ? structuredBoardPrompt(brief, withReference, editNote)
-    : await housePrompt(brief, withReference, editNote);
+    ? structuredBoardPrompt(brief, withReference, editNote, options.referenceNote)
+    : await housePrompt(brief, withReference, editNote, options.referenceNote);
   return options.letterNote ? `${base}\n\n${options.letterNote}` : base;
 }
 
-async function housePrompt(brief: ConceptBoardBrief, withReference: boolean, editNote?: string | null): Promise<string> {
+async function housePrompt(brief: ConceptBoardBrief, withReference: boolean, editNote?: string | null, referenceNote?: string | null): Promise<string> {
   const generationModel = await liveApparelGenerationModel();
   const concept = editNote ? `${brief.concept}\nCHANGE REQUESTED: ${editNote}` : brief.concept;
   const assembled = assembleCatalogueConceptPrompt(
@@ -103,6 +110,7 @@ async function housePrompt(brief: ConceptBoardBrief, withReference: boolean, edi
     },
     generationModel,
   );
+  if (referenceNote?.trim()) return `${assembled.prompt}\n\n${referenceNote.trim()}`;
   if (!withReference) return assembled.prompt;
   return `${assembled.prompt}\n\n${catalogueReferenceInstruction("starting", 1)}`;
 }
@@ -114,8 +122,17 @@ export function pricingKnown(renderer: ImageRenderer): boolean {
 
 export async function renderCheapThumbnail(args: CheapRenderArgs): Promise<CheapRenderResult> {
   const apiKey = await readCredential(CONCEPT_BOARD_CREDENTIAL);
-  const prompt = await boardPrompt(args.brief, Boolean(args.referencePng), args.editNote, { letterNote: args.letterNote, promptShape: args.promptShape });
-  const references = args.referencePng ? [`data:image/png;base64,${args.referencePng.toString("base64")}`] : [];
+  const images = (args.referenceImages ?? []).filter((buf) => buf?.length);
+  const references = images.length
+    ? images.map(referenceImageDataUrl)
+    : args.referencePng?.length
+      ? [referenceImageDataUrl(args.referencePng)]
+      : [];
+  const prompt = await boardPrompt(args.brief, references.length > 0, args.editNote, {
+    letterNote: args.letterNote,
+    promptShape: args.promptShape,
+    referenceNote: args.referenceNote,
+  });
   const started = Date.now();
   let result: Awaited<ReturnType<typeof renderOpenAIImage>>;
   let transparent = true;

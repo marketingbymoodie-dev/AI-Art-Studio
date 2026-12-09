@@ -20,7 +20,16 @@ import type { WriterInput, WriterOutput } from "./writer";
 import type { CheapRenderResult } from "./render";
 import type { CraftCheckResult } from "./craft";
 import { formatMenuMarkdown, matchFormat, type FormatView } from "./formats";
-import { hasStoredReference, removeStoredReferenceFiles, splitReferenceField } from "./reference";
+import {
+  buildKeepBrief,
+  hasStoredReference,
+  isCloserReference,
+  keepReferenceInstruction,
+  readReferenceRecord,
+  removeStoredReferenceFiles,
+  splitSavedReferenceText,
+  type KeepPart,
+} from "./reference";
 import type { ScoreInput, ScoredConcept } from "./score";
 
 export const CONCEPT_BOARD_SWEEP_MS = 5_000;
@@ -37,6 +46,8 @@ export type FeedbackDeps = {
     brief: ConceptBoardBrief;
     renderer: ImageRenderer;
     referencePng?: Buffer | null;
+    referenceImages?: Buffer[] | null;
+    referenceNote?: string | null;
     editNote?: string | null;
     letterNote?: string | null;
     promptShape?: ConceptBoardPromptShape | null;
@@ -48,9 +59,14 @@ export type FeedbackDeps = {
   styleTraitsFromUrl: (url: string) => Promise<{ text: string; costUsd: number | null }>;
   /** Stored upload (concept-board/refs/{uuid}.jpg) → the JPEG bytes. */
   readStoredReference?: (path: string) => Promise<Buffer>;
-  /** Those bytes → style trait text. Same vision call a URL uses. */
+  /** Those bytes → style trait text. Same vision call a URL uses. Not used for a kept part. */
   traitsFromImage?: (image: Buffer) => Promise<{ text: string; costUsd: number | null }>;
-  /** Delete a stored upload once its traits are saved, or when the line is cancelled or fails. */
+  /** Own design, kept parts only. Plain text; the content-word filter does not run. */
+  describeKeptParts?: (image: Buffer, parts: KeepPart[]) => Promise<{ text: string; costUsd: number | null }>;
+  /**
+   * Style-only files are deleted once their traits are saved.
+   * A closer-mode line keeps every stored file until its thumbnails finish or fail, and also deletes them on cancel or a terminal failure.
+   */
   removeStoredReference?: (path: string) => Promise<void>;
   /** Letter-by-letter lettering read of a render. Vision in, verdict out — never the renderer's input. */
   craftCheck: (png: Buffer, brief: ConceptBoardBrief) => Promise<CraftCheckResult>;
@@ -101,14 +117,22 @@ function lever(value: string): ConceptBoardLever {
   return value === "edit" || value === "range" ? value : "new";
 }
 
-/** A plain https URL goes through styleTraitsFromUrl unchanged. Stored uploads are read, described, and joined. */
-async function styleTraitsForReference(
+/**
+ * A plain https URL goes through styleTraitsFromUrl unchanged.
+ * Stored uploads without a kept part become style traits.
+ * An own file that supplies a kept part is described for those parts only, and its JPEG is returned for the renderer.
+ */
+async function resolveReference(
   raw: string,
-  deps: Pick<FeedbackDeps, "styleTraitsFromUrl" | "readStoredReference" | "traitsFromImage">,
-): Promise<{ text: string; costUsd: number | null }> {
-  if (!hasStoredReference(raw)) return deps.styleTraitsFromUrl(raw);
-  const { urls, paths } = splitReferenceField(raw);
+  deps: Pick<FeedbackDeps, "styleTraitsFromUrl" | "readStoredReference" | "traitsFromImage" | "describeKeptParts">,
+): Promise<{ text: string; costUsd: number | null; keepBrief: string | null; keepImages: Buffer[]; keepInstruction: string | null }> {
+  if (!hasStoredReference(raw)) {
+    const traits = await deps.styleTraitsFromUrl(raw);
+    return { text: traits.text, costUsd: traits.costUsd, keepBrief: null, keepImages: [], keepInstruction: null };
+  }
+  const { urls, files } = readReferenceRecord(raw);
   const chunks: string[] = [];
+  const kept: Array<{ keep: KeepPart[]; text: string; image: Buffer }> = [];
   let costUsd: number | null = null;
   const add = (cost: number | null) => {
     if (cost != null) costUsd = (costUsd ?? 0) + cost;
@@ -118,18 +142,34 @@ async function styleTraitsForReference(
     if (traits.text.trim()) chunks.push(traits.text.trim());
     add(traits.costUsd);
   }
-  if (paths.length && (!deps.readStoredReference || !deps.traitsFromImage)) {
+  if (files.length && (!deps.readStoredReference || !deps.traitsFromImage)) {
     throw new Error("Stored reference images are not available on this worker.");
   }
-  for (const path of paths) {
-    const image = await deps.readStoredReference!(path);
-    const traits = await deps.traitsFromImage!(image);
-    if (traits.text.trim()) chunks.push(traits.text.trim());
-    add(traits.costUsd);
+  if (files.some((file) => file.own && file.keep.length) && !deps.describeKeptParts) {
+    throw new Error("Stored reference images are not available on this worker.");
   }
+  for (const file of files) {
+    const image = await deps.readStoredReference!(file.path);
+    if (file.own && file.keep.length) {
+      const described = await deps.describeKeptParts!(image, file.keep);
+      if (described.text.trim()) kept.push({ keep: file.keep, text: described.text.trim(), image });
+      add(described.costUsd);
+    } else {
+      const traits = await deps.traitsFromImage!(image);
+      if (traits.text.trim()) chunks.push(traits.text.trim());
+      add(traits.costUsd);
+    }
+  }
+  const keepBrief = kept.length ? buildKeepBrief(kept) : null;
   const text = chunks.join("\n\n");
-  if (!text) throw new Error("No usable style traits came back from that reference.");
-  return { text, costUsd };
+  if (!text && !keepBrief) throw new Error("No usable style traits came back from that reference.");
+  return {
+    text,
+    costUsd,
+    keepBrief,
+    keepImages: kept.map((item) => item.image),
+    keepInstruction: kept.length ? keepReferenceInstruction(kept) : null,
+  };
 }
 
 /** Runs one claimed feedback line to completion. Each thumbnail is stored as soon as it renders. */
@@ -168,16 +208,40 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
     const research = await deps.researchForBrand(brand).catch(() => ({ markdown: "", sayings: [] }));
     const formatMenu = formatMenuMarkdown(formats);
 
-    // Reference URL or stored upload: style traits only. The writer and renderer below only ever see `styleTraits` (a string).
-    let styleTraits: string | null = line.styleTraits || null;
-    if (line.referenceUrl && !styleTraits) {
-      const traits = await styleTraitsForReference(line.referenceUrl, deps);
-      styleTraits = traits.text;
-      writerCostUsd = (writerCostUsd ?? 0) + (traits.costUsd ?? 0);
-      await deps.store.saveStyleTraits(line.id, styleTraits);
+    // Style-only references become text and their files are deleted here.
+    // A closer line (an own file supplying a kept part) keeps the JPEGs until every thumbnail has finished or failed.
+    const closer = isCloserReference(line.referenceUrl);
+    let styleTraits: string | null = null;
+    let keepBrief: string | null = null;
+    let keepImages: Buffer[] = [];
+    let keepInstruction: string | null = null;
+    if (line.styleTraits) {
+      if (closer) {
+        const split = splitSavedReferenceText(line.styleTraits);
+        styleTraits = split.style || null;
+        keepBrief = split.keep || null;
+      } else {
+        styleTraits = line.styleTraits;
+      }
+    }
+    if (line.referenceUrl && !line.styleTraits) {
+      const resolved = await resolveReference(line.referenceUrl, deps);
+      styleTraits = resolved.text.trim() ? resolved.text : null;
+      keepBrief = resolved.keepBrief;
+      keepImages = resolved.keepImages;
+      keepInstruction = resolved.keepInstruction;
+      writerCostUsd = (writerCostUsd ?? 0) + (resolved.costUsd ?? 0);
+      const saved = [styleTraits, keepBrief].filter((part) => part && part.trim()).join("\n\n");
+      await deps.store.saveStyleTraits(line.id, saved);
+      if (!closer) await dropStoredReferences();
+    } else if (line.styleTraits && !closer) {
       await dropStoredReferences();
-    } else if (styleTraits) {
-      await dropStoredReferences();
+    }
+    if (closer && !keepImages.length) {
+      const files = readReferenceRecord(line.referenceUrl || "").files.filter((file) => file.own && file.keep.length);
+      if (!deps.readStoredReference) throw new Error("Stored reference images are not available on this worker.");
+      keepInstruction = keepReferenceInstruction(files);
+      for (const file of files) keepImages.push(await deps.readStoredReference(file.path));
     }
 
     // Edit: one rewritten brief per target, rendered as an image edit of that thumbnail.
@@ -209,6 +273,7 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
           seeds: [],
           tasteMarkdown,
           styleTraits,
+          keepBrief,
           formatMenu,
           research: research.markdown,
           positiveOnly,
@@ -227,6 +292,7 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
         seeds,
         tasteMarkdown,
         styleTraits,
+        keepBrief,
         formatMenu,
         research: research.markdown,
         positiveOnly,
@@ -248,7 +314,7 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
     for (const job of jobs) {
       if (await deps.store.feedbackCancelRequested(line.id)) throw new FeedbackCancelled();
       try {
-        const referencePng = job.editNote && job.parent ? await deps.readArtwork(job.parent.artworkPath) : null;
+        const referencePng = keepImages.length ? null : job.editNote && job.parent ? await deps.readArtwork(job.parent.artworkPath) : null;
         // Render → read the lettering → redo with the words spelled out → drop after CRAFT_RETRIES.
         let rendered: CheapRenderResult | null = null;
         let craft: ConceptCraft = { status: "skipped", attempts: 0, readText: "", missing: [], extra: [], misspelled: [], fix: "", costUsd: null };
@@ -257,7 +323,16 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
         let usage: unknown = null;
         let durationMs = 0;
         for (let attempt = 1; attempt <= CRAFT_RETRIES + 1; attempt++) {
-          rendered = await deps.renderThumbnail({ brand, brief: job.brief, renderer, referencePng, editNote: job.editNote, letterNote, promptShape });
+          rendered = await deps.renderThumbnail({
+            brand,
+            brief: job.brief,
+            renderer,
+            referencePng,
+            editNote: job.editNote,
+            letterNote,
+            promptShape,
+            ...(keepImages.length ? { referenceImages: keepImages, referenceNote: keepInstruction } : {}),
+          });
           if (rendered.costUsd != null) renderCost = (renderCost ?? 0) + rendered.costUsd;
           usage = rendered.usage;
           durationMs += rendered.durationMs;
@@ -327,6 +402,7 @@ export async function processFeedbackLine(line: FeedbackRow, deps: FeedbackDeps)
     const notes: string[] = [];
     if (failures) notes.push(`${failures} of ${jobs.length} thumbnails failed: ${lastError}`);
     if (dropped) notes.push(`${dropped} dropped for spelling`);
+    await dropStoredReferences();
     await deps.store.finishFeedback(line.id, {
       status: "done",
       error: notes.join(" · "),
@@ -416,7 +492,7 @@ export async function realFeedbackDeps(): Promise<FeedbackDeps> {
     { readLibraryObject, removeLibraryObject },
     { seedsForLine },
     { approvedTasteMarkdown },
-    { styleTraitsFromUrl, extractStyleTraits },
+    { styleTraitsFromUrl, extractStyleTraits, describeKeptParts },
     { checkLettering, letterNoteFor },
     { formatsWithHitRates },
     { researchGroundingMarkdown },
@@ -448,6 +524,10 @@ export async function realFeedbackDeps(): Promise<FeedbackDeps> {
     readStoredReference: readLibraryObject,
     traitsFromImage: async (image) => {
       const result = await extractStyleTraits(image);
+      return { text: result.text, costUsd: result.costUsd };
+    },
+    describeKeptParts: async (image, parts) => {
+      const result = await describeKeptParts(image, parts);
       return { text: result.text, costUsd: result.costUsd };
     },
     removeStoredReference: async (path) => {

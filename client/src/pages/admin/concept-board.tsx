@@ -76,7 +76,13 @@ function cachedThumb(concept: Concept): string | null {
 const MAX_REFERENCE_FILES = 4;
 const MAX_REFERENCE_EDGE = 1024;
 
-type LocalReference = { id: string; preview: string; base64: string };
+const KEEP_PARTS = [
+  { id: "layout", label: "Keep layout" },
+  { id: "lettering", label: "Keep lettering" },
+  { id: "pose", label: "Keep pose" },
+] as const;
+type KeepPart = (typeof KEEP_PARTS)[number]["id"];
+type LocalReference = { id: string; preview: string; base64: string; own: boolean; keep: KeepPart[] };
 
 function imageFilesFromClipboard(data: DataTransfer): File[] {
   const fromFiles = Array.from(data.files).filter((file) => file.type.startsWith("image/"));
@@ -118,7 +124,7 @@ async function referenceFileToJpeg(file: File): Promise<LocalReference> {
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((result) => (result ? resolve(result) : reject(new Error("Could not read that image."))), "image/jpeg", 0.85);
     });
-    return { id: crypto.randomUUID(), preview: URL.createObjectURL(blob), base64: await blobToBase64(blob) };
+    return { id: crypto.randomUUID(), preview: URL.createObjectURL(blob), base64: await blobToBase64(blob), own: false, keep: [] };
   } finally {
     bitmap.close();
   }
@@ -235,6 +241,7 @@ export default function ConceptBoardPage() {
             seedCandidateIds: Array.from(seedIds),
             referenceUrl: referenceUrl.trim() || undefined,
             referenceImages: referenceFiles.length ? referenceFiles.map((file) => file.base64) : undefined,
+            referenceKeeps: referenceFiles.length ? referenceFiles.map((file) => ({ own: file.own, keep: file.own ? file.keep : [] })) : undefined,
           }),
         }),
       ),
@@ -506,21 +513,66 @@ export default function ConceptBoardPage() {
             </Button>
           </div>
           {referenceFiles.length ? (
-            <div className="flex flex-wrap gap-2" data-testid="concept-board-reference-previews">
+            <div className="flex flex-col gap-2" data-testid="concept-board-reference-previews">
               {referenceFiles.map((file) => (
-                <div key={file.id} className="relative">
-                  <img src={file.preview} alt="" className="h-14 w-14 rounded border object-cover" />
-                  <button
-                    type="button"
-                    className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-background text-[10px] leading-none ring-1"
-                    aria-label="Remove reference image"
-                    onClick={() => {
-                      URL.revokeObjectURL(file.preview);
-                      setReferenceFiles((current) => current.filter((item) => item.id !== file.id));
-                    }}
-                  >
-                    ×
-                  </button>
+                <div key={file.id} className="flex items-start gap-2 rounded border p-2" data-testid="concept-board-reference-file-row">
+                  <div className="relative">
+                    <img src={file.preview} alt="" className="h-14 w-14 rounded border object-cover" />
+                    <button
+                      type="button"
+                      className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-background text-[10px] leading-none ring-1"
+                      aria-label="Remove reference image"
+                      onClick={() => {
+                        URL.revokeObjectURL(file.preview);
+                        setReferenceFiles((current) => current.filter((item) => item.id !== file.id));
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <div className="space-y-1 text-xs">
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={file.own}
+                        data-testid="concept-board-own-design"
+                        onChange={(event) => {
+                          const own = event.target.checked;
+                          setReferenceFiles((current) => current.map((item) => (item.id === file.id ? { ...item, own, keep: own ? item.keep : [] } : item)));
+                        }}
+                      />
+                      Own design
+                    </label>
+                    <p className="text-muted-foreground">Only tick for designs you created or own.</p>
+                    {file.own ? (
+                      <div className="space-y-1">
+                        {KEEP_PARTS.map((part) => {
+                          const taken = referenceFiles.some((other) => other.id !== file.id && other.keep.includes(part.id));
+                          return (
+                            <label key={part.id} className="flex items-center gap-2" title={taken ? "Already taken from another image" : undefined}>
+                              <input
+                                type="checkbox"
+                                checked={file.keep.includes(part.id)}
+                                disabled={taken}
+                                data-testid={`concept-board-keep-${part.id}`}
+                                onChange={() => {
+                                  if (taken) return;
+                                  setReferenceFiles((current) => current.map((item) => {
+                                    if (item.id !== file.id) return item;
+                                    const has = item.keep.includes(part.id);
+                                    return { ...item, keep: has ? item.keep.filter((kept) => kept !== part.id) : [...item.keep, part.id] };
+                                  }));
+                                }}
+                              />
+                              {part.label}
+                              {taken ? <span className="text-muted-foreground">Already taken from another image</span> : null}
+                            </label>
+                          );
+                        })}
+                        <p className="text-muted-foreground">Pose is guided by the prompt and may drift.</p>
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               ))}
             </div>

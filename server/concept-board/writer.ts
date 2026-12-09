@@ -42,8 +42,13 @@ export type WriterInput = {
   targets: WriterTarget[];
   seeds: WriterSeed[];
   tasteMarkdown: string;
-  /** Style traits only, from a reference URL. Never content. */
+  /** Style traits only, from a reference that is not supplying a kept part. Never content. */
   styleTraits?: string | null;
+  /**
+   * Kept parts of the operator's own designs: which part comes from which
+   * reference, and a plain-text description of each. Everything else follows `text`.
+   */
+  keepBrief?: string | null;
   /** Format menu (slug: name — description, track record). Empty = no format field required. */
   formatMenu?: string;
   /** Patterns-only research grounding (recurring subjects, buyer sayings). */
@@ -107,7 +112,9 @@ export function buildWriterSystem(input: WriterInput): string {
     PETPOSTEROUS_PROMPT_PROFILE.creativeBase,
     PETPOSTEROUS_PROMPT_PROFILE.textRule,
     "Every brief is for a t-shirt graphic: one readable scene, 1–2 subjects, minimal props, a clear visual punchline.",
-    "The joke is always ours. Reference material, when given, supplies STYLE TRAITS ONLY (palette, line weight, layout, texture, finish). Never reuse another brand's subject, scene, joke, wording or character.",
+    input.keepBrief?.trim()
+      ? "The operator is reworking designs they own. The KEEPING block names which part comes from which reference, in order (for example layout and lettering from reference 1, pose from reference 2). Keep those parts. Everything else follows the FEEDBACK text. A style-trait reference, if one is also attached, still supplies palette, line weight, layout, texture, and finish only."
+      : "The joke is always ours. Reference material, when given, supplies STYLE TRAITS ONLY (palette, line weight, layout, texture, finish). Never reuse another brand's subject, scene, joke, wording or character.",
     leverRule,
     input.tasteMarkdown.trim() ? `HOUSE RULES (always obey):\n${input.tasteMarkdown.trim()}` : "",
     input.formatMenu?.trim()
@@ -189,6 +196,7 @@ export async function lintPositive(
 
 export function buildWriterUser(input: WriterInput): string {
   const lines: string[] = [`FEEDBACK: ${input.text.trim()}`];
+  if (input.keepBrief?.trim()) lines.push(input.keepBrief.trim());
   if (input.targets.length) {
     lines.push("TARGETS:");
     for (const target of input.targets) {

@@ -1,11 +1,14 @@
 /**
- * Reference URL → style traits ONLY.
+ * Reference images.
  *
- * The guardrail: the fetched image is shown to one vision call whose only job
- * is to describe palette, line weight, layout, texture and finish. What comes
- * back is plain text; the image bytes are dropped here and never stored, never
- * handed to the brief writer and never used as an image input to the renderer.
- * `processFeedbackLine` enforces the same thing structurally (see worker.test).
+ * A URL, or an upload that is not the operator's own design with a kept part,
+ * becomes style traits only. Those image bytes are not sent to the writer or
+ * the image model. `processFeedbackLine` deletes them once the traits are saved.
+ *
+ * An upload marked as the operator's own design can keep layout, lettering, or
+ * pose. Those parts are described in plain text (the content-word filter does
+ * not apply) and the stored JPEG is sent to the image model until that line's
+ * thumbnails finish. See worker.ts.
  */
 import dns from "node:dns/promises";
 import net from "node:net";
@@ -24,6 +27,13 @@ const TRAIT_TIMEOUT_MS = 60_000;
 export const STORED_REFERENCE_PREFIX = "library:";
 export const MAX_REFERENCE_UPLOADS = 4;
 export const REFERENCE_UPLOADS_PER_HOUR = 20;
+/** One source image per part, so at most three own files can carry a kept part. */
+export const CLOSER_MAX_OWN_FILES = 3;
+/** A line that keeps a part renders at most this many concepts. */
+export const CLOSER_MAX_CONCEPTS = 4;
+export const KEEP_PARTS = ["layout", "lettering", "pose"] as const;
+export type KeepPart = (typeof KEEP_PARTS)[number];
+export const KEEPING_MARKER = "KEEPING (the operator's own designs):";
 const STORED_REFERENCE_PATH = /^concept-board\/refs\/[0-9a-f-]{36}\.jpg$/i;
 const UPLOAD_HOUR_MS = 60 * 60 * 1000;
 
@@ -172,6 +182,107 @@ export async function styleTraitsFromUrl(raw: string): Promise<StyleTraitsResult
   return extractStyleTraits(image);
 }
 
+const PART_LABEL: Record<KeepPart, string> = { layout: "Layout", lettering: "Lettering", pose: "Pose" };
+
+const KEPT_PART_PROMPTS: Record<KeepPart, string> = {
+  layout: "layout: the layout and composition — framing, where the subject sits, where the lettering sits, negative space. Do not name the animal.",
+  lettering: "lettering: the lettering style and where the letters sit (weight, case, hand-drawn or clean). You may quote the words so the style is clear.",
+  pose: "pose: the pose — sitting, standing, which way it faces, what the limbs are doing. Name the kind of animal only so the pose is clear.",
+};
+
+type KeptPartRow = Partial<Record<KeepPart, unknown>>;
+
+/**
+ * Plain-text description of the parts the operator chose to keep from their own design.
+ * Unlike style traits, this is NOT passed through the content-word filter: pose words
+ * such as "sitting" and the animal name have to survive so the writer can use them.
+ */
+export async function describeKeptParts(
+  image: Buffer,
+  parts: readonly KeepPart[],
+  run: (engine: ConceptEngine<KeptPartRow>, content: ConceptUserContent, timeoutMs: number) => Promise<KeptPartRow[]> = runConceptEngine,
+): Promise<{ text: string; costUsd: number | null; model: string }> {
+  const requested = KEEP_PARTS.filter((part) => parts.includes(part));
+  if (!requested.length) throw new Error("Name a part to keep.");
+  const engine: ConceptEngine<KeptPartRow> = {
+    id: "concept-board-kept-parts",
+    logTag: "[concept-board:kept-parts]",
+    noun: "Kept-part reader",
+    system: [
+      "You describe parts of a design the operator owns. Return JSON only.",
+      `Return {${requested.map((part) => `"${part}": string`).join(", ")}} with exactly those keys.`,
+      ...requested.map((part) => KEPT_PART_PROMPTS[part]),
+      "Each field ≤ 40 words. Do not describe a part you were not asked for.",
+    ].join("\n"),
+    maxTokens: 700,
+    parse(raw: unknown) {
+      const obj = Array.isArray(raw) ? raw[0] : raw;
+      if (!obj || typeof obj !== "object") return null;
+      return [obj as KeptPartRow];
+    },
+  };
+  const rows = await run(
+    engine,
+    [
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image.toString("base64") } },
+      { type: "text", text: `Describe only these parts: ${requested.join(", ")}. JSON with those keys.` },
+    ],
+    TRAIT_TIMEOUT_MS,
+  );
+  const raw = rows[0];
+  const lines = requested
+    .map((part) => {
+      const value = String(raw?.[part] ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
+      return value ? `${PART_LABEL[part]}: ${value}` : "";
+    })
+    .filter(Boolean);
+  if (!lines.length) throw new Error("No description came back for the kept parts.");
+  const usage = takeConceptEngineUsage();
+  return {
+    text: lines.join("\n"),
+    costUsd: usage ? catalogueDraftCostUsd(usage.usage, usage.model) : null,
+    model: usage?.model || "",
+  };
+}
+
+export function partPhrase(parts: readonly KeepPart[]): string {
+  const names = KEEP_PARTS.filter((part) => parts.includes(part));
+  if (names.length <= 1) return names[0] || "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** Writer-facing text: which part comes from which reference, then each description. */
+export function buildKeepBrief(items: Array<{ keep: readonly KeepPart[]; text: string }>): string {
+  const summary = items.map((item, index) => `${partPhrase(item.keep)} from reference ${index + 1}`).join(", ");
+  const blocks = items.map((item, index) => `Reference ${index + 1}: keep ${partPhrase(item.keep)}.\n${item.text.trim()}`);
+  return `${KEEPING_MARKER} ${summary}. Everything else follows the request text.\n${blocks.join("\n\n")}`;
+}
+
+/** Image-model instruction. Names each attached image by the same order as the writer. */
+export function keepReferenceInstruction(items: Array<{ keep: readonly KeepPart[] }>): string {
+  const lines = [`REFERENCE IMAGES (${items.length}, in order):`];
+  items.forEach((item, index) => {
+    lines.push(`Image ${index + 1}: keep its ${partPhrase(item.keep)}.`);
+  });
+  lines.push("Draw a new design. Keep only the named part of each image. Everything else follows the concept. Pose is guided by the image and may drift.");
+  lines.push("Return one print-ready design on a transparent background. No mockup, no shirt, and no scene behind the art.");
+  return lines.join("\n");
+}
+
+export function splitSavedReferenceText(saved: string): { style: string; keep: string } {
+  const at = saved.indexOf(KEEPING_MARKER);
+  if (at < 0) return { style: saved.trim(), keep: "" };
+  return { style: saved.slice(0, at).trim(), keep: saved.slice(at).trim() };
+}
+
+/** Data URL for the image model. Stored references are JPEG; an edit's parent artwork is PNG. */
+export function referenceImageDataUrl(bytes: Buffer): string {
+  const jpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const mime = jpeg ? "image/jpeg" : "image/png";
+  return `data:${mime};base64,${bytes.toString("base64")}`;
+}
+
 /** Same pixels the URL fetch hands to the vision call: ≤1024px JPEG. */
 export function toReferenceJpeg(bytes: Buffer): Promise<Buffer> {
   return sharp(bytes).flatten({ background: { r: 128, g: 128, b: 128 } }).resize({ width: 1024, height: 1024, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
@@ -230,46 +341,146 @@ export function referenceImageBuffers(value: unknown): Buffer[] {
   });
 }
 
+export type StoredReferenceFile = { path: string; own: boolean; keep: KeepPart[] };
+
+export type ReferenceKeepChoice = { own: boolean; keep: KeepPart[] };
+
+function asKeepList(value: unknown): KeepPart[] {
+  if (value == null) return [];
+  const list = Array.isArray(value) ? value : String(value).split(",");
+  const found = new Set<KeepPart>();
+  for (const item of list) {
+    const part = String(item ?? "").trim().toLowerCase();
+    if (!part) continue;
+    if (!KEEP_PARTS.includes(part as KeepPart)) throw new Error("Keep parts are layout, lettering, or pose.");
+    found.add(part as KeepPart);
+  }
+  return KEEP_PARTS.filter((part) => found.has(part));
+}
+
+/**
+ * Keep choices are honoured only for an uploaded file whose own flag is true.
+ * A missing or false own flag drops the keep list. Call this with the upload
+ * count: a URL has no file, so any keep sent beside a URL is ignored.
+ * Each part may belong to one file. A fourth file that still carries a part is refused.
+ */
+export function normaliseReferenceKeeps(fileCount: number, raw: unknown): ReferenceKeepChoice[] {
+  if (raw != null && !Array.isArray(raw)) throw new Error("Reference keep choices must be a list.");
+  const list = Array.isArray(raw) ? raw : [];
+  const rows = Array.from({ length: fileCount }, (_, index) => {
+    const item = list[index];
+    const own = Boolean(item && typeof item === "object" && (item as { own?: unknown }).own === true);
+    const keep = own ? asKeepList((item as { keep?: unknown } | undefined)?.keep) : [];
+    return { own, keep };
+  });
+  const used = new Map<KeepPart, number>();
+  let carriers = 0;
+  rows.forEach((row, index) => {
+    if (!row.keep.length) return;
+    carriers += 1;
+    if (carriers > CLOSER_MAX_OWN_FILES) {
+      throw new Error("At most 3 of your own images can supply a kept part (one image per part).");
+    }
+    for (const part of row.keep) {
+      const prev = used.get(part);
+      if (prev != null) throw new Error(`${PART_LABEL[part]} is already taken from image ${prev + 1}.`);
+      used.set(part, index);
+    }
+  });
+  return rows;
+}
+
+/** Closer mode (any kept part) refuses a line that would render more than 4 concepts. */
+export function assertCloserConceptCount(keeps: Array<{ keep: readonly KeepPart[] }>, conceptCount: number): void {
+  if (!keeps.some((row) => row.keep.length > 0)) return;
+  if (conceptCount > CLOSER_MAX_CONCEPTS) {
+    throw new Error("A line that keeps layout, lettering, or pose can make at most 4 concepts.");
+  }
+}
+
+function formatStoredReference(file: { path: string; own?: boolean; keep?: readonly KeepPart[] }): string {
+  if (!STORED_REFERENCE_PATH.test(file.path)) throw new Error("That stored reference path is not valid.");
+  if (file.own) {
+    const keep = KEEP_PARTS.filter((part) => file.keep?.includes(part));
+    return `own:${keep.join(",")}:${file.path}`;
+  }
+  return `${STORED_REFERENCE_PREFIX}${file.path}`;
+}
+
+export function parseStoredReferenceLine(line: string): StoredReferenceFile | null {
+  const trimmed = line.trim();
+  if (trimmed.startsWith(STORED_REFERENCE_PREFIX)) {
+    const path = trimmed.slice(STORED_REFERENCE_PREFIX.length);
+    if (!STORED_REFERENCE_PATH.test(path)) throw new Error("That stored reference path is not valid.");
+    return { path, own: false, keep: [] };
+  }
+  if (!trimmed.startsWith("own:")) return null;
+  const rest = trimmed.slice("own:".length);
+  const marker = ":concept-board/";
+  const idx = rest.indexOf(marker);
+  if (idx < 0) throw new Error("That stored reference path is not valid.");
+  const keep = asKeepList(idx === 0 ? [] : rest.slice(0, idx).split(","));
+  const path = rest.slice(idx + 1);
+  if (!STORED_REFERENCE_PATH.test(path)) throw new Error("That stored reference path is not valid.");
+  return { path, own: true, keep };
+}
+
+export function readReferenceRecord(raw: string): { urls: string[]; files: StoredReferenceFile[] } {
+  const urls: string[] = [];
+  const files: StoredReferenceFile[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith(STORED_REFERENCE_PREFIX) || trimmed.startsWith("own:")) {
+      const file = parseStoredReferenceLine(trimmed);
+      if (file) files.push(file);
+      continue;
+    }
+    urls.push(trimmed);
+  }
+  return { urls, files };
+}
+
+export function isCloserReference(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return readReferenceRecord(raw).files.some((file) => file.own && file.keep.length > 0);
+}
+
 export function storedReferencePaths(raw: string | null | undefined): string[] {
   const paths: string[] = [];
   for (const line of String(raw || "").split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (!trimmed.startsWith(STORED_REFERENCE_PREFIX)) continue;
-    const path = trimmed.slice(STORED_REFERENCE_PREFIX.length);
-    if (STORED_REFERENCE_PATH.test(path)) paths.push(path);
+    if (!trimmed.startsWith(STORED_REFERENCE_PREFIX) && !trimmed.startsWith("own:")) continue;
+    try {
+      const file = parseStoredReferenceLine(trimmed);
+      if (file) paths.push(file.path);
+    } catch {
+      continue;
+    }
   }
   return paths;
 }
 
 export function hasStoredReference(raw: string | null | undefined): boolean {
-  return String(raw || "").split(/\r?\n/).some((line) => line.trim().startsWith(STORED_REFERENCE_PREFIX));
-}
-
-/** https lines stay plain URLs. Stored files are `library:concept-board/refs/{uuid}.jpg`, one per line. */
-export function splitReferenceField(raw: string): { urls: string[]; paths: string[] } {
-  const urls: string[] = [];
-  const paths: string[] = [];
-  for (const line of raw.split(/\r?\n/)) {
+  return String(raw || "").split(/\r?\n/).some((line) => {
     const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (!trimmed.startsWith(STORED_REFERENCE_PREFIX)) {
-      urls.push(trimmed);
-      continue;
-    }
-    const path = trimmed.slice(STORED_REFERENCE_PREFIX.length);
-    if (!STORED_REFERENCE_PATH.test(path)) throw new Error("That stored reference path is not valid.");
-    paths.push(path);
-  }
-  return { urls, paths };
+    return trimmed.startsWith(STORED_REFERENCE_PREFIX) || trimmed.startsWith("own:");
+  });
 }
 
-export function composeReferenceField(httpsUrl: string | null, paths: string[]): string | null {
+/** https lines stay plain URLs. Stored files are `library:` or `own:` plus a bucket path, one per line. */
+export function splitReferenceField(raw: string): { urls: string[]; paths: string[] } {
+  const record = readReferenceRecord(raw);
+  return { urls: record.urls, paths: record.files.map((file) => file.path) };
+}
+
+export function composeReferenceField(
+  httpsUrl: string | null,
+  files: Array<string | { path: string; own?: boolean; keep?: readonly KeepPart[] }>,
+): string | null {
   const lines: string[] = [];
   if (httpsUrl) lines.push(httpsUrl);
-  for (const path of paths) {
-    if (!STORED_REFERENCE_PATH.test(path)) throw new Error("That stored reference path is not valid.");
-    lines.push(`${STORED_REFERENCE_PREFIX}${path}`);
-  }
+  for (const file of files) lines.push(formatStoredReference(typeof file === "string" ? { path: file } : file));
   return lines.length ? lines.join("\n") : null;
 }
 

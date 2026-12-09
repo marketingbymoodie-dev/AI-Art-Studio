@@ -1,15 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 import {
+  assertCloserConceptCount,
+  buildKeepBrief,
+  composeReferenceField,
   decodeReferenceUpload,
   decodeReferenceUploads,
+  describeKeptParts,
   extractStyleTraits,
+  isCloserReference,
+  normaliseReferenceKeeps,
   parseReferenceUrl,
+  readReferenceRecord,
   REFERENCE_UPLOADS_PER_HOUR,
+  referenceImageDataUrl,
   releaseReferenceUploads,
   reserveReferenceUploads,
   resetReferenceUploadLimitForTests,
   sanitizeStyleTraits,
+  storedReferencePaths,
   styleTraitsText,
 } from "./reference";
 import { buildProposeUser, filterProposals, type TasteEvidence } from "./taste";
@@ -97,6 +106,98 @@ describe("reference image uploads", () => {
     releaseReferenceUploads("petstage.myshopify.com", ids.slice(0, 1));
     expect(() => reserveReferenceUploads("petstage.myshopify.com", 1, 1_000)).not.toThrow();
     resetReferenceUploadLimitForTests();
+  });
+});
+
+describe("own-design keep choices", () => {
+  const pathA = "concept-board/refs/11111111-1111-4111-8111-111111111111.jpg";
+  const pathB = "concept-board/refs/22222222-2222-4222-8222-222222222222.jpg";
+  const pathC = "concept-board/refs/33333333-3333-4333-8333-333333333333.jpg";
+
+  it("ignores keep choices when the file is not marked as the operator's own", () => {
+    expect(normaliseReferenceKeeps(1, [{ own: false, keep: ["pose", "layout"] }])).toEqual([{ own: false, keep: [] }]);
+    expect(normaliseReferenceKeeps(1, [{ keep: ["pose"] }])).toEqual([{ own: false, keep: [] }]);
+    const field = composeReferenceField(null, [{ path: pathA, own: false, keep: ["pose"] }]);
+    expect(field).toBe(`library:${pathA}`);
+    expect(isCloserReference(field)).toBe(false);
+  });
+
+  it("ignores keep choices on a URL, which stays a plain https address", () => {
+    expect(normaliseReferenceKeeps(0, [{ own: true, keep: ["pose"] }])).toEqual([]);
+    const field = composeReferenceField("https://example.com/a.png", []);
+    expect(field).toBe("https://example.com/a.png");
+    expect(readReferenceRecord(field!).files).toEqual([]);
+    expect(isCloserReference(field)).toBe(false);
+    expect(storedReferencePaths(field)).toEqual([]);
+  });
+
+  it("refuses the same part on two images", () => {
+    expect(() => normaliseReferenceKeeps(2, [
+      { own: true, keep: ["layout", "lettering"] },
+      { own: true, keep: ["lettering"] },
+    ])).toThrow(/Lettering is already taken from image 1/);
+  });
+
+  it("refuses a fourth own file that still carries a kept part", () => {
+    expect(() => normaliseReferenceKeeps(4, [
+      { own: true, keep: ["layout"] },
+      { own: true, keep: ["lettering"] },
+      { own: true, keep: ["pose"] },
+      { own: true, keep: ["layout"] },
+    ])).toThrow(/At most 3 of your own images can supply a kept part/);
+  });
+
+  it("refuses more than 4 concepts when a part is kept, and allows them otherwise", () => {
+    expect(() => assertCloserConceptCount([{ keep: ["pose"] }], 5)).toThrow(/at most 4 concepts/);
+    expect(() => assertCloserConceptCount([{ keep: ["layout", "lettering"] }], 4)).not.toThrow();
+    expect(() => assertCloserConceptCount([{ keep: [] }], 20)).not.toThrow();
+  });
+
+  it("records which own file supplies which parts, and names them in reference order", () => {
+    const keeps = normaliseReferenceKeeps(3, [
+      { own: true, keep: ["lettering", "layout"] },
+      { own: false, keep: ["pose"] },
+      { own: true, keep: ["pose"] },
+    ]);
+    const field = composeReferenceField(null, [
+      { path: pathA, ...keeps[0] },
+      { path: pathB, ...keeps[1] },
+      { path: pathC, ...keeps[2] },
+    ]);
+    expect(field).toBe(`own:layout,lettering:${pathA}\nlibrary:${pathB}\nown:pose:${pathC}`);
+    const record = readReferenceRecord(field!);
+    expect(record.files[0]).toEqual({ path: pathA, own: true, keep: ["layout", "lettering"] });
+    expect(record.files[1]).toEqual({ path: pathB, own: false, keep: [] });
+    expect(record.files[2]).toEqual({ path: pathC, own: true, keep: ["pose"] });
+    expect(storedReferencePaths(field)).toEqual([pathA, pathB, pathC]);
+    expect(buildKeepBrief([
+      { keep: ["layout", "lettering"], text: "Layout: centred badge.\nLettering: tall caps." },
+      { keep: ["pose"], text: "Pose: the dog is sitting facing left." },
+    ])).toBe([
+      "KEEPING (the operator's own designs): layout and lettering from reference 1, pose from reference 2. Everything else follows the request text.",
+      "Reference 1: keep layout and lettering.",
+      "Layout: centred badge.",
+      "Lettering: tall caps.",
+      "",
+      "Reference 2: keep pose.",
+      "Pose: the dog is sitting facing left.",
+    ].join("\n"));
+  });
+
+  it("does not run the content-word filter on a kept-part description", async () => {
+    const image = Buffer.from("kept-jpeg");
+    const run = vi.fn(async () => [{ pose: "The dog is sitting facing left, one paw lifted." }]);
+    const result = await describeKeptParts(image, ["pose"], run as never);
+    expect(result.text).toBe("Pose: The dog is sitting facing left, one paw lifted.");
+    expect(result.text).toMatch(/\bdog\b/);
+    expect(result.text).toMatch(/\bsitting\b/);
+    expect(sanitizeStyleTraits({ layout: "The dog is sitting facing left." }).layout).toBe("");
+    expect(JSON.stringify(result)).not.toContain(image.toString("base64"));
+  });
+
+  it("labels a stored JPEG as jpeg and a PNG as png", () => {
+    expect(referenceImageDataUrl(Buffer.from([0xff, 0xd8, 0xff, 0x00]))).toMatch(/^data:image\/jpeg;base64,/);
+    expect(referenceImageDataUrl(Buffer.from([0x89, 0x50, 0x4e, 0x47]))).toMatch(/^data:image\/png;base64,/);
   });
 });
 

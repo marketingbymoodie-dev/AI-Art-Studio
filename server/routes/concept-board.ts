@@ -22,8 +22,10 @@ import * as store from "../concept-board/store";
 import { listOwnDesigns } from "../concept-board/seeds";
 import { kickConceptBoardWorker, realFeedbackDeps, scoreLineConcepts } from "../concept-board/worker";
 import {
+  assertCloserConceptCount,
   composeReferenceField,
   decodeReferenceUploads,
+  normaliseReferenceKeeps,
   parseReferenceUrl,
   referenceImageBuffers,
   releaseReferenceUploads,
@@ -265,9 +267,13 @@ export function registerConceptBoardRoutes(app: Express, deps: { isAuthenticated
           return;
         }
       }
-      // Reference URL is validated here. Uploaded files are resized and stored; the worker reduces either one to text traits.
+      // Reference URL is validated here. Uploaded files are resized and stored.
+      // Keep choices apply only to an uploaded file ticked as the operator's own design, never to a URL.
       const httpsUrl = parseReferenceUrl(req.body?.referenceUrl)?.toString() ?? null;
       const uploads = await decodeReferenceUploads(referenceImageBuffers(req.body?.referenceImages));
+      const keeps = normaliseReferenceKeeps(uploads.length, req.body?.referenceKeeps);
+      const conceptCount = parsed.lever === "edit" ? parsed.targets.length : parsed.count;
+      assertCloserConceptCount(keeps, conceptCount);
       let reserved: number[] = [];
       const written: string[] = [];
       try {
@@ -279,7 +285,10 @@ export function registerConceptBoardRoutes(app: Express, deps: { isAuthenticated
             written.push(path);
           }
         }
-        const referenceUrl = composeReferenceField(httpsUrl, written);
+        const referenceUrl = composeReferenceField(
+          httpsUrl,
+          written.map((path, index) => ({ path, own: keeps[index]?.own === true, keep: keeps[index]?.keep ?? [] })),
+        );
         const row = await store.enqueueFeedback({
           brand,
           text,

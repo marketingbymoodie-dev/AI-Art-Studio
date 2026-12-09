@@ -1678,9 +1678,14 @@ export const conceptBoardFeedback = pgTable("concept_board_feedback", {
   targets: jsonb("targets").$type<number[]>().notNull().default(sql`'[]'::jsonb`),
   requestedCount: integer("requested_count").notNull(),
   seedCandidateIds: jsonb("seed_candidate_ids").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
-  /** Optional reference URL. Only style traits are extracted; the image never reaches the writer or renderer. */
+  /**
+   * One line per reference. An https URL, `library:{path}` (style only), or
+   * `own:{parts}:{path}` when the upload is the operator's own design.
+   * Parts are layout, lettering, pose. This is the record of which file was
+   * marked own and which part it supplies.
+   */
   referenceUrl: text("reference_url"),
-  /** Extracted style traits (palette, line weight, layout, texture, finish). Plain text. */
+  /** Style traits, plus kept-part descriptions when an own design supplies them. Plain text. */
   styleTraits: text("style_traits"),
   /** queued | running | done | failed | cancelled */
   status: text("status").notNull().default("queued"),

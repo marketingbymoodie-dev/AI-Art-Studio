@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ConceptBoardBrief } from "@shared/conceptBoard";
 import { boardRenderer, resolveBoardRender } from "./config";
 import { CRAFT_RETRIES, processFeedbackLine, processSend, type FeedbackDeps, type SendDeps } from "./worker";
+import { buildWriterSystem, buildWriterUser } from "./writer";
 import type { ConceptRow, FeedbackRow } from "./store";
 import type { FormatView } from "./formats";
 
@@ -392,6 +393,163 @@ describe("concept board feedback lane", () => {
     expect(deps.renderThumbnail).not.toHaveBeenCalled();
     expect(finished[0]).toMatchObject({ status: "failed", error: expect.stringContaining("OPENAI_API_KEY_CONCEPT_BOARD") });
     expect(() => boardRenderer(resolveBoardRender(null, { keyConfigured: true }), { keyConfigured: true })).toThrow(/CONCEPT_BOARD_IMAGE_MODEL/);
+  });
+
+  const jpegA = Buffer.from([0xff, 0xd8, 0xff, 0x01]);
+  const jpegB = Buffer.from([0xff, 0xd8, 0xff, 0x02]);
+
+  it("a style-only upload is deleted once its traits are saved, before any thumbnail", async () => {
+    const { deps } = fakeDeps();
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: `library:${storedA}` }), deps);
+    const removedAt = (deps.removeStoredReference as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    const renderedAt = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    expect(removedAt).toBeLessThan(renderedAt);
+    expect((deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls[0][0].referenceImages).toBeUndefined();
+    expect(deps.traitsFromImage).toHaveBeenCalled();
+  });
+
+  it("an own file with no kept part stays style-only", async () => {
+    const { deps } = fakeDeps();
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: `own::${storedA}` }), deps);
+    expect(deps.traitsFromImage).toHaveBeenCalled();
+    expect(deps.describeKeptParts).toBeUndefined();
+    const call = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(call.referenceImages).toBeUndefined();
+    expect(call.referencePng).toBeNull();
+    const removedAt = (deps.removeStoredReference as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    const renderedAt = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    expect(removedAt).toBeLessThan(renderedAt);
+  });
+
+  it("closer mode describes only the kept parts, sends those JPEGs in writer order, and deletes them after the thumbnails", async () => {
+    const { deps, finished } = fakeDeps({
+      readStoredReference: vi.fn(async (path: string) => (path === storedA ? jpegA : jpegB)),
+      describeKeptParts: vi.fn(async (_image: Buffer, parts: string[]) => ({
+        text: parts.includes("pose")
+          ? "Pose: the dog is sitting facing left."
+          : "Layout: centred badge.\nLettering: tall condensed caps across the top.",
+        costUsd: 0.004,
+      })),
+    });
+    await processFeedbackLine(line({
+      requestedCount: 2,
+      text: "do this with a husky",
+      referenceUrl: `own:layout,lettering:${storedA}\nown:pose:${storedB}`,
+    }), deps);
+    expect(deps.traitsFromImage).not.toHaveBeenCalled();
+    expect(deps.styleTraitsFromUrl).not.toHaveBeenCalled();
+    expect(deps.describeKeptParts).toHaveBeenCalledTimes(2);
+    const writerInput = (deps.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(writerInput.keepBrief).toContain("layout and lettering from reference 1, pose from reference 2");
+    expect(writerInput.keepBrief).toContain("Everything else follows the request text.");
+    expect(writerInput.keepBrief).toContain("the dog is sitting");
+    expect(writerInput.text).toBe("do this with a husky");
+    expect(writerInput.styleTraits).toBeNull();
+    expect(JSON.stringify(writerInput)).not.toMatch(/concept-board\/refs|base64/);
+    const renders = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls;
+    expect(renders).toHaveLength(2);
+    for (const call of renders) {
+      expect(call[0].referenceImages).toEqual([jpegA, jpegB]);
+      expect(call[0].referenceNote).toContain("Image 1: keep its layout and lettering.");
+      expect(call[0].referenceNote).toContain("Image 2: keep its pose.");
+      expect(call[0].referencePng).toBeNull();
+    }
+    const firstRenderAt = renders[0][0] && (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    const secondRenderAt = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.invocationCallOrder[1];
+    const removedAt = (deps.removeStoredReference as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    expect(firstRenderAt).toBeLessThan(removedAt);
+    expect(secondRenderAt).toBeLessThan(removedAt);
+    expect(deps.removeStoredReference).toHaveBeenCalledWith(storedA);
+    expect(deps.removeStoredReference).toHaveBeenCalledWith(storedB);
+    expect((finished[0] as { writerCostUsd: number }).writerCostUsd).toBeCloseTo(0.012, 5);
+  });
+
+  it("a non-own file on a closer line stays style-only and is not sent to the renderer", async () => {
+    const { deps } = fakeDeps({
+      readStoredReference: vi.fn(async (path: string) => (path === storedA ? jpegA : Buffer.from("style-jpeg"))),
+      describeKeptParts: vi.fn(async () => ({ text: "Layout: centred badge.", costUsd: 0.001 })),
+      traitsFromImage: vi.fn(async () => ({ text: "Palette: ink black", costUsd: 0.002 })),
+    });
+    await processFeedbackLine(line({
+      requestedCount: 1,
+      referenceUrl: `library:${storedB}\nown:layout:${storedA}`,
+    }), deps);
+    expect(deps.traitsFromImage).toHaveBeenCalledTimes(1);
+    expect(deps.describeKeptParts).toHaveBeenCalledTimes(1);
+    const writerInput = (deps.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(writerInput.styleTraits).toContain("Palette: ink black");
+    expect(writerInput.keepBrief).toContain("layout from reference 1");
+    expect(writerInput.keepBrief).not.toContain("ink black");
+    const call = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(call.referenceImages).toEqual([jpegA]);
+    const renderedAt = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    const removedAt = (deps.removeStoredReference as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    expect(renderedAt).toBeLessThan(removedAt);
+    expect(deps.removeStoredReference).toHaveBeenCalledWith(storedA);
+    expect(deps.removeStoredReference).toHaveBeenCalledWith(storedB);
+  });
+
+  it("deletes a closer line's files when rendering fails terminally, and when the line is cancelled before a thumbnail", async () => {
+    const broken = fakeDeps({
+      readStoredReference: vi.fn(async () => jpegA),
+      describeKeptParts: vi.fn(async () => ({ text: "Pose: the dog is sitting.", costUsd: 0.001 })),
+      renderThumbnail: vi.fn(async () => { throw new Error("credential missing"); }),
+    });
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: `own:pose:${storedA}` }), broken.deps);
+    const renderedAt = (broken.deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    const removedAt = (broken.deps.removeStoredReference as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    expect(renderedAt).toBeLessThan(removedAt);
+    expect(broken.deps.removeStoredReference).toHaveBeenCalledWith(storedA);
+    expect(broken.finished[0]).toMatchObject({ status: "failed" });
+
+    const cancelled = fakeDeps({
+      readStoredReference: vi.fn(async () => jpegA),
+      describeKeptParts: vi.fn(async () => ({ text: "Pose: the dog is sitting.", costUsd: 0.001 })),
+    });
+    (cancelled.deps.store.feedbackCancelRequested as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    await processFeedbackLine(line({ requestedCount: 1, referenceUrl: `own:pose:${storedA}` }), cancelled.deps);
+    expect(cancelled.deps.renderThumbnail).not.toHaveBeenCalled();
+    expect(cancelled.deps.removeStoredReference).toHaveBeenCalledWith(storedA);
+    expect(cancelled.finished[0]).toMatchObject({ status: "cancelled" });
+  });
+
+  it("a closer retry reuses the saved description, re-reads the JPEG, and still deletes it after the thumbnail", async () => {
+    const saved = [
+      "KEEPING (the operator's own designs): pose from reference 1. Everything else follows the request text.",
+      "Reference 1: keep pose.",
+      "Pose: the dog is sitting.",
+    ].join("\n");
+    const { deps } = fakeDeps({ readStoredReference: vi.fn(async () => jpegA) });
+    await processFeedbackLine(line({
+      requestedCount: 1,
+      text: "do this with a husky",
+      referenceUrl: `own:pose:${storedA}`,
+      styleTraits: saved,
+    }), deps);
+    expect(deps.describeKeptParts).toBeUndefined();
+    expect(deps.traitsFromImage).not.toHaveBeenCalled();
+    expect(deps.readStoredReference).toHaveBeenCalledWith(storedA);
+    const writerInput = (deps.writeBriefs as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(writerInput.keepBrief).toContain("pose from reference 1");
+    expect(writerInput.keepBrief).toContain("the dog is sitting");
+    expect((deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.calls[0][0].referenceImages).toEqual([jpegA]);
+    const renderedAt = (deps.renderThumbnail as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    const removedAt = (deps.removeStoredReference as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    expect(renderedAt).toBeLessThan(removedAt);
+  });
+
+  it("the writer is told to keep only the named parts when a keep brief is set, and stays style-only otherwise", () => {
+    const keepBrief = "KEEPING (the operator's own designs): layout and lettering from reference 1. Everything else follows the request text.";
+    const input = { lever: "new" as const, text: "do this with a husky", count: 1, targets: [], seeds: [], tasteMarkdown: "", keepBrief };
+    const system = buildWriterSystem(input);
+    expect(system).toContain("layout and lettering from reference 1, pose from reference 2");
+    expect(system).not.toContain("STYLE TRAITS ONLY");
+    const plain = buildWriterSystem({ ...input, keepBrief: null });
+    expect(plain).toContain("STYLE TRAITS ONLY");
+    expect(plain).not.toContain("reworking designs they own");
+    const user = buildWriterUser(input);
+    expect(user.startsWith("FEEDBACK: do this with a husky\n")).toBe(true);
+    expect(user).toContain("layout and lettering from reference 1");
   });
 
   it("picker overrides env; env fills in when the picker is empty", () => {
