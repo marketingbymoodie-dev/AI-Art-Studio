@@ -287,8 +287,8 @@ async function candidateIdFor(res: Response, value: unknown, requestShop: string
   return resolved.id;
 }
 
-/** The selected type when this shop owns it. Staging with no selection uses the demo Softstyle row. */
-async function studioGarment(raw: unknown, requestShop: string | null | undefined): Promise<{ id: number; name: string }> {
+/** The selected type when this shop owns it. Staging with no selection uses the demo Softstyle row. exact refuses that fallback. */
+async function studioGarment(raw: unknown, requestShop: string | null | undefined, exact = false): Promise<{ id: number; name: string }> {
   const profile = operatorCatalogueForShop(requestShop);
   const id = Number(raw);
   const { db } = await import("../db");
@@ -306,6 +306,7 @@ async function studioGarment(raw: unknown, requestShop: string | null | undefine
       .limit(1);
     const owned = Boolean(row && !row.platformRef && catalogueShopDomain(row.shop) === profile.shop);
     if (row && owned) return { id: row.id, name: row.name };
+    if (exact) return { id: 0, name: "" };
   }
   const fallbackId = await defaultCatalogueTypeId(requestShop);
   if (!fallbackId) return { id: 0, name: "" };
@@ -1421,16 +1422,27 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
       const { publishCatalogueCandidate, PublishRefusal, sceneForType } = await import("../catalogue-publish");
       const { enqueueCataloguePublish } = await import("../catalogue-publish-jobs");
       const { db } = await import("../db");
-      const rawTargets = Array.isArray(req.body?.targets) && req.body.targets.length
-        ? req.body.targets
-        : [{ productTypeId: req.body?.productTypeId, selectedColors: req.body?.selectedColors, heroColor: req.body?.heroColor }];
+      const { requestedListingTypeIds } = await import("@shared/catalogueStudioListing");
+      const requestedIds = requestedListingTypeIds(req.body);
+      if (!requestedIds.length) {
+        const reason = "Tick a product to create a listing.";
+        res.status(400).json({ error: reason, reasons: [reason] });
+        return;
+      }
+      const rawTargets = Array.isArray(req.body?.targets) ? req.body.targets : [];
       const storedHeroes = readPublishHeroColors((await readCandidateRow(id))?.publishHeroColors);
       const seen = new Set<number>();
       const targets: Array<{ productTypeId: number; name: string; selectedColors: Array<{ name: string; hex: string }>; heroColor: string }> = [];
-      for (const row of rawTargets) {
-        const garment = await studioGarment(row?.productTypeId, req.shopDomain);
-        if (!garment.id || seen.has(garment.id)) continue;
+      for (const typeId of requestedIds) {
+        const garment = await studioGarment(typeId, req.shopDomain, true);
+        if (!garment.id || garment.id !== typeId) {
+          const reason = `Product type ${typeId} is not on this shop.`;
+          res.status(400).json({ error: reason, reasons: [reason] });
+          return;
+        }
+        if (seen.has(garment.id)) continue;
         seen.add(garment.id);
+        const row = rawTargets.find((item: { productTypeId?: unknown }) => Number(item?.productTypeId) === typeId);
         const colors = sortCatalogueColours((Array.isArray(row?.selectedColors) ? row.selectedColors : []).map((c: { name?: string; hex?: string }) => ({
           name: String(c?.name || ""),
           hex: String(c?.hex || "").replace(/^#/, ""),
