@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  catalogueFacebookBackfillCandidate,
+  catalogueSalesChannels,
   creatorMerchandiseMissingMessage,
   isCheckoutPublication,
+  isFacebookInstagramPublication,
   isMerchandiseMissingError,
   isOnlineStorePublication,
   isPosPublication,
+  publishCatalogueFacebookInstagram,
+  publishCatalogueProductToOnlineStore,
   shadowPublicationPlan,
   isStorefrontLiveStatus,
   partitionPublications,
@@ -139,6 +144,158 @@ describe("productIsStorefrontLive", () => {
         status: "ACTIVE",
       }),
     ).toBe(true);
+  });
+});
+
+describe("catalogue sales channels", () => {
+  const channels = [
+    { id: "gid://shopify/Publication/1", name: "Online Store" },
+    { id: "gid://shopify/Publication/2", name: "Shop" },
+    { id: "gid://shopify/Publication/3", name: "Facebook & Instagram" },
+    { id: "gid://shopify/Publication/4", name: "Point of Sale" },
+  ];
+
+  it("matches Facebook & Instagram with either spelling", () => {
+    expect(isFacebookInstagramPublication("Facebook & Instagram")).toBe(true);
+    expect(isFacebookInstagramPublication("facebook and instagram")).toBe(true);
+    expect(isFacebookInstagramPublication("FACEBOOK & INSTAGRAM")).toBe(true);
+    expect(isFacebookInstagramPublication("Shop")).toBe(false);
+    expect(isFacebookInstagramPublication("Facebook Shop")).toBe(false);
+  });
+
+  it("selects only Online Store and Facebook & Instagram", () => {
+    const plan = catalogueSalesChannels(channels);
+    expect(plan.onlineStore?.id).toBe("gid://shopify/Publication/1");
+    expect(plan.facebookInstagram?.name).toBe("Facebook & Instagram");
+    expect(catalogueSalesChannels([{ id: "9", name: "Facebook and Instagram" }]).facebookInstagram?.id).toBe("9");
+  });
+
+  it("keeps active Petposterous products that are missing Facebook & Instagram", () => {
+    expect(catalogueFacebookBackfillCandidate({
+      vendor: "Petposterous",
+      status: "ACTIVE",
+      channels: ["Online Store", "Shop"],
+    })).toBe(true);
+    expect(catalogueFacebookBackfillCandidate({
+      vendor: "Petposterous",
+      status: "ACTIVE",
+      channels: ["Online Store", "Facebook and Instagram"],
+    })).toBe(false);
+    expect(catalogueFacebookBackfillCandidate({
+      vendor: "Petposterous",
+      status: "DRAFT",
+      channels: ["Online Store"],
+    })).toBe(false);
+    expect(catalogueFacebookBackfillCandidate({
+      vendor: "Other",
+      status: "ACTIVE",
+      channels: ["Online Store"],
+    })).toBe(false);
+  });
+
+  function mockShopify(publications: Array<{ id: string; name: string }>, publishErrorFor?: string) {
+    const calls: Array<{ query: string; variables?: { input?: Array<{ publicationId: string }> } }> = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body || "{}"));
+      calls.push(body);
+      const query = String(body.query || "");
+      if (query.includes("publications(first:")) {
+        return new Response(JSON.stringify({
+          data: { publications: { edges: publications.map((node) => ({ node })) } },
+        }), { status: 200 });
+      }
+      if (query.includes("publishablePublish")) {
+        const publicationId = body.variables?.input?.[0]?.publicationId;
+        const message = publishErrorFor && publicationId === publishErrorFor ? "Channel rejected the product" : "";
+        return new Response(JSON.stringify({
+          data: { publishablePublish: { userErrors: message ? [{ message }] : [] } },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ data: {} }), { status: 200 });
+    }) as typeof fetch;
+    return {
+      calls,
+      restore() { globalThis.fetch = original; },
+    };
+  }
+
+  it("publishes Online Store and Facebook & Instagram and unpublishes nothing", async () => {
+    const shopify = mockShopify(channels);
+    const warnings: unknown[][] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => { warnings.push(args); };
+    try {
+      await publishCatalogueProductToOnlineStore("demo.myshopify.com", "token", "55");
+    } finally {
+      console.warn = warn;
+      shopify.restore();
+    }
+    const published = shopify.calls
+      .filter((call) => call.query.includes("publishablePublish"))
+      .map((call) => call.variables?.input?.[0]?.publicationId);
+    expect(published).toEqual(["gid://shopify/Publication/1", "gid://shopify/Publication/3"]);
+    expect(shopify.calls.some((call) => /unpublish/i.test(call.query))).toBe(false);
+    expect(warnings).toEqual([]);
+  });
+
+  it("warns and continues when Facebook & Instagram is missing", async () => {
+    const shopify = mockShopify(channels.filter((channel) => channel.id !== "gid://shopify/Publication/3"));
+    const warnings: unknown[][] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => { warnings.push(args); };
+    try {
+      await publishCatalogueProductToOnlineStore("demo.myshopify.com", "token", "55");
+    } finally {
+      console.warn = warn;
+      shopify.restore();
+    }
+    const published = shopify.calls
+      .filter((call) => call.query.includes("publishablePublish"))
+      .map((call) => call.variables?.input?.[0]?.publicationId);
+    expect(published).toEqual(["gid://shopify/Publication/1"]);
+    expect(shopify.calls.some((call) => /unpublish/i.test(call.query))).toBe(false);
+    expect(warnings.map((args) => args.join(" ")).join("\n")).toContain("missing on demo.myshopify.com for product 55");
+  });
+
+  it("warns and continues when Facebook & Instagram rejects the product", async () => {
+    const shopify = mockShopify(channels, "gid://shopify/Publication/3");
+    const warnings: unknown[][] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => { warnings.push(args); };
+    try {
+      await publishCatalogueProductToOnlineStore("demo.myshopify.com", "token", "55");
+    } finally {
+      console.warn = warn;
+      shopify.restore();
+    }
+    expect(shopify.calls.some((call) => /unpublish/i.test(call.query))).toBe(false);
+    expect(warnings.map((args) => args.join(" ")).join("\n")).toContain("publish failed on demo.myshopify.com for product 55");
+  });
+
+  it("still fails the listing when Online Store cannot be published", async () => {
+    const shopify = mockShopify(channels, "gid://shopify/Publication/1");
+    try {
+      await expect(publishCatalogueProductToOnlineStore("demo.myshopify.com", "token", "55"))
+        .rejects.toThrow(/Channel rejected the product/);
+      expect(shopify.calls.some((call) => /unpublish/i.test(call.query))).toBe(false);
+    } finally {
+      shopify.restore();
+    }
+  });
+
+  it("adds Facebook & Instagram without publishing another channel", async () => {
+    const shopify = mockShopify(channels);
+    try {
+      await expect(publishCatalogueFacebookInstagram("demo.myshopify.com", "token", "55")).resolves.toBe("published");
+    } finally {
+      shopify.restore();
+    }
+    const published = shopify.calls
+      .filter((call) => call.query.includes("publishablePublish"))
+      .map((call) => call.variables?.input?.[0]?.publicationId);
+    expect(published).toEqual(["gid://shopify/Publication/3"]);
+    expect(shopify.calls.some((call) => /unpublish/i.test(call.query))).toBe(false);
   });
 });
 

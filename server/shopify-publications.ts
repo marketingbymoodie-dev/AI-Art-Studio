@@ -53,6 +53,40 @@ export function isOnlineStorePublication(name: string): boolean {
   return String(name || "").trim().toLowerCase() === "online store";
 }
 
+/** "Facebook & Instagram" and "Facebook and Instagram", ignoring case. */
+export function isFacebookInstagramPublication(name: string): boolean {
+  const normalized = String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return normalized === "facebook and instagram";
+}
+
+/** The two catalogue channels. Other channels are left untouched. */
+export function catalogueSalesChannels(publications: PublicationNode[]): {
+  onlineStore: PublicationNode | null;
+  facebookInstagram: PublicationNode | null;
+} {
+  return {
+    onlineStore: publications.find((pub) => isOnlineStorePublication(pub.name)) || null,
+    facebookInstagram: publications.find((pub) => isFacebookInstagramPublication(pub.name)) || null,
+  };
+}
+
+/** Active Petposterous products that still need the Facebook & Instagram channel. */
+export function catalogueFacebookBackfillCandidate(product: {
+  vendor: string;
+  status: string;
+  channels: readonly string[];
+}): boolean {
+  return product.vendor.trim().toLowerCase() === "petposterous"
+    && product.status.trim().toUpperCase() === "ACTIVE"
+    && !product.channels.some((name) => isFacebookInstagramPublication(name));
+}
+
 export type ProductOnlineStoreCheck = {
   publishedOnPublication?: boolean | null;
   status?: string | null;
@@ -346,15 +380,12 @@ async function readOnlineStorePublication(
   return onlineStore;
 }
 
-/** Active catalogue products must be on the Online Store channel, not only status=ACTIVE. */
-export async function publishCatalogueProductToOnlineStore(
+async function publishToChannel(
   shop: string,
   accessToken: string,
-  productId: string | number,
+  productGid: string,
+  channel: PublicationNode,
 ): Promise<void> {
-  const numeric = String(productId || "").replace(/\D/g, "");
-  if (!numeric) throw new Error("Online Store publish needs a Shopify product id.");
-  const onlineStore = await readOnlineStorePublication(shop, accessToken);
   const result = await adminGraphql<{
     publishablePublish: { userErrors: Array<{ message: string }> };
   }>(
@@ -365,14 +396,64 @@ export async function publishCatalogueProductToOnlineStore(
         userErrors { message }
       }
     }`,
-    {
-      id: `gid://shopify/Product/${numeric}`,
-      input: [{ publicationId: onlineStore.id }],
-    },
+    { id: productGid, input: [{ publicationId: channel.id }] },
   );
   const errors = (result.publishablePublish?.userErrors || []).filter((err) => !/already/i.test(err.message));
   if (errors.length) {
-    throw new Error(errors.map((err) => err.message).join("; ") || "Online Store publish failed");
+    throw new Error(errors.map((err) => err.message).join("; ") || `${channel.name} publish failed`);
+  }
+}
+
+/**
+ * Active catalogue products go on Online Store and Facebook & Instagram.
+ * Both publishes are additive. No other channel is removed.
+ * A missing or failed Facebook & Instagram channel is a warning. Online Store is required.
+ */
+export async function publishCatalogueProductToOnlineStore(
+  shop: string,
+  accessToken: string,
+  productId: string | number,
+): Promise<void> {
+  const numeric = String(productId || "").replace(/\D/g, "");
+  if (!numeric) throw new Error("Online Store publish needs a Shopify product id.");
+  const productGid = `gid://shopify/Product/${numeric}`;
+  const channels = catalogueSalesChannels(await listPublications(shop, accessToken));
+  if (!channels.onlineStore) {
+    throw new Error("Shop has no Online Store publication");
+  }
+  await publishToChannel(shop, accessToken, productGid, channels.onlineStore);
+  if (!channels.facebookInstagram) {
+    console.warn(`[shopify-publications] Facebook & Instagram publication is missing on ${shop} for product ${numeric}`);
+    return;
+  }
+  try {
+    await publishToChannel(shop, accessToken, productGid, channels.facebookInstagram);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[shopify-publications] Facebook & Instagram publish failed on ${shop} for product ${numeric}: ${message}`);
+  }
+}
+
+/** Adds Facebook & Instagram only. Does not publish or remove any other channel. */
+export async function publishCatalogueFacebookInstagram(
+  shop: string,
+  accessToken: string,
+  productId: string | number,
+): Promise<"published" | "missing" | "failed"> {
+  const numeric = String(productId || "").replace(/\D/g, "");
+  if (!numeric) throw new Error("Facebook & Instagram publish needs a Shopify product id.");
+  const channels = catalogueSalesChannels(await listPublications(shop, accessToken));
+  if (!channels.facebookInstagram) {
+    console.warn(`[shopify-publications] Facebook & Instagram publication is missing on ${shop} for product ${numeric}`);
+    return "missing";
+  }
+  try {
+    await publishToChannel(shop, accessToken, `gid://shopify/Product/${numeric}`, channels.facebookInstagram);
+    return "published";
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[shopify-publications] Facebook & Instagram publish failed on ${shop} for product ${numeric}: ${message}`);
+    return "failed";
   }
 }
 
