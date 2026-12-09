@@ -6,6 +6,7 @@
 import { cataloguePublishAllowedShops, CATALOGUE_PUBLISH_LOCKED_MESSAGE } from "@shared/cataloguePublishAccess";
 import { catalogueQueueIsDone, catalogueQueueLabel } from "@shared/catalogueQueue";
 import { CATALOGUE_PUBLISH_HEARTBEAT_MS, CATALOGUE_PUBLISH_STALE_MS, type CatalogueJobPhase } from "@shared/cataloguePublish";
+import { listingJobKey, parseListingJobKey } from "@shared/catalogueStudioListing";
 import type { ApprovalRecipe } from "./catalogue-approval";
 import { publishCatalogueTargets, PublishRefusal, type CatalogueBatchResult } from "./catalogue-publish";
 import { pool } from "./db";
@@ -25,6 +26,14 @@ type JobRow = {
   updated_at: Date | string;
 };
 
+export type CatalogueTypeJob = {
+  productTypeId: number;
+  phase: string;
+  label: string;
+  error: string;
+  done: boolean;
+};
+
 export type CatalogueQueueEntry = {
   id: string;
   title: string;
@@ -33,6 +42,8 @@ export type CatalogueQueueEntry = {
   label: string;
   error: string;
   done: boolean;
+  /** One entry per ticked product type, so two listings on the same design do not share a result. */
+  typeJobs: CatalogueTypeJob[];
 };
 
 let tableReady: Promise<void> | null = null;
@@ -72,6 +83,28 @@ async function ensureJobsTable(): Promise<void> {
   await tableReady;
 }
 
+function typeJobFromRow(row: JobRow): CatalogueTypeJob | null {
+  const parsed = parseListingJobKey(row.candidate_id);
+  if (parsed.productTypeId == null) return null;
+  return {
+    productTypeId: parsed.productTypeId,
+    phase: row.phase,
+    label: catalogueQueueLabel(row.phase, row.error, false),
+    error: row.error || "",
+    done: catalogueQueueIsDone({ phase: row.phase, listed: false }),
+  };
+}
+
+function aggregateJob(rows: JobRow[]): { phase: string; error: string } {
+  const running = rows.find((row) => row.status === "queued" || row.status === "running");
+  if (running) return { phase: running.phase, error: running.error || "" };
+  const failed = rows.find((row) => row.status === "failed" || row.phase === "failed");
+  if (failed) return { phase: "failed", error: failed.error || "" };
+  const done = rows.find((row) => row.status === "done" || row.phase === "done");
+  if (done) return { phase: "done", error: "" };
+  return { phase: rows[0]?.phase || "", error: rows[0]?.error || "" };
+}
+
 function entry(row: {
   id: string;
   title: string;
@@ -79,6 +112,7 @@ function entry(row: {
   phase: string;
   error: string;
   listed?: boolean;
+  typeJobs?: CatalogueTypeJob[];
 }): CatalogueQueueEntry {
   const listed = Boolean(row.listed);
   return {
@@ -89,6 +123,7 @@ function entry(row: {
     label: catalogueQueueLabel(row.phase, row.error, listed),
     error: row.error || "",
     done: catalogueQueueIsDone({ phase: row.phase, listed }),
+    typeJobs: row.typeJobs || [],
   };
 }
 
@@ -100,34 +135,46 @@ export async function listCatalogueJobQueue(
   const result = await pool.query<JobRow>(
     `SELECT candidate_id, status, phase, error, title, updated_at FROM catalogue_publish_jobs`,
   );
-  const byId = new Map(result.rows.map((row) => [row.candidate_id, row]));
+  const grouped = new Map<string, JobRow[]>();
+  for (const row of result.rows) {
+    const candidateId = parseListingJobKey(row.candidate_id).candidateId;
+    const list = grouped.get(candidateId) || [];
+    list.push(row);
+    grouped.set(candidateId, list);
+  }
   const seen = new Set<string>();
   const rows: CatalogueQueueEntry[] = [];
   for (const item of open) {
     seen.add(item.id);
-    const job = byId.get(item.id);
+    const jobs = grouped.get(item.id) || [];
+    const summary = aggregateJob(jobs);
+    const legacy = jobs.find((row) => parseListingJobKey(row.candidate_id).productTypeId == null);
     rows.push(entry({
       id: item.id,
-      title: item.title || job?.title || item.id,
+      title: item.title || legacy?.title || jobs[0]?.title || item.id,
       punchline: item.punchline,
-      phase: job?.phase || "",
-      error: job?.error || "",
+      phase: summary.phase,
+      error: summary.error,
       listed: listedIds.has(item.id),
+      typeJobs: jobs.map(typeJobFromRow).filter((row): row is CatalogueTypeJob => row != null),
     }));
   }
   const cutoff = Date.now() - 12 * 60 * 60 * 1000;
-  for (const job of result.rows) {
-    if (seen.has(job.candidate_id)) continue;
-    if (job.status !== "done" && job.status !== "failed") continue;
-    if (new Date(job.updated_at).getTime() < cutoff) continue;
+  grouped.forEach((jobs, candidateId) => {
+    if (seen.has(candidateId)) return;
+    const fresh = jobs.filter((row) => row.status === "done" || row.status === "failed");
+    if (!fresh.length) return;
+    if (fresh.every((row) => new Date(row.updated_at).getTime() < cutoff)) return;
+    const summary = aggregateJob(fresh);
     rows.push(entry({
-      id: job.candidate_id,
-      title: job.title || job.candidate_id,
-      phase: job.phase,
-      error: job.error || "",
-      listed: listedIds.has(job.candidate_id),
+      id: candidateId,
+      title: fresh[0]?.title || candidateId,
+      phase: summary.phase,
+      error: summary.error,
+      listed: listedIds.has(candidateId),
+      typeJobs: fresh.map(typeJobFromRow).filter((row): row is CatalogueTypeJob => row != null),
     }));
-  }
+  });
   return rows;
 }
 
@@ -140,17 +187,27 @@ export async function enqueueCataloguePublish(recipe: ApprovalRecipe): Promise<C
     throw new PublishRefusal([CATALOGUE_PUBLISH_LOCKED_MESSAGE]);
   }
   await ensureJobsTable();
+  const typeId = Number(recipe.productTypeId);
+  const jobKey = Number.isInteger(typeId) && typeId > 0 ? listingJobKey(recipe.candidateId, typeId) : recipe.candidateId;
   const existing = await pool.query<JobRow>(
     `SELECT candidate_id, status, phase, error, title FROM catalogue_publish_jobs WHERE candidate_id = $1`,
-    [recipe.candidateId],
+    [jobKey],
   );
   const current = existing.rows[0];
   if (current && (current.status === "queued" || current.status === "running")) {
+    const parsed = parseListingJobKey(current.candidate_id);
     return entry({
-      id: current.candidate_id,
+      id: recipe.candidateId,
       title: current.title,
       phase: current.phase,
       error: current.error,
+      typeJobs: parsed.productTypeId == null ? [] : [{
+        productTypeId: parsed.productTypeId,
+        phase: current.phase,
+        label: catalogueQueueLabel(current.phase, current.error, false),
+        error: current.error || "",
+        done: false,
+      }],
     });
   }
   const title = String(recipe.title || recipe.punchline || "").trim();
@@ -159,18 +216,38 @@ export async function enqueueCataloguePublish(recipe: ApprovalRecipe): Promise<C
      VALUES ($1, 'queued', 'queued', '', $2, $3::jsonb, now())
      ON CONFLICT (candidate_id) DO UPDATE
      SET status = 'queued', phase = 'queued', error = '', title = $2, recipe = $3::jsonb, updated_at = now()`,
-    [recipe.candidateId, title, JSON.stringify(recipe)],
+    [jobKey, title, JSON.stringify(recipe)],
   );
   void pump();
-  return entry({ id: recipe.candidateId, title, phase: "queued", error: "" });
+  return entry({
+    id: recipe.candidateId,
+    title,
+    phase: "queued",
+    error: "",
+    typeJobs: Number.isInteger(typeId) && typeId > 0 ? [{
+      productTypeId: typeId,
+      phase: "queued",
+      label: catalogueQueueLabel("queued", "", false),
+      error: "",
+      done: false,
+    }] : [],
+  });
 }
 
 async function claimNext(): Promise<JobRow | null> {
+  // Two ticked types are two rows. They share the candidate's mockup and
+  // design rows, so the second waits until the first has finished or failed.
   const result = await pool.query<JobRow>(`
     WITH next AS (
-      SELECT candidate_id FROM catalogue_publish_jobs
-      WHERE status = 'queued'
-      ORDER BY updated_at
+      SELECT candidate_id FROM catalogue_publish_jobs AS queued
+      WHERE queued.status = 'queued'
+        AND NOT EXISTS (
+          SELECT 1 FROM catalogue_publish_jobs AS running
+          WHERE running.status = 'running'
+            AND regexp_replace(running.candidate_id, ':[0-9]+$', '')
+              = regexp_replace(queued.candidate_id, ':[0-9]+$', '')
+        )
+      ORDER BY queued.updated_at
       FOR UPDATE SKIP LOCKED
       LIMIT 1
     )
@@ -243,21 +320,22 @@ export async function reclaimStaleCatalogueJobs(): Promise<number> {
 
 async function runJob(row: JobRow): Promise<void> {
   const recipe = row.recipe;
-  localRunning.add(recipe.candidateId);
-  const stopHeartbeat = startHeartbeat(recipe.candidateId);
+  const jobKey = row.candidate_id;
+  localRunning.add(jobKey);
+  const stopHeartbeat = startHeartbeat(jobKey);
   try {
     const outcome = await publishCatalogueTargets({
       recipe,
       onPhase: (event) => {
         if (event.phase === "done") return;
-        void setPhase(recipe.candidateId, event.phase).catch((err) => {
+        void setPhase(jobKey, event.phase).catch((err) => {
           console.warn("[catalogue-publish-jobs] phase was not stored:", (err as Error).message);
         });
       },
     });
     const failed = outcome.types.filter((type) => type.status === "failed");
     await finish(
-      recipe.candidateId,
+      jobKey,
       failed.length ? "failed" : "done",
       failed.map((type) => `${type.name}: ${type.error}`).join("\n"),
       outcome,
@@ -266,13 +344,13 @@ async function runJob(row: JobRow): Promise<void> {
     const reasons = err instanceof PublishRefusal && err.reasons.length
       ? err.reasons
       : [err instanceof Error ? err.message : String(err)];
-    console.error("[catalogue-publish-jobs] failed", recipe.candidateId, reasons.join(" | "));
-    await finish(recipe.candidateId, "failed", reasons.join("\n")).catch((storeErr) => {
+    console.error("[catalogue-publish-jobs] failed", jobKey, reasons.join(" | "));
+    await finish(jobKey, "failed", reasons.join("\n")).catch((storeErr) => {
       console.error("[catalogue-publish-jobs] failure was not stored:", (storeErr as Error).message);
     });
   } finally {
     stopHeartbeat();
-    localRunning.delete(recipe.candidateId);
+    localRunning.delete(jobKey);
   }
 }
 

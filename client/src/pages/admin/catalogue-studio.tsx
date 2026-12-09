@@ -13,6 +13,7 @@ import {
 import { publishColourScene, resolvePublishPanelId } from "@shared/colourBlanks";
 import type { CatalogueConceptGeneration } from "@shared/catalogueConcept";
 import { studioPreviewShirts } from "@shared/catalogueStudioShirts";
+import { tickedListingTypeIds } from "@shared/catalogueStudioListing";
 import { initialTickedColours, sortCatalogueColours } from "@shared/flywheelPromote";
 import { PETPOSTEROUS_PROMPT_PROFILE } from "@shared/packs/petposterous";
 import { PETPOSTEROUS_CONCEPT_FRAMEWORKS, PETPOSTEROUS_VISUAL_SYSTEMS } from "@shared/petposterousCreative";
@@ -195,6 +196,14 @@ const LOOKS = PETPOSTEROUS_VISUAL_SYSTEMS.filter((look) => look.compatibility.ap
 
 type Override = "rule" | "eligible" | "ineligible";
 
+type TypeJob = {
+  productTypeId: number;
+  phase: string;
+  label: string;
+  error: string;
+  done?: boolean;
+};
+
 type QueueRow = {
   id: string;
   title: string;
@@ -203,6 +212,7 @@ type QueueRow = {
   label: string;
   error: string;
   done?: boolean;
+  typeJobs?: TypeJob[];
 };
 
 const ACTIVE_JOB = new Set(["queued", "print", "listing", "mockups", "shopify"]);
@@ -367,7 +377,9 @@ export default function CatalogueStudioPage() {
   const [dropReason, setDropReason] = useState("");
   const [dropError, setDropError] = useState("");
   const [publishError, setPublishError] = useState("");
-  const [publishBusy, setPublishBusy] = useState(false);
+  const [listingPending, setListingPending] = useState<Record<number, boolean>>({});
+  const [listingErrors, setListingErrors] = useState<Record<number, string>>({});
+  const listingInflight = useRef(new Set<number>());
   const [publishNote, setPublishNote] = useState("");
   const [publishTicks, setPublishTicks] = useState<Record<number, boolean>>({});
   const [publishColours, setPublishColours] = useState<Record<number, string[]>>({});
@@ -448,7 +460,9 @@ export default function CatalogueStudioPage() {
     setDropReason(candidate.data.dropReason || "");
     setDropError("");
     setPublishError("");
-    setPublishBusy(false);
+    setListingPending({});
+    setListingErrors({});
+    listingInflight.current.clear();
     setPetTest(null);
     setPetError("");
     petDraw.current = 1;
@@ -520,13 +534,14 @@ export default function CatalogueStudioPage() {
     setMyPetEnabled(published.data.myPetEnabled !== false);
   }, [candidate.data?.id, published.data?.designProductId, published.data?.myPetEnabled]);
 
-  const jobPhase = jobs.data?.queue.find((row) => row.id === candidate.data?.id)?.phase || "";
+  const watchedJob = jobs.data?.queue.find((row) => row.id === candidate.data?.id);
+  const jobPhase = (watchedJob?.typeJobs || []).map((row) => `${row.productTypeId}:${row.phase}`).join("|") || watchedJob?.phase || "";
   const seenJobPhase = useRef("");
   useEffect(() => {
     if (!jobPhase || jobPhase === seenJobPhase.current) return;
     const previous = seenJobPhase.current;
     seenJobPhase.current = jobPhase;
-    if (previous && (jobPhase === "done" || jobPhase === "failed")) {
+    if (previous && /(?:^|\|)(?:\d+:)?(?:done|failed)(?:\||$)/.test(jobPhase)) {
       void candidate.refetch();
       void published.refetch();
     }
@@ -776,8 +791,32 @@ export default function CatalogueStudioPage() {
   const visibleQueue = filterCatalogueQueue(queue, queueTab, queueQuery);
   const queueSlice = catalogueQueuePage(visibleQueue, queuePage);
   const job = queue.find((row) => row.id === candidate.data?.id);
-  const jobActive = ACTIVE_JOB.has(job?.phase || "");
-  const listingLabel = jobActive ? job?.label || "Queued" : "Create listing";
+  const listingBusyIds: Record<number, boolean> = {};
+  const listingLabels: Record<number, string> = {};
+  const listingErrorByType: Record<number, string> = {};
+  for (const type of candidate.data?.publishTypes || []) {
+    const typed = job?.typeJobs || [];
+    const row = typed.find((item) => item.productTypeId === type.id);
+    const legacyActive = typed.length === 0 && ACTIVE_JOB.has(job?.phase || "");
+    const active = Boolean(row && ACTIVE_JOB.has(row.phase)) || legacyActive;
+    const busy = Boolean(listingPending[type.id]) || active;
+    const failed = row && row.phase === "failed" && !ACTIVE_JOB.has(row.phase) ? (row.error || row.label) : "";
+    const legacyFailed = typed.length === 0 && job?.phase === "failed" ? (job.error || job.label) : "";
+    listingBusyIds[type.id] = busy;
+    listingLabels[type.id] = busy ? (row?.label || (legacyActive ? job?.label : "") || "Queued") : "Create listing";
+    listingErrorByType[type.id] = listingErrors[type.id] || failed || legacyFailed || "";
+  }
+  const listingProblemLines: string[] = [];
+  const seenProblems = new Set<string>();
+  for (const type of candidate.data?.publishTypes || []) {
+    const text = listingErrorByType[type.id];
+    if (!text) continue;
+    const typed = (job?.typeJobs || []).some((row) => row.productTypeId === type.id);
+    const line = typed ? `${type.name}: ${text}` : text;
+    if (seenProblems.has(line)) continue;
+    seenProblems.add(line);
+    listingProblemLines.push(line);
+  }
   const listedNames = (candidate.data?.publishTypes || []).filter((type) => type.published).map((type) => type.name);
   const openPublishTypes = (candidate.data?.publishTypes || []).filter((type) => !type.published);
   const previewShirts = studioPreviewShirts(candidate.data?.publishTypes || []);
@@ -904,58 +943,99 @@ export default function CatalogueStudioPage() {
     }
   }
 
-  async function publishCandidate(typeId: number) {
-    setPublishError("");
+  async function publishOneListing(typeId: number, savedWording: string) {
+    const res = await apiFetch("/api/platform/catalogue-studio/publish", {
+      method: "POST",
+      body: JSON.stringify({
+        candidateId: candidate.data?.id,
+        panelId,
+        selectedColors: ticked,
+        artStyle: styleId,
+        species,
+        humourOperator: humour,
+        punchline: savedWording,
+        title: savedWording,
+        behaviour,
+        funnyTruth: truth,
+        deviceText: device,
+        deviceStructure,
+        darknessLevel: Number(darkness),
+        productTypeId: typeId,
+        myPetEnabled,
+        targets: (candidate.data?.publishTypes || [])
+          .filter((type) => type.id === typeId && !type.published)
+          .map((type) => ({
+            productTypeId: type.id,
+            heroColor: heroColourName(publishHeroes[type.id], publishColours[type.id] || []),
+            selectedColors: type.colors
+              .filter((color) => color.hasProducedBlank && (publishColours[type.id] || []).includes(color.name))
+              .map((color) => ({ name: color.name, hex: color.hex })),
+          })),
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const message = refusalMessage(body, res.status);
+      console.error("[catalogue-studio] publish failed", typeId, message);
+      throw new Error(message || "Publish stopped");
+    }
+  }
+
+  /** Every ticked type is its own request. One refusal stays on that shirt. */
+  async function publishListings() {
+    const ids = tickedListingTypeIds(candidate.data?.publishTypes || [], publishTicks, publishColours).filter((id) => {
+      if (listingInflight.current.has(id)) return false;
+      const row = (job?.typeJobs || []).find((item) => item.productTypeId === id);
+      if (!row) return true;
+      if (row.phase === "done" || row.done) return false;
+      return !ACTIVE_JOB.has(row.phase);
+    });
+    if (!ids.length) return;
+    for (const id of ids) listingInflight.current.add(id);
+    setListingPending((current) => {
+      const next = { ...current };
+      for (const id of ids) next[id] = true;
+      return next;
+    });
+    setListingErrors((current) => {
+      const next = { ...current };
+      for (const id of ids) delete next[id];
+      return next;
+    });
     setDropError("");
-    setPublishBusy(true);
+    const fail = (id: number, message: string) => {
+      setListingErrors((current) => ({ ...current, [id]: message }));
+    };
+    const release = (id: number) => {
+      listingInflight.current.delete(id);
+      setListingPending((current) => {
+        if (!current[id]) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    };
     try {
       await wordingSave.current;
       if (wordingDirty.current) await saveWording();
       await publishSetupSave.current;
-      const savedWording = wordingRef.current;
-      const res = await apiFetch("/api/platform/catalogue-studio/publish", {
-        method: "POST",
-        body: JSON.stringify({
-          candidateId: candidate.data?.id,
-          panelId,
-          selectedColors: ticked,
-          artStyle: styleId,
-          species,
-          humourOperator: humour,
-          punchline: savedWording,
-          title: savedWording,
-          behaviour,
-          funnyTruth: truth,
-          deviceText: device,
-          deviceStructure,
-          darknessLevel: Number(darkness),
-          productTypeId: studioTypeId,
-          myPetEnabled,
-          targets: (candidate.data?.publishTypes || [])
-            .filter((type) => type.id === typeId && !type.published)
-            .map((type) => ({
-              productTypeId: type.id,
-              heroColor: heroColourName(publishHeroes[type.id], publishColours[type.id] || []),
-              selectedColors: type.colors
-                .filter((color) => color.hasProducedBlank && (publishColours[type.id] || []).includes(color.name))
-                .map((color) => ({ name: color.name, hex: color.hex })),
-            })),
-        }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const message = refusalMessage(body, res.status);
-        console.error("[catalogue-studio] publish failed", message);
-        setPublishError(message);
-        return;
-      }
-      await jobs.refetch();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err || "");
-      setPublishError(message || "Publish stopped");
-    } finally {
-      setPublishBusy(false);
+      const message = err instanceof Error ? err.message : "Publish stopped";
+      for (const id of ids) fail(id, message);
+      for (const id of ids) release(id);
+      return;
     }
+    const savedWording = wordingRef.current;
+    await Promise.allSettled(ids.map(async (typeId) => {
+      try {
+        await publishOneListing(typeId, savedWording);
+        await jobs.refetch();
+      } catch (err) {
+        fail(typeId, err instanceof Error ? err.message : "Publish stopped");
+      } finally {
+        release(typeId);
+      }
+    }));
   }
 
   async function updateFeatured(typeId: number) {
@@ -1034,15 +1114,16 @@ export default function CatalogueStudioPage() {
                 publishColours={publishColours}
                 publishHeroes={publishHeroes}
                 publishTicks={publishTicks}
-                listingBusy={publishBusy || jobActive}
-                listingLabel={listingLabel}
+                listingBusyIds={listingBusyIds}
+                listingLabels={listingLabels}
+                listingErrors={listingErrorByType}
                 featuredImageShop={candidate.data?.featuredImageShop === true}
                 featuredBusyId={featuredBusyId}
                 onPrintify={({ productTypeId, panelId: nextPanel, color: nextColor }) => requestPrintify(productTypeId, nextPanel, nextColor)}
                 onTogglePublish={(typeId) => setPublishTicks((current) => ({ ...current, [typeId]: current[typeId] === false }))}
                 onToggleColour={togglePublishColour}
                 onSetHero={choosePublishHero}
-                onCreateListing={(typeId) => void publishCandidate(typeId)}
+                onCreateListing={() => void publishListings()}
                 onUpdateFeatured={(typeId) => void updateFeatured(typeId)}
               />
               {printifyUrl ? (
@@ -1255,9 +1336,9 @@ export default function CatalogueStudioPage() {
                 </>
               ) : null}
               {publishNote ? <p className="text-xs text-muted-foreground" data-testid="catalogue-studio-publish-setup-note">{publishNote}</p> : null}
-              {publishError || (job?.phase === "failed" && (job.error || job.label)) ? (
+              {publishError || listingProblemLines.length ? (
                 <p className="whitespace-pre-wrap text-xs" data-testid="catalogue-studio-publish-error">
-                  {[publishError, job?.phase === "failed" ? (job.error || job.label) : ""].filter(Boolean).join("\n")}
+                  {[publishError, ...listingProblemLines].filter(Boolean).join("\n")}
                 </p>
               ) : null}
             </div>
@@ -1868,11 +1949,14 @@ export default function CatalogueStudioPage() {
                       <Button
                         type="button"
                         size="sm"
-                        disabled={publishBusy || jobActive || !(publishColours[type.id] || []).length || !publishTicks[type.id]}
-                        onClick={() => void publishCandidate(type.id)}
+                        disabled={Boolean(listingBusyIds[type.id]) || !(publishColours[type.id] || []).length || !publishTicks[type.id]}
+                        onClick={() => void publishListings()}
                       >
-                        {listingLabel}
+                        {listingLabels[type.id] || "Create listing"}
                       </Button>
+                      {listingErrorByType[type.id] ? (
+                        <p className="text-xs" data-testid={`catalogue-listing-error-${type.id}`}>{listingErrorByType[type.id]}</p>
+                      ) : null}
                     </>
                   )}
                 </div>

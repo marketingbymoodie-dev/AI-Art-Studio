@@ -195,6 +195,7 @@ function GarmentPreview({
   publishOn,
   listingBusy,
   listingLabel,
+  listingError,
   featuredImageShop,
   featuredBusy,
   onPrintify,
@@ -216,6 +217,7 @@ function GarmentPreview({
   publishOn: boolean;
   listingBusy: boolean;
   listingLabel: string;
+  listingError: string;
   featuredImageShop: boolean;
   featuredBusy: boolean;
   onPrintify: (args: { productTypeId: number; panelId: string; color: string }) => void;
@@ -362,6 +364,7 @@ function GarmentPreview({
             >
               {listingLabel}
             </Button>
+            {listingError ? <p className="w-full text-xs" data-testid={`catalogue-listing-error-${shirt.id}`}>{listingError}</p> : null}
           </>
         )}
         {shirt.published && featuredImageShop ? (
@@ -391,8 +394,9 @@ export function CatalogueDualPreview({
   publishColours,
   publishHeroes,
   publishTicks,
-  listingBusy,
-  listingLabel,
+  listingBusyIds,
+  listingLabels,
+  listingErrors,
   featuredImageShop,
   featuredBusyId,
   onPrintify,
@@ -413,8 +417,9 @@ export function CatalogueDualPreview({
   publishColours: Record<number, string[]>;
   publishHeroes: Record<number, string>;
   publishTicks: Record<number, boolean>;
-  listingBusy: boolean;
-  listingLabel: string;
+  listingBusyIds: Record<number, boolean>;
+  listingLabels: Record<number, string>;
+  listingErrors: Record<number, string>;
   featuredImageShop: boolean;
   featuredBusyId: number | null;
   onPrintify: (args: { productTypeId: number; panelId: string; color: string }) => void;
@@ -443,8 +448,9 @@ export function CatalogueDualPreview({
           publishSelected={publishColours[shirt.id] || []}
           heroName={publishHeroes[shirt.id] || ""}
           publishOn={publishTicks[shirt.id] !== false}
-          listingBusy={listingBusy}
-          listingLabel={listingLabel}
+          listingBusy={Boolean(listingBusyIds[shirt.id])}
+          listingLabel={listingLabels[shirt.id] || "Create listing"}
+          listingError={listingErrors[shirt.id] || ""}
           featuredImageShop={featuredImageShop}
           featuredBusy={featuredBusyId === shirt.id}
           onPrintify={onPrintify}
