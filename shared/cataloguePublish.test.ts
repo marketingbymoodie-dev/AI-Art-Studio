@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { promoteRefusals } from "./flywheelPromote";
-import { catalogueImageOrder, catalogueJobHeartbeatIsStale, catalogueJobLabel, CATALOGUE_PUBLISH_STALE_MS, formatCatalogueSpend, heroColourName, mergeCatalogueExternalIds, myPetMetafieldValue, publishColorTickPatch, publishColourNames, publishHeroColorPatch, publishPreflightMessages, publishWork, readCatalogueExternalId, readPublishColorTicks, readPublishHeroColors } from "./cataloguePublish";
+import { catalogueImageOrder, catalogueJobHeartbeatIsStale, catalogueJobLabel, CATALOGUE_PUBLISH_STALE_MS, formatCatalogueSpend, heroColourName, initialViewColour, mergeCatalogueExternalIds, myPetMetafieldValue, publishColorTickPatch, publishColourNames, publishHeroColorPatch, publishPreflightMessages, publishWork, readCatalogueExternalId, readPublishColorTicks, readPublishHeroColors, shopifyListingUrl, variantIdForHeroColour } from "./cataloguePublish";
+import { compareColourThenSize } from "./flywheelPromote";
 
 const ready = {
   printFilePath: "print.png",
@@ -55,6 +56,33 @@ describe("publish colour ticks", () => {
     ).map((row) => row.name);
     expect(files).toEqual(["Sage", "White", "Black"]);
     expect(catalogueImageOrder([{ name: "White" }, { name: "Black" }], "White").map((row) => row.name)).toEqual(["White", "Black"]);
+  });
+
+  it("puts the hero colour's smallest size first, and opens the view on that colour", () => {
+    const colourOrder = catalogueImageOrder(
+      [{ name: "White" }, { name: "Black" }, { name: "Navy" }],
+      "Navy",
+    ).map((row) => row.name);
+    const variants = [
+      { colour: "White", size: "S" },
+      { colour: "Navy", size: "M" },
+      { colour: "Black", size: "S" },
+      { colour: "Navy", size: "S" },
+    ];
+    const ordered = variants.slice().sort((left, right) => compareColourThenSize(left, right, colourOrder));
+    expect(ordered.map((row) => `${row.colour} ${row.size}`)).toEqual(["Navy S", "Navy M", "White S", "Black S"]);
+    expect(initialViewColour(["White", "Black", "Navy"], "Navy")).toBe("Navy");
+    expect(initialViewColour(["White", "Black"], "")).toBe("White");
+    expect(initialViewColour(["White", "Black"], "Sage")).toBe("White");
+    const variantId = variantIdForHeroColour({
+      "1001": { colorId: "white", sizeId: "S" },
+      "1002": { colorId: "navy", sizeId: "XL" },
+      "1003": { colorId: "navy", sizeId: "M" },
+    }, "Navy");
+    expect(variantId).toBe("1003");
+    expect(shopifyListingUrl("https://admin.shopify.com/store/demo/products/9", variantId))
+      .toBe("https://admin.shopify.com/store/demo/products/9?variant=1003");
+    expect(shopifyListingUrl("https://admin.shopify.com/store/demo/products/9", "")).toBe("https://admin.shopify.com/store/demo/products/9");
   });
 });
 

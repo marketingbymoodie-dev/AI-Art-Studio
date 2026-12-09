@@ -20,7 +20,7 @@ import { redactAnthropicSecrets } from "../concept-engine";
 import { planCatalogueImport, type CatalogueImportRow } from "@shared/catalogueBulkImport";
 import { catalogueCandidateChoices, customizerPages, designCandidates, designProducts, mockupLibraryColours, productTypes } from "@shared/schema";
 import { catalogueSpend } from "../catalogue-publish";
-import { heroColourName, publishColorTickPatch, publishHeroColorPatch, readPublishColorTicks, readPublishHeroColors, shopifyAdminProductUrl } from "@shared/cataloguePublish";
+import { heroColourName, publishColorTickPatch, publishHeroColorPatch, readPublishColorTicks, readPublishHeroColors, shopifyAdminProductUrl, shopifyListingUrl, variantIdForHeroColour } from "@shared/cataloguePublish";
 import { catalogueDesignCanBeEdited } from "@shared/catalogueQueue";
 import { candidateCanBeDeleted, nextQueueId, sortOperatorQueue } from "../catalogue-queue";
 import { resolveVariantFromMap, type VariantMap } from "@shared/variantMapResolve";
@@ -387,10 +387,16 @@ async function libraryColoursFor(productTypeId: number): Promise<StudioLibraryCo
   });
 }
 
+function variantMapOf(value: unknown): Record<string, { colorId?: string; sizeId?: string }> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as Record<string, { colorId?: string; sizeId?: string }>;
+}
+
 async function publishTargetsFor(
   candidateId: string,
   shop: string,
   types: Array<{ id: number; name: string; blueprintId?: number | null; providerId?: number | null }>,
+  heroes: Record<string, string> = {},
 ) {
   const { db } = await import("../db");
   const rows = candidateId
@@ -399,6 +405,7 @@ async function publishTargetsFor(
         productTypeId: designProducts.productTypeId,
         shopifyProductId: designProducts.shopifyProductId,
         shop: designProducts.shop,
+        variantMap: designProducts.variantMap,
       })
       .from(designProducts)
       .where(eq(designProducts.jobId, candidateId))
@@ -429,7 +436,12 @@ async function publishTargetsFor(
       blueprintId: type.blueprintId ?? null,
       providerId: type.providerId ?? null,
       published: Boolean(listed),
-      productUrl: listed?.shopifyProductId ? shopifyAdminProductUrl(shop, listed.shopifyProductId) : null,
+      productUrl: listed?.shopifyProductId
+        ? shopifyListingUrl(
+          shopifyAdminProductUrl(shop, listed.shopifyProductId),
+          variantIdForHeroColour(variantMapOf(listed.variantMap), heroes[String(type.id)] || ""),
+        )
+        : null,
       panelRows: panelRows.map((row) => ({ panelId: row.panelId, isDefault: row.isDefault })),
       colors: colors.map((color) => {
         const link = links.find((row) => blankNameKey(row.name) === blankNameKey(color.name))?.linkStoredName || "";
@@ -601,6 +613,7 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
           blueprintId: row.blueprintId,
           providerId: row.providerId,
         })),
+        readPublishHeroColors(stored?.publishHeroColors),
       );
       res.json({
         id,

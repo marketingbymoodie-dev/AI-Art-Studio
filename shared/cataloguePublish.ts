@@ -1,4 +1,4 @@
-import { sortCatalogueColours } from "./flywheelPromote";
+import { apparelSizeRank, sortCatalogueColours } from "./flywheelPromote";
 
 /**
  * What the Studio publish button still has to do for one product type.
@@ -122,7 +122,10 @@ export function heroColourName(saved: string | null | undefined, selected: reado
   return ordered[0]?.name || "";
 }
 
-/** Catalogue order, with the hero colour moved to the first file. Option order is unchanged. */
+/**
+ * Catalogue order, with the hero colour first.
+ * A new listing uses this same list for the colour option, so the hero's variant is created first.
+ */
 export function catalogueImageOrder<T extends { name: string }>(colours: readonly T[], heroName: string | null | undefined): T[] {
   const ordered = sortCatalogueColours(colours);
   const hero = String(heroName || "").trim().toLowerCase();
@@ -205,4 +208,38 @@ export function shopifyAdminProductUrl(shopDomain: string, productId: string): s
   const store = String(shopDomain || "").replace(/\.myshopify\.com$/i, "");
   const id = String(productId || "").replace(/\D/g, "");
   return `https://admin.shopify.com/store/${store}/products/${id}`;
+}
+
+/** View swatch on open. The stored hero wins. The first colour is only the fallback. */
+export function initialViewColour(colours: readonly string[], heroName: string | null | undefined): string {
+  const names = colours.map((name) => String(name || "").trim()).filter(Boolean);
+  const hero = String(heroName || "").trim().toLowerCase();
+  if (hero) {
+    const match = names.find((name) => name.toLowerCase() === hero);
+    if (match) return match;
+  }
+  return names[0] || "";
+}
+
+function colourMatchKey(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+/** Shopify variant id whose colour id matches the hero. Empty when the map has no such colour. */
+export function variantIdForHeroColour(
+  variantMap: Record<string, { colorId?: string; sizeId?: string } | null | undefined> | null | undefined,
+  heroName: string,
+): string {
+  const wanted = colourMatchKey(heroName);
+  if (!wanted || !variantMap) return "";
+  const hits = Object.entries(variantMap).filter(([, row]) => colourMatchKey(String(row?.colorId || "")) === wanted);
+  hits.sort((left, right) => apparelSizeRank(String(left[1]?.sizeId || "")) - apparelSizeRank(String(right[1]?.sizeId || "")));
+  return String(hits[0]?.[0] || "").replace(/\D/g, "");
+}
+
+/** Admin or storefront link, with the hero variant selected. Leaves a url alone when the id is unknown. */
+export function shopifyListingUrl(url: string, variantId: string | null | undefined): string {
+  const id = String(variantId || "").replace(/\D/g, "");
+  if (!url || !id || /[?&]variant=/.test(url)) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}variant=${id}`;
 }
