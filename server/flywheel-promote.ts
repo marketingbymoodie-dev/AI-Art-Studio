@@ -854,7 +854,9 @@ export async function promoteCatalogueCandidate(args: {
   const orderedColours = sortCatalogueColours(selectedColors).filter((color, index, list) =>
     list.findIndex((row) => row.name.toLowerCase() === color.name.toLowerCase()) === index,
   );
-  const colourOrder = orderedColours.map((color) => color.name);
+  // Hero first, so the first variant Shopify opens is that colour. Existing products are not rewritten.
+  const displayColours = catalogueImageOrder(orderedColours, args.heroColor);
+  const colourOrder = displayColours.map((color) => color.name);
   const variantOrder = shopifyVariants
     .map((_, index) => index)
     .sort((left, right) => compareColourThenSize(
@@ -981,7 +983,7 @@ export async function promoteCatalogueCandidate(args: {
 
   const images: Array<{ src: string; alt: string; filename: string }> = [];
   try {
-    for (const color of catalogueImageOrder(orderedColours, args.heroColor)) {
+    for (const color of displayColours) {
       const stored = mockupImages.find((image) => image.name === color.name);
       if (!stored) throw new PromoteRefusal([`No stored mockup for ${color.name}.`]);
       images.push({

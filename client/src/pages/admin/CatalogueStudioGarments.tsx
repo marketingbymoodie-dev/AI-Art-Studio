@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { publishColourScene, resolvePublishPanelId } from "@shared/colourBlanks";
+import { initialViewColour } from "@shared/cataloguePublish";
 import {
   cataloguePreviewCacheKey,
   shownPreviewUrl,
@@ -234,7 +235,10 @@ function GarmentPreview({
     shirt.panelRows || [],
   );
   const colours = shirt.colors.filter((color) => color.hex && (color.photographs?.length || color.hasProducedBlank));
-  const [color, setColor] = useState(colours[0]?.name || "");
+  const colourNames = colours.map((row) => row.name).join("|");
+  const [color, setColor] = useState(() => initialViewColour(colours.map((row) => row.name), heroName));
+  const shirtSeen = useRef<number | null>(null);
+  const viewPick = useRef(false);
   const active = colours.find((row) => row.name === color) || colours[0];
   const preview = useGarmentPreview({
     productTypeId: shirt.id,
@@ -249,8 +253,13 @@ function GarmentPreview({
   });
 
   useEffect(() => {
-    if (!colours.some((row) => row.name === color)) setColor(colours[0]?.name || "");
-  }, [shirt.id, colours.map((row) => row.name).join("|")]);
+    if (shirtSeen.current !== shirt.id) {
+      shirtSeen.current = shirt.id;
+      viewPick.current = false;
+    }
+    if (viewPick.current && colours.some((row) => row.name === color)) return;
+    setColor(initialViewColour(colours.map((row) => row.name), heroName));
+  }, [shirt.id, heroName, colourNames]);
 
   return (
     <section data-testid={`catalogue-dual-preview-${shirt.id}`}>
@@ -282,7 +291,10 @@ function GarmentPreview({
             aria-label={row.name}
             title={row.name}
             aria-pressed={row.name === active?.name}
-            onClick={() => setColor(row.name)}
+            onClick={() => {
+              viewPick.current = true;
+              setColor(row.name);
+            }}
             className="h-8 w-8 rounded-full border"
             style={{
               background: `#${row.hex.replace(/^#/, "")}`,
