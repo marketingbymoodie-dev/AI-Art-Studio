@@ -13,7 +13,7 @@ import {
 import { publishColourScene, resolvePublishPanelId } from "@shared/colourBlanks";
 import type { CatalogueConceptGeneration } from "@shared/catalogueConcept";
 import { studioPreviewShirts } from "@shared/catalogueStudioShirts";
-import { tickedListingTypeIds } from "@shared/catalogueStudioListing";
+import { listingTickAfterToggle, tickedListingTypeIds } from "@shared/catalogueStudioListing";
 import { initialTickedColours, sortCatalogueColours } from "@shared/flywheelPromote";
 import { PETPOSTEROUS_PROMPT_PROFILE } from "@shared/packs/petposterous";
 import { PETPOSTEROUS_CONCEPT_FRAMEWORKS, PETPOSTEROUS_VISUAL_SYSTEMS } from "@shared/petposterousCreative";
@@ -217,6 +217,22 @@ type QueueRow = {
 
 const ACTIVE_JOB = new Set(["queued", "print", "listing", "mockups", "shopify"]);
 
+function listingIdsReadyToSend(
+  types: Array<{ id: number; published?: boolean }>,
+  ticks: Record<number, boolean>,
+  colours: Record<number, string[]>,
+  inflight: Set<number>,
+  typeJobs: TypeJob[],
+): number[] {
+  return tickedListingTypeIds(types, ticks, colours).filter((id) => {
+    if (inflight.has(id)) return false;
+    const row = typeJobs.find((item) => item.productTypeId === id);
+    if (!row) return true;
+    if (row.phase === "done" || row.done) return false;
+    return !ACTIVE_JOB.has(row.phase);
+  });
+}
+
 function refusalLines(value: unknown): string[] {
   const list = Array.isArray(value) ? value : [value];
   return list.map((item) => String(item || "").trim()).filter((line) => line && line !== "Publish stopped");
@@ -382,6 +398,11 @@ export default function CatalogueStudioPage() {
   const listingInflight = useRef(new Set<number>());
   const [publishNote, setPublishNote] = useState("");
   const [publishTicks, setPublishTicks] = useState<Record<number, boolean>>({});
+  const listingSelectionRef = useRef({
+    types: [] as Array<{ id: number; published?: boolean }>,
+    ticks: {} as Record<number, boolean>,
+    colours: {} as Record<number, string[]>,
+  });
   const [publishColours, setPublishColours] = useState<Record<number, string[]>>({});
   const [publishHeroes, setPublishHeroes] = useState<Record<number, string>>({});
   const [featuredBusyId, setFeaturedBusyId] = useState<number | null>(null);
@@ -806,6 +827,21 @@ export default function CatalogueStudioPage() {
     listingLabels[type.id] = busy ? (row?.label || (legacyActive ? job?.label : "") || "Queued") : "Create listing";
     listingErrorByType[type.id] = listingErrors[type.id] || failed || legacyFailed || "";
   }
+  listingSelectionRef.current = {
+    types: candidate.data?.publishTypes || [],
+    ticks: publishTicks,
+    colours: publishColours,
+  };
+  const listingSubmitIds = listingIdsReadyToSend(
+    listingSelectionRef.current.types,
+    publishTicks,
+    publishColours,
+    listingInflight.current,
+    job?.typeJobs || [],
+  );
+  const listingReady = listingSubmitIds.length > 0;
+  const unpublishedTypes = (candidate.data?.publishTypes || []).filter((type) => !type.published);
+  const anyListingTick = unpublishedTypes.some((type) => publishTicks[type.id] === true);
   const listingProblemLines: string[] = [];
   const seenProblems = new Set<string>();
   for (const type of candidate.data?.publishTypes || []) {
@@ -981,15 +1017,16 @@ export default function CatalogueStudioPage() {
     }
   }
 
-  /** Every ticked type is its own request. One refusal stays on that shirt. */
+  function togglePublishTick(typeId: number) {
+    const next = listingTickAfterToggle(listingSelectionRef.current.ticks, typeId);
+    listingSelectionRef.current = { ...listingSelectionRef.current, ticks: next };
+    setPublishTicks(next);
+  }
+
+  /** Every currently ticked type is its own request. The button that was clicked does not choose the set. */
   async function publishListings() {
-    const ids = tickedListingTypeIds(candidate.data?.publishTypes || [], publishTicks, publishColours).filter((id) => {
-      if (listingInflight.current.has(id)) return false;
-      const row = (job?.typeJobs || []).find((item) => item.productTypeId === id);
-      if (!row) return true;
-      if (row.phase === "done" || row.done) return false;
-      return !ACTIVE_JOB.has(row.phase);
-    });
+    const selected = listingSelectionRef.current;
+    const ids = listingIdsReadyToSend(selected.types, selected.ticks, selected.colours, listingInflight.current, job?.typeJobs || []);
     if (!ids.length) return;
     for (const id of ids) listingInflight.current.add(id);
     setListingPending((current) => {
@@ -1117,15 +1154,19 @@ export default function CatalogueStudioPage() {
                 listingBusyIds={listingBusyIds}
                 listingLabels={listingLabels}
                 listingErrors={listingErrorByType}
+                listingReady={listingReady}
                 featuredImageShop={candidate.data?.featuredImageShop === true}
                 featuredBusyId={featuredBusyId}
                 onPrintify={({ productTypeId, panelId: nextPanel, color: nextColor }) => requestPrintify(productTypeId, nextPanel, nextColor)}
-                onTogglePublish={(typeId) => setPublishTicks((current) => ({ ...current, [typeId]: current[typeId] === false }))}
+                onTogglePublish={(typeId) => togglePublishTick(typeId)}
                 onToggleColour={togglePublishColour}
                 onSetHero={choosePublishHero}
                 onCreateListing={() => void publishListings()}
                 onUpdateFeatured={(typeId) => void updateFeatured(typeId)}
               />
+              {unpublishedTypes.length > 0 && !anyListingTick ? (
+                <p className="text-sm text-muted-foreground" data-testid="catalogue-listing-none-ticked">Tick a product to create a listing.</p>
+              ) : null}
               {printifyUrl ? (
                 <div>
                   <div className="mx-auto aspect-square w-full max-w-[520px] overflow-hidden rounded-md bg-white">
@@ -1896,8 +1937,8 @@ export default function CatalogueStudioPage() {
                         <input
                           type="checkbox"
                           className="mr-2"
-                          checked={Boolean(publishTicks[type.id])}
-                          onChange={() => setPublishTicks((current) => ({ ...current, [type.id]: !current[type.id] }))}
+                          checked={publishTicks[type.id] === true}
+                          onChange={() => togglePublishTick(type.id)}
                         />
                         Publish to {type.name}
                       </label>
@@ -1949,7 +1990,7 @@ export default function CatalogueStudioPage() {
                       <Button
                         type="button"
                         size="sm"
-                        disabled={Boolean(listingBusyIds[type.id]) || !(publishColours[type.id] || []).length || !publishTicks[type.id]}
+                        disabled={!listingReady || Boolean(listingBusyIds[type.id])}
                         onClick={() => void publishListings()}
                       >
                         {listingLabels[type.id] || "Create listing"}

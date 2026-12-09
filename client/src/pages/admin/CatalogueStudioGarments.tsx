@@ -196,6 +196,7 @@ function GarmentPreview({
   listingBusy,
   listingLabel,
   listingError,
+  listingReady,
   featuredImageShop,
   featuredBusy,
   onPrintify,
@@ -218,6 +219,7 @@ function GarmentPreview({
   listingBusy: boolean;
   listingLabel: string;
   listingError: string;
+  listingReady: boolean;
   featuredImageShop: boolean;
   featuredBusy: boolean;
   onPrintify: (args: { productTypeId: number; panelId: string; color: string }) => void;
@@ -359,7 +361,7 @@ function GarmentPreview({
             <Button
               type="button"
               size="sm"
-              disabled={!publishOn || listingBusy || !publishSelected.length}
+              disabled={!listingReady || listingBusy}
               onClick={onCreateListing}
             >
               {listingLabel}
@@ -397,6 +399,7 @@ export function CatalogueDualPreview({
   listingBusyIds,
   listingLabels,
   listingErrors,
+  listingReady,
   featuredImageShop,
   featuredBusyId,
   onPrintify,
@@ -420,6 +423,7 @@ export function CatalogueDualPreview({
   listingBusyIds: Record<number, boolean>;
   listingLabels: Record<number, string>;
   listingErrors: Record<number, string>;
+  listingReady: boolean;
   featuredImageShop: boolean;
   featuredBusyId: number | null;
   onPrintify: (args: { productTypeId: number; panelId: string; color: string }) => void;
@@ -447,8 +451,9 @@ export function CatalogueDualPreview({
           printifyBusy={printifyBusy}
           publishSelected={publishColours[shirt.id] || []}
           heroName={publishHeroes[shirt.id] || ""}
-          publishOn={publishTicks[shirt.id] !== false}
+          publishOn={publishTicks[shirt.id] === true}
           listingBusy={Boolean(listingBusyIds[shirt.id])}
+          listingReady={listingReady}
           listingLabel={listingLabels[shirt.id] || "Create listing"}
           listingError={listingErrors[shirt.id] || ""}
           featuredImageShop={featuredImageShop}

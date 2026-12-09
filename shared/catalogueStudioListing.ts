@@ -28,3 +28,28 @@ export function tickedListingTypeIds(
     .filter((type) => !type.published && ticks[type.id] === true && (colours[type.id] || []).length > 0)
     .map((type) => type.id);
 }
+
+/** Flip one product's tick. A missing tick is off, so the first click turns it on. */
+export function listingTickAfterToggle(
+  ticks: Record<number, boolean>,
+  typeId: number,
+): Record<number, boolean> {
+  return { ...ticks, [typeId]: ticks[typeId] !== true };
+}
+
+/**
+ * Product type ids the publish request asked for.
+ * A missing or empty targets list submits nothing. The body's productTypeId is not a substitute.
+ */
+export function requestedListingTypeIds(body: { targets?: unknown; productTypeId?: unknown } | null | undefined): number[] {
+  const rows = Array.isArray(body?.targets) ? body.targets : [];
+  const ids: number[] = [];
+  const seen = new Set<number>();
+  for (const row of rows) {
+    const id = Number((row as { productTypeId?: unknown } | null)?.productTypeId);
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
