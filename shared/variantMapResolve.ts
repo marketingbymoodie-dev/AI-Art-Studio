@@ -62,6 +62,52 @@ export function variantMapKey(sizeId: string | undefined | null, colorId: string
   return `${normalizeSizeId(sizeId)}:${normalizeId(colorId)}`;
 }
 
+function hasPrintifyVariantId(entry: VariantMapEntry | undefined): boolean {
+  return entry?.printifyVariantId != null && entry.printifyVariantId !== "";
+}
+
+function storedColorId(key: string): string {
+  const idx = key.indexOf(":");
+  return idx >= 0 ? key.slice(idx + 1) : "";
+}
+
+/**
+ * Keys whose colour spelling collapses to the requested colour.
+ * Null when two different stored colour ids collapse to that same token —
+ * the caller must not guess which Printify variant those ids belong to.
+ */
+function colourSelectionKeys(
+  variantMap: VariantMap,
+  colorId: string | null | undefined,
+): string[] | null {
+  const want = normalizeSelectionId(colorId);
+  if (!want || want === "default") return [];
+  const storedIds = new Set<string>();
+  const keys: string[] = [];
+  for (const [key, entry] of Object.entries(variantMap)) {
+    if (!hasPrintifyVariantId(entry)) continue;
+    const stored = storedColorId(key);
+    if (normalizeSelectionId(stored) !== want) continue;
+    storedIds.add(stored.toLowerCase());
+    keys.push(key);
+  }
+  if (storedIds.size > 1) return null;
+  return keys;
+}
+
+function selectionHitForSize(
+  variantMap: VariantMap,
+  sizeId: string | undefined | null,
+  colorId: string | null | undefined,
+): { entry: VariantMapEntry; key: string } | null {
+  const keys = colourSelectionKeys(variantMap, colorId);
+  if (!keys?.length) return null;
+  const size = normalizeSizeId(sizeId);
+  const key = keys.find((candidate) => normalizeSizeId(candidate.split(":")[0]) === size);
+  if (!key) return null;
+  return { entry: variantMap[key], key };
+}
+
 /** True when an exact size+color Printify variant exists in the map. */
 export function hasExactVariantMapping(
   variantMap: VariantMap | null | undefined,
@@ -70,7 +116,8 @@ export function hasExactVariantMapping(
 ): boolean {
   if (!variantMap) return false;
   const entry = variantMap[variantMapKey(sizeId, colorId)];
-  return entry?.printifyVariantId != null && entry.printifyVariantId !== "";
+  if (hasPrintifyVariantId(entry)) return true;
+  return selectionHitForSize(variantMap, sizeId, colorId) != null;
 }
 
 /**
@@ -84,10 +131,13 @@ export function hasVariantMappingForColor(
 ): boolean {
   if (!variantMap || !colorId || colorId === "default") return false;
   const normColor = normalizeId(colorId);
-  return Object.keys(variantMap).some((key) => {
-    const [, kColor] = key.split(":");
-    return normalizeId(kColor) === normColor && (variantMap[key]?.printifyVariantId != null && variantMap[key]?.printifyVariantId !== "");
+  const exact = Object.keys(variantMap).some((key) => {
+    return normalizeId(storedColorId(key)) === normColor && hasPrintifyVariantId(variantMap[key]);
   });
+  if (exact) return true;
+  const keys = colourSelectionKeys(variantMap, colorId);
+  if (keys === null) return false;
+  return keys.length > 0;
 }
 
 export type ResolveVariantOptions = {
@@ -116,8 +166,16 @@ export function resolveVariantFromMap(
   const color = normalizeId(colorId);
 
   const exact = variantMap[variantMapKey(size, color)];
-  if (exact?.printifyVariantId != null && exact.printifyVariantId !== "") {
+  if (hasPrintifyVariantId(exact)) {
     return { entry: exact, key: variantMapKey(size, color) };
+  }
+
+  const explicitColor = color !== "default";
+  const selectionKeys = explicitColor ? colourSelectionKeys(variantMap, colorId) : [];
+  if (selectionKeys === null) return null;
+  if (selectionKeys.length) {
+    const sameSize = selectionHitForSize(variantMap, size, colorId);
+    if (sameSize) return sameSize;
   }
 
   const wantsDefaultColor = !colorId || colorId === "default";
@@ -148,14 +206,9 @@ export function resolveVariantFromMap(
   }
 
   // Mockup-only: same color at any other size — garment photos are size-agnostic.
-  if (opts?.allowSizeFallbackForColor && color !== "default") {
-    for (const [key, entry] of Object.entries(variantMap)) {
-      if (!entry?.printifyVariantId || entry.printifyVariantId === "") continue;
-      const [, kColor] = key.split(":");
-      if (normalizeId(kColor) === color) {
-        return { entry, key };
-      }
-    }
+  if (opts?.allowSizeFallbackForColor && selectionKeys.length) {
+    const key = selectionKeys[0];
+    return { entry: variantMap[key], key };
   }
 
   return null;

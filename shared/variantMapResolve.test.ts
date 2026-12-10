@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   capVariantSelectionForShopifyLimit,
   countActiveVariantMapKeys,
+  hasExactVariantMapping,
+  hasVariantMappingForColor,
   normalizeSelectionId,
   resolveVariantForSizeOnly,
   resolveVariantFromMap,
@@ -88,6 +90,96 @@ describe("resolveVariantFromMap vs junk phone colour", () => {
 
   it("size-only helper recovers the variant", () => {
     expect(resolveVariantForSizeOnly(phoneMap, "iphone_13")?.entry.printifyVariantId).toBe(101);
+  });
+});
+
+describe("colour spelling", () => {
+  const map = {
+    "s:dark_heather": { printifyVariantId: 63290 },
+    "m:dark_heather": { printifyVariantId: 63291 },
+    "s:black": { printifyVariantId: 38164 },
+    "m:black": { printifyVariantId: 38165 },
+  };
+
+  it("resolves dark-heather to the stored dark_heather Printify id", () => {
+    const hit = resolveVariantFromMap(map, "S", "dark-heather");
+    expect(hit?.entry.printifyVariantId).toBe(63290);
+    expect(hit?.key).toBe("s:dark_heather");
+    expect(hasExactVariantMapping(map, "S", "dark-heather")).toBe(true);
+    expect(hasVariantMappingForColor(map, "dark-heather")).toBe(true);
+  });
+
+  it("keeps Black on the Black variant", () => {
+    expect(resolveVariantFromMap(map, "S", "black")?.entry.printifyVariantId).toBe(38164);
+    expect(resolveVariantFromMap(map, "S", "Black")?.entry.printifyVariantId).toBe(38164);
+    expect(resolveVariantFromMap(map, "S", "dark-heather")?.entry.printifyVariantId).not.toBe(38164);
+  });
+
+  it("does not match dark-heather-grey to dark_heather", () => {
+    expect(resolveVariantFromMap(map, "S", "dark-heather-grey")).toBeNull();
+    expect(hasExactVariantMapping(map, "S", "dark-heather-grey")).toBe(false);
+    expect(hasVariantMappingForColor(map, "dark-heather-grey")).toBe(false);
+  });
+
+  it("returns no match when two stored colour ids collapse to the same token", () => {
+    const both = {
+      "s:dark_heather": { printifyVariantId: 1 },
+      "s:dark-heather": { printifyVariantId: 2 },
+    };
+    expect(resolveVariantFromMap(both, "S", "dark_heather")?.entry.printifyVariantId).toBe(1);
+    expect(resolveVariantFromMap(both, "M", "dark-heather")).toBeNull();
+    expect(hasExactVariantMapping(both, "M", "Dark Heather")).toBe(false);
+    expect(hasVariantMappingForColor(both, "Dark Heather")).toBe(false);
+  });
+
+  it("still falls back to another size only when the mockup option is set", () => {
+    expect(resolveVariantFromMap(map, "XS", "dark-heather")).toBeNull();
+    expect(resolveVariantFromMap(map, "XS", "dark-heather", { allowSizeFallbackForColor: true })?.entry.printifyVariantId).toBe(63290);
+  });
+});
+
+describe("colour spelling", () => {
+  const map = {
+    "s:dark_heather": { printifyVariantId: 63290 },
+    "m:dark_heather": { printifyVariantId: 63291 },
+    "s:black": { printifyVariantId: 38164 },
+    "m:black": { printifyVariantId: 38165 },
+  };
+
+  it("resolves dark-heather to the stored dark_heather Printify id", () => {
+    const hit = resolveVariantFromMap(map, "S", "dark-heather");
+    expect(hit?.entry.printifyVariantId).toBe(63290);
+    expect(hit?.key).toBe("s:dark_heather");
+    expect(hasExactVariantMapping(map, "S", "dark-heather")).toBe(true);
+    expect(hasVariantMappingForColor(map, "dark-heather")).toBe(true);
+  });
+
+  it("keeps Black on the Black variant", () => {
+    expect(resolveVariantFromMap(map, "S", "black")?.entry.printifyVariantId).toBe(38164);
+    expect(resolveVariantFromMap(map, "S", "Black")?.entry.printifyVariantId).toBe(38164);
+    expect(resolveVariantFromMap(map, "S", "dark-heather")?.entry.printifyVariantId).not.toBe(38164);
+  });
+
+  it("does not match dark-heather-grey to dark_heather", () => {
+    expect(resolveVariantFromMap(map, "S", "dark-heather-grey")).toBeNull();
+    expect(hasExactVariantMapping(map, "S", "dark-heather-grey")).toBe(false);
+    expect(hasVariantMappingForColor(map, "dark-heather-grey")).toBe(false);
+  });
+
+  it("returns no match when two stored colour ids collapse to the same token", () => {
+    const both = {
+      "s:dark_heather": { printifyVariantId: 1 },
+      "s:dark-heather": { printifyVariantId: 2 },
+    };
+    expect(resolveVariantFromMap(both, "S", "dark_heather")?.entry.printifyVariantId).toBe(1);
+    expect(resolveVariantFromMap(both, "M", "dark-heather")).toBeNull();
+    expect(hasExactVariantMapping(both, "M", "Dark Heather")).toBe(false);
+    expect(hasVariantMappingForColor(both, "Dark Heather")).toBe(false);
+  });
+
+  it("still falls back to another size only when the mockup option is set", () => {
+    expect(resolveVariantFromMap(map, "XS", "dark-heather")).toBeNull();
+    expect(resolveVariantFromMap(map, "XS", "dark-heather", { allowSizeFallbackForColor: true })?.entry.printifyVariantId).toBe(63290);
   });
 });
 

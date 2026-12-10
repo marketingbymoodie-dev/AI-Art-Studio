@@ -23,6 +23,7 @@ import { catalogueSpend } from "../catalogue-publish";
 import { heroColourName, publishColorTickPatch, publishHeroColorPatch, readPublishColorTicks, readPublishHeroColors, shopifyAdminProductUrl, shopifyListingUrl, variantIdForHeroColour } from "@shared/cataloguePublish";
 import { catalogueDesignCanBeEdited } from "@shared/catalogueQueue";
 import { candidateCanBeDeleted, nextQueueId, sortOperatorQueue } from "../catalogue-queue";
+import { slugPrintifyColorId } from "@shared/printifyColorSlug";
 import { resolveVariantFromMap, type VariantMap } from "@shared/variantMapResolve";
 import { formatSizeRange, printableSizeNames, sortCatalogueColours } from "@shared/flywheelPromote";
 import {
@@ -793,7 +794,7 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
       } catch {
         variantMap = {};
       }
-      const colorId = known.name.toLowerCase().replace(/\s+/g, "-");
+      const colorId = slugPrintifyColorId(known.name);
       const resolved = resolveVariantFromMap(variantMap, size, colorId, { allowSizeFallbackForColor: true });
       if (!resolved?.entry.printifyVariantId) {
         res.status(400).json({ error: `${known.name} has no Printify variant on ${garment.name}.` });
