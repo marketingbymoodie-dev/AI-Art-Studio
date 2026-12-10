@@ -11,8 +11,9 @@
  *   npx tsx scripts/catalogue-facebook-channel.ts --shop h7epay-gh.myshopify.com --confirm-production --apply --only <handle>
  *   npx tsx scripts/catalogue-facebook-channel.ts --shop h7epay-gh.myshopify.com --confirm-production --undo
  *
- * DATABASE_URL is the database for the shop. The production database is allowed
- * only with --confirm-production. The URL is never printed.
+ * DATABASE_URL is the database for the shop. A live-shop run is allowed only
+ * when that host is hayabusa.proxy.rlwy.net and --confirm-production is set.
+ * The URL is never printed.
  */
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -206,9 +207,13 @@ export function assertLiveShopAllowed(shop: string | null, confirmProduction: bo
   }
 }
 
+/** Public proxy host for the production Postgres service. */
+export const PRODUCTION_DATABASE_HOST = "hayabusa.proxy.rlwy.net";
+
 /**
- * Returns the database host. The production host is allowed only with
- * --confirm-production. The connection string is not included in errors.
+ * Returns the database host. A live-shop run (--confirm-production) is allowed
+ * only for the production public host. Staging stays on its own database.
+ * The connection string is not included in errors.
  */
 export function assertDatabaseHost(connectionString: string, confirmProduction: boolean): string {
   if (!connectionString) throw new Error("DATABASE_URL is missing.");
@@ -218,13 +223,17 @@ export function assertDatabaseHost(connectionString: string, confirmProduction: 
   } catch {
     throw new Error("DATABASE_URL is not a valid URL.");
   }
-  const production = host.includes("switchyard");
-  const staging = host.includes("altaria") && !production;
-  if (production && !confirmProduction) {
+  if (confirmProduction) {
+    if (host !== PRODUCTION_DATABASE_HOST) {
+      throw new Error("Refused: a live-shop run needs the production database.");
+    }
+    return host;
+  }
+  if (host === PRODUCTION_DATABASE_HOST || host.includes("switchyard")) {
     throw new Error("Refused: the production database needs --confirm-production.");
   }
-  if (!staging && !production) {
-    throw new Error("Refused: the database host is not the staging or production database.");
+  if (!host.includes("altaria")) {
+    throw new Error("Refused: the database host is not the staging database.");
   }
   return host;
 }

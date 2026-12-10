@@ -113,10 +113,17 @@ describe("facebook channel backfill", () => {
     expect(targetShops(null)).not.toContain(PETPOSTEROUS_CATALOGUE_SHOP);
 
     const stagingUrl = "postgres://user:secret@altaria.proxy.rlwy.net:1234/railway";
-    const productionUrl = "postgres://user:secret@switchyard.proxy.rlwy.net:1234/railway";
+    const oldProductionUrl = "postgres://user:secret@switchyard.proxy.rlwy.net:1234/railway";
+    const productionUrl = "postgres://user:secret@hayabusa.proxy.rlwy.net:1234/railway";
+    const otherUrl = "postgres://user:secret@example.com:1234/railway";
     expect(assertDatabaseHost(stagingUrl, false)).toBe("altaria.proxy.rlwy.net");
+    expect(assertDatabaseHost(productionUrl, true)).toBe("hayabusa.proxy.rlwy.net");
     expect(() => assertDatabaseHost(productionUrl, false)).toThrow(/confirm-production/);
-    expect(assertDatabaseHost(productionUrl, true)).toBe("switchyard.proxy.rlwy.net");
+    expect(() => assertDatabaseHost(oldProductionUrl, true)).toThrow(/production database/);
+    expect(() => assertDatabaseHost(oldProductionUrl, false)).toThrow(/confirm-production/);
+    expect(() => assertDatabaseHost(stagingUrl, true)).toThrow(/production database/);
+    expect(() => assertDatabaseHost(otherUrl, true)).toThrow(/production database/);
+    expect(() => assertDatabaseHost(otherUrl, false)).toThrow(/staging database/);
     try {
       assertDatabaseHost(productionUrl, false);
     } catch (err) {
