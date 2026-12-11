@@ -72,6 +72,16 @@ prefix = "apps"
 subpath = "appai"
 url = "https://ai-art-studio-staging.up.railway.app/api/proxy"
 
+# Storefront requests that are not the app proxy. The proxy itself stays on the shop domain.
+[network_access]
+allowed_sources = [
+  "https://ai-art-studio-staging.up.railway.app",
+  "https://images.printify.com",
+  "https://replicate.delivery",
+  "https://*.replicate.delivery",
+  "https://sflcdeqwxltsepmllzzu.supabase.co",
+]
+
 [auth]
 redirect_urls = [
   "https://ai-art-studio-staging.up.railway.app/auth/callback",
