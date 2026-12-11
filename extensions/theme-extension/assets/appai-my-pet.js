@@ -1447,27 +1447,61 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       });
   }
 
-  function presentmentCents(shopCents, rate) {
-    var r = rate > 0 ? rate : 1;
-    return Math.round(shopCents * r);
+  // Mirrors shared/myPetSurcharge.ts. Round-up increments are Shopify Markets defaults.
+  var ROUND_UP_MINOR = { USD: 100, AUD: 100, CAD: 100, NZD: 100, GBP: 100, SGD: 100, HKD: 100, EUR: 5, CHF: 5, JPY: 100, KRW: 100, SEK: 100, NOK: 100, DKK: 50 };
+  var INFERENCE_STEPS = [1, 5, 10, 25, 50, 100, 500, 1000, 10000];
+
+  function shopifyRoundUpIncrement(currency) {
+    var code = String(currency || '').trim().toUpperCase();
+    return Object.prototype.hasOwnProperty.call(ROUND_UP_MINOR, code) ? ROUND_UP_MINOR[code] : 100;
   }
 
-  function shopCentsMatchingPresentment(presentment, rate) {
+  function roundUpMinor(raw, increment) {
+    if (!(increment > 1) || !isFinite(raw)) return Math.round(raw);
+    var q = raw / increment;
+    var nearest = Math.round(q);
+    if (Math.abs(raw - nearest * increment) < 1e-4) return nearest * increment;
+    return Math.ceil(q - 1e-8) * increment;
+  }
+
+  function presentmentCents(shopCents, rate, incrementMinor) {
     var r = rate > 0 ? rate : 1;
-    if (Math.abs(r - 1) < 1e-9) return presentment;
-    var guess = Math.round(presentment / r);
-    for (var cents = guess - 4; cents <= guess + 4; cents++) {
-      if (cents > 0 && Math.round(cents * r) === presentment) return cents;
+    var raw = shopCents * r;
+    if (Math.abs(r - 1) < 1e-9 || !(incrementMinor > 1)) return Math.round(raw);
+    return roundUpMinor(raw, incrementMinor);
+  }
+
+  function inferRoundUpIncrement(pairs, rate, currency) {
+    var preferred = shopifyRoundUpIncrement(currency);
+    var r = rate > 0 ? rate : 1;
+    if (Math.abs(r - 1) < 1e-9) return 1;
+    var usable = [];
+    for (var i = 0; i < pairs.length; i++) {
+      if (pairs[i].shopCents > 0 && pairs[i].presentmentCents > 0) usable.push(pairs[i]);
     }
-    return guess;
+    if (!usable.length) return preferred;
+    var fitting = [];
+    for (var s = 0; s < INFERENCE_STEPS.length; s++) {
+      var inc = INFERENCE_STEPS[s];
+      var ok = true;
+      for (var p = 0; p < usable.length; p++) {
+        if (presentmentCents(usable[p].shopCents, r, inc) !== usable[p].presentmentCents) { ok = false; break; }
+      }
+      if (ok) fitting.push(inc);
+    }
+    if (fitting.indexOf(preferred) !== -1) return preferred;
+    if (!fitting.length) return preferred;
+    var best = fitting[0];
+    for (var f = 1; f < fitting.length; f++) if (fitting[f] > best) best = fitting[f];
+    return best;
   }
 
-  /** Presentment custom price minus the presentment catalogue price. Mirrors shared/myPetSurcharge.ts. */
-  function myPetPlusCents(cataloguePresentmentCents, surchargeShopCents, rate) {
+  /** Rounded custom presentment minus rounded catalogue presentment. */
+  function myPetPlusCents(shopCents, surchargeShopCents, rate, incrementMinor) {
     var extra = Math.round(surchargeShopCents || 0);
-    if (extra <= 0) return 0;
-    var shop = shopCentsMatchingPresentment(cataloguePresentmentCents, rate);
-    return presentmentCents(shop + extra, rate) - cataloguePresentmentCents;
+    var shop = Math.round(shopCents);
+    if (extra <= 0 || shop <= 0) return 0;
+    return presentmentCents(shop + extra, rate, incrementMinor) - presentmentCents(shop, rate, incrementMinor);
   }
 
   function currencyRate() {
@@ -1485,7 +1519,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     }
   }
 
-  function plusLabelForRoot(root, surchargeCents) {
+  function plusLabelForRoot(root, surchargeCents, shopByVariant) {
     if (!surchargeCents) return '';
     var info = currentVariantInfo(root);
     var variants = rootVariants(root).variants;
@@ -1494,8 +1528,21 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       if (String(variants[i].id) === String(info.variantId)) { variant = variants[i]; break; }
     }
     var presentment = variant ? Math.round(Number(variant.price)) : 0;
-    if (!presentment) return '';
-    return formatPlus(myPetPlusCents(presentment, surchargeCents, currencyRate()));
+    var rate = currencyRate();
+    var code = (window.Shopify && Shopify.currency && Shopify.currency.active) || 'USD';
+    var shop = shopByVariant && shopByVariant[String(info.variantId)];
+    shop = shop ? Math.round(Number(shop)) : 0;
+    if (!shop && Math.abs(rate - 1) < 1e-9) shop = presentment;
+    if (!shop) return '';
+    var pairs = [];
+    for (var j = 0; j < variants.length; j++) {
+      var shopCents = shopByVariant && shopByVariant[String(variants[j].id)];
+      var pageCents = Math.round(Number(variants[j].price));
+      if (shopCents && pageCents) pairs.push({ shopCents: Math.round(Number(shopCents)), presentmentCents: pageCents });
+    }
+    if (!pairs.length && presentment) pairs.push({ shopCents: shop, presentmentCents: presentment });
+    var increment = inferRoundUpIncrement(pairs, rate, code);
+    return formatPlus(myPetPlusCents(shop, surchargeCents, rate, increment));
   }
 
   function init(root) {
@@ -1712,6 +1759,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       inlineSlideStash: [],
       captionPainted: false,
       surchargeCents: 0,
+      variantShopCents: null,
     };
     // Before the rest of init. The size script dispatches a variant change
     // as soon as it runs, and Horizon's section HTML can arrive while this
@@ -1936,7 +1984,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     }
 
     function paintPlus() {
-      var amount = plusLabelForRoot(root, state.surchargeCents);
+      var amount = plusLabelForRoot(root, state.surchargeCents, state.variantShopCents);
       var standalone = root.querySelector('[data-appai-my-pet-plus]');
       if (standalone) {
         standalone.textContent = '';
@@ -1961,6 +2009,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         .then(function (status) {
           state.capStatus = status || null;
           state.surchargeCents = status && Number(status.surchargeCents) > 0 ? Math.round(Number(status.surchargeCents)) : 0;
+          state.variantShopCents = status && status.variantShopCents && typeof status.variantShopCents === 'object' ? status.variantShopCents : null;
           renderAttemptsCaption(state.capStatus);
           paintPlus();
           refreshDesignList();

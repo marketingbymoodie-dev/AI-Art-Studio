@@ -37,6 +37,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { designProducts } from "@shared/schema";
 import { storage } from "../storage";
 import { ensureValidOfflineAccessToken } from "../shopify-offline-token";
+import { readVariantShopCents } from "../my-pet-shop-prices";
 import { setProductMyPetEnabled } from "../my-pet-metafields";
 import { fulfillableCatalogueVariantIds } from "../catalogue-variant-fulfillment";
 import { trackKlaviyoEvent } from "../klaviyo";
@@ -197,7 +198,24 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       fulfillableVariantIds: [] as string[],
     }));
     const settings = await getMyPetSettings(shop);
-    res.json({ ...result, ...fulfilment, surchargeCents: settings.surchargeCents, deviceKey: signed });
+    let variantShopCents: Record<string, number> = {};
+    try {
+      const installation = await storage.getShopifyInstallationByShop(shop);
+      if (installation?.accessToken) {
+        const tokenReady = await ensureValidOfflineAccessToken(installation);
+        const token = tokenReady.ok ? tokenReady.accessToken : installation.accessToken;
+        variantShopCents = await readVariantShopCents(shop, shopifyProductId, token);
+      }
+    } catch {
+      variantShopCents = {};
+    }
+    res.json({
+      ...result,
+      ...fulfilment,
+      surchargeCents: settings.surchargeCents,
+      variantShopCents,
+      deviceKey: signed,
+    });
   });
 
   app.post("/api/proxy/my-pet/upload-photo", myPetProxyAuth, async (req: Request, res: Response) => {
