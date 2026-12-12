@@ -1,0 +1,15 @@
+{% comment %}
+  Petposterous affiliate links. Loads on every page once the embed is enabled.
+  Only the real Petposterous shop stamps the cart. Other installs skip it.
+{% endcomment %}
+{% if shop.permanent_domain == 'h7epay-gh.myshopify.com' %}
+  <script src="{{ 'appai-creator-ref.js' | asset_url }}" defer></script>
+{% endif %}
+
+{% schema %}
+{
+  "name": "Creator referral",
+  "target": "body",
+  "settings": []
+}
+{% endschema %}
