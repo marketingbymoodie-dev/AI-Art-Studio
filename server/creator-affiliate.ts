@@ -6,6 +6,8 @@
 import { normalizeCreatorUsername } from "@shared/creatorMarketplace";
 
 export const PETPOSTEROUS_AFFILIATE_SHOP = "h7epay-gh.myshopify.com";
+/** Staging demo store. Same referral path, so a Pet Stage test order can be credited. */
+export const PETSTAGE_AFFILIATE_SHOP = "petstage.myshopify.com";
 
 /** Cart attribute / order note attribute. Hidden from the checkout summary. */
 export const CREATOR_REF_ATTRIBUTE = "_creator_username";
@@ -20,7 +22,12 @@ export function normalizeAffiliateShop(shop: string | null | undefined): string 
 
 export function isPetposterousAffiliateShop(shop: string | null | undefined): boolean {
   const s = normalizeAffiliateShop(shop);
-  return s === PETPOSTEROUS_AFFILIATE_SHOP || s === "h7epay-gh";
+  return (
+    s === PETPOSTEROUS_AFFILIATE_SHOP ||
+    s === "h7epay-gh" ||
+    s === PETSTAGE_AFFILIATE_SHOP ||
+    s === "petstage"
+  );
 }
 
 type NoteAttr = { name?: unknown; key?: unknown; value?: unknown };

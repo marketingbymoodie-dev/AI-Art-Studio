@@ -7,7 +7,6 @@
   'use strict';
   if (window.__APPAI_CREATOR_REF__) return;
   window.__APPAI_CREATOR_REF__ = true;
-  if (window.Shopify && window.Shopify.designMode) return;
 
   var COOKIE = 'appai_creator_ref';
   var ATTRIBUTE = '_creator_username';
