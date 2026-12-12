@@ -29,6 +29,12 @@ import {
 } from "./creator-config";
 import { normalizeShopifyOrderLine } from "./flat-order-fulfillment";
 import { storage } from "./storage";
+import {
+  creatorForAffiliateLine,
+  creatorUsernameFromNoteAttributes,
+  isPetposterousAffiliateShop,
+} from "./creator-affiliate";
+import { lookupCreatorByUsername } from "./creator-host";
 function dollarsToCents(v: unknown): number {
   const n = Number(v);
   if (!Number.isFinite(n)) return 0;
@@ -291,14 +297,26 @@ export async function recordCreatorOrdersFromPaidWebhook(
   if (!isCreatorMarketplaceEnabled()) {
     return { creatorsTouched: 0, ordersUpserted: 0 };
   }
-  // Creator checkouts use the platform shop. Skip unrelated merchant shops.
-  if (!isPlatformShop(shop)) {
+  // Creator checkouts use the platform shop. Petposterous referral orders are
+  // the one other shop: the creator is on the order, not on each line.
+  const affiliateShop = isPetposterousAffiliateShop(shop);
+  if (!isPlatformShop(shop) && !affiliateShop) {
     return { creatorsTouched: 0, ordersUpserted: 0 };
   }
 
   const orderKey = shopifyOrderIdKey(order);
   if (!orderKey || !Array.isArray(order?.line_items)) {
     return { creatorsTouched: 0, ordersUpserted: 0 };
+  }
+
+  let orderCreator: { creatorId: string; sessionId: string | null } | null = null;
+  let affiliateRef: string | null = null;
+  if (affiliateShop) {
+    affiliateRef = creatorUsernameFromNoteAttributes(order);
+    if (affiliateRef) {
+      const row = await lookupCreatorByUsername(affiliateRef);
+      if (row) orderCreator = { creatorId: row.id, sessionId: null };
+    }
   }
 
   const feeCfg = await getCreatorTransactionFeeConfig();
@@ -328,7 +346,8 @@ export async function recordCreatorOrdersFromPaidWebhook(
       : 0;
 
     const jobId = await resolveJobIdFromLine(shop, props, line.variantId);
-    const creator = await resolveCreatorIdForLine({ props, jobId });
+    const lineCreator = await resolveCreatorIdForLine({ props, jobId });
+    const creator = creatorForAffiliateLine(lineCreator, affiliateShop ? orderCreator : null);
     if (!creator) continue;
 
     let productTypeId: number | null = null;
@@ -467,6 +486,9 @@ export async function recordCreatorOrdersFromPaidWebhook(
       lineCount: bucket.lines.length,
       jobIds,
       recordedAt: new Date().toISOString(),
+      ...(affiliateShop && orderCreator?.creatorId === creatorId && affiliateRef
+        ? { affiliateRef }
+        : {}),
     };
 
     let orderId = existing?.id;
