@@ -38,6 +38,7 @@ import { designProducts } from "@shared/schema";
 import { storage } from "../storage";
 import { ensureValidOfflineAccessToken } from "../shopify-offline-token";
 import { readVariantShopCents } from "../my-pet-shop-prices";
+import { quoteMyPetFee, type MyPetFeeQuote } from "../my-pet-fee";
 import { setProductMyPetEnabled } from "../my-pet-metafields";
 import { fulfillableCatalogueVariantIds } from "../catalogue-variant-fulfillment";
 import { trackKlaviyoEvent } from "../klaviyo";
@@ -209,11 +210,30 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
     } catch {
       variantShopCents = {};
     }
+    let fee: MyPetFeeQuote | null = null;
+    if (String(req.query.feeLine || "") === "1" && settings.surchargeCents > 0) {
+      try {
+        const installation = await storage.getShopifyInstallationByShop(shop);
+        if (installation?.accessToken) {
+          const tokenReady = await ensureValidOfflineAccessToken(installation);
+          const token = tokenReady.ok ? tokenReady.accessToken : installation.accessToken;
+          fee = await quoteMyPetFee({
+            shop,
+            token,
+            surchargeCents: settings.surchargeCents,
+            currency: String(req.query.currency || ""),
+          });
+        }
+      } catch (err) {
+        console.warn("[my-pet-fee] quote failed:", (err as Error)?.message);
+      }
+    }
     res.json({
       ...result,
       ...fulfilment,
       surchargeCents: settings.surchargeCents,
       variantShopCents,
+      fee,
       deviceKey: signed,
     });
   });
@@ -461,6 +481,7 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
           // Matches generationJobs.sessionId set at generate time — satisfies
           // resolve-design-variant's ownership check for this anonymous device.
           sessionId: deviceKey,
+          ...(req.body?.splitFee === true ? { splitFee: true } : {}),
         }),
       });
       const data = await upstream.json().catch(() => ({}));
@@ -476,6 +497,25 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
         data.renderId = String(renderId);
         data.designLabel = designLabel;
         if (!data.shadowImage) data.shadowImage = mockupUrl;
+        if (req.body?.splitFee === true) {
+          try {
+            const settings = await getMyPetSettings(shop);
+            const installation = await storage.getShopifyInstallationByShop(shop);
+            if (installation?.accessToken && settings.surchargeCents > 0) {
+              const tokenReady = await ensureValidOfflineAccessToken(installation);
+              const token = tokenReady.ok ? tokenReady.accessToken : installation.accessToken;
+              const fee = await quoteMyPetFee({
+                shop,
+                token,
+                surchargeCents: settings.surchargeCents,
+                currency: String(req.body?.currency || ""),
+              });
+              if (fee) data.fee = fee;
+            }
+          } catch (err) {
+            console.warn("[my-pet-fee] resolve quote failed:", (err as Error)?.message);
+          }
+        }
         console.log(
           `[my-pet] resolve-variant image colour=${colour || "?"} mockupTail=${tail(mockupUrl)} ` +
             `shadowTail=${tail(String(data.shadowImage || ""))} shadowVariant=${data.variantId}`,

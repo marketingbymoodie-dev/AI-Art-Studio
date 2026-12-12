@@ -1447,93 +1447,27 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       });
   }
 
-  // Mirrors shared/myPetSurcharge.ts. Round-up increments are Shopify Markets defaults.
-  var ROUND_UP_MINOR = { USD: 100, AUD: 100, CAD: 100, NZD: 100, GBP: 100, SGD: 100, HKD: 100, EUR: 5, CHF: 5, JPY: 100, KRW: 100, SEK: 100, NOK: 100, DKK: 50 };
-
-  function shopifyRoundUpIncrement(currency) {
-    var code = String(currency || '').trim().toUpperCase();
-    return Object.prototype.hasOwnProperty.call(ROUND_UP_MINOR, code) ? ROUND_UP_MINOR[code] : 100;
+  // The generation fee is its own cart line. The button shows that line's
+  // presentment price, which does not change with the shirt size.
+  function activeCurrency() {
+    return (window.Shopify && Shopify.currency && Shopify.currency.active) || '';
   }
 
-  function roundUpMinor(raw, increment) {
-    if (!(increment > 1) || !isFinite(raw)) return Math.round(raw);
-    var q = raw / increment;
-    var nearest = Math.round(q);
-    if (Math.abs(raw - nearest * increment) < 1e-4) return nearest * increment;
-    return Math.ceil(q - 1e-8) * increment;
-  }
-
-  function presentmentCents(shopCents, rate, incrementMinor) {
-    var r = rate > 0 ? rate : 1;
-    var raw = shopCents * r;
-    if (Math.abs(r - 1) < 1e-9 || !(incrementMinor > 1)) return Math.round(raw);
-    return roundUpMinor(raw, incrementMinor);
-  }
-
-  function inferRoundUpIncrement(pairs, rate, currency) {
-    var preferred = shopifyRoundUpIncrement(currency);
-    var r = rate > 0 ? rate : 1;
-    if (Math.abs(r - 1) < 1e-9) return 1;
-    return preferred;
-  }
-
-  /**
-   * Rounded custom presentment minus Shopify's catalogue presentment.
-   * cataloguePresentmentCents is the price the storefront already shows.
-   * Use it when it sits on the market step, so the button subtracts the
-   * same rounded base the cart does.
-   */
-  function myPetPlusCents(shopCents, surchargeShopCents, rate, incrementMinor, cataloguePresentmentCents) {
-    var extra = Math.round(surchargeShopCents || 0);
-    var shop = Math.round(shopCents);
-    if (extra <= 0 || shop <= 0) return 0;
-    var roundedCustom = presentmentCents(shop + extra, rate, incrementMinor);
-    var shown = Math.round(cataloguePresentmentCents || 0);
-    var onIncrement = !(incrementMinor > 1) || (shown > 0 && shown % incrementMinor === 0);
-    var roundedBase = shown > 0 && onIncrement ? shown : presentmentCents(shop, rate, incrementMinor);
-    var diff = roundedCustom - roundedBase;
-    return diff > 0 ? diff : 0;
-  }
-
-  function currencyRate() {
-    var rate = window.Shopify && Shopify.currency && Number(Shopify.currency.rate);
-    return rate > 0 ? rate : 1;
-  }
-
-  function formatPlus(cents) {
-    if (!cents) return '';
-    var code = (window.Shopify && Shopify.currency && Shopify.currency.active) || 'USD';
+  function formatFeeAmount(amount, currency) {
+    var n = Number(amount);
+    var code = String(currency || activeCurrency() || '').trim().toUpperCase();
+    if (!(n > 0) || !code) return '';
     try {
-      return '+' + new Intl.NumberFormat(undefined, { style: 'currency', currency: code }).format(cents / 100);
+      return '+' + new Intl.NumberFormat(undefined, { style: 'currency', currency: code }).format(n);
     } catch (e) {
-      return '+' + (cents / 100).toFixed(2);
+      return '+' + n + ' ' + code;
     }
   }
 
-  function plusLabelForRoot(root, surchargeCents, shopByVariant) {
-    if (!surchargeCents) return '';
-    var info = currentVariantInfo(root);
-    var variants = rootVariants(root).variants;
-    var variant = null;
-    for (var i = 0; i < variants.length; i++) {
-      if (String(variants[i].id) === String(info.variantId)) { variant = variants[i]; break; }
-    }
-    var presentment = variant ? Math.round(Number(variant.price)) : 0;
-    var rate = currencyRate();
-    var code = (window.Shopify && Shopify.currency && Shopify.currency.active) || 'USD';
-    var shop = shopByVariant && shopByVariant[String(info.variantId)];
-    shop = shop ? Math.round(Number(shop)) : 0;
-    if (!shop && Math.abs(rate - 1) < 1e-9) shop = presentment;
-    if (!shop) return '';
-    var pairs = [];
-    for (var j = 0; j < variants.length; j++) {
-      var shopCents = shopByVariant && shopByVariant[String(variants[j].id)];
-      var pageCents = Math.round(Number(variants[j].price));
-      if (shopCents && pageCents) pairs.push({ shopCents: Math.round(Number(shopCents)), presentmentCents: pageCents });
-    }
-    if (!pairs.length && presentment) pairs.push({ shopCents: shop, presentmentCents: presentment });
-    var increment = inferRoundUpIncrement(pairs, rate, code);
-    return formatPlus(myPetPlusCents(shop, surchargeCents, rate, increment, presentment));
+  function labelFromVariantMinor(minor, decimals, currency) {
+    var places = Math.max(0, Math.round(Number(decimals) || 0));
+    var major = minor / Math.pow(10, places);
+    return formatFeeAmount(major, currency);
   }
 
   function init(root) {
@@ -1751,6 +1685,11 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       captionPainted: false,
       surchargeCents: 0,
       variantShopCents: null,
+      feeVariantId: '',
+      feeAmount: '',
+      feeCurrency: '',
+      feeDecimals: 2,
+      feeLabel: '',
     };
     // Before the rest of init. The size script dispatches a variant change
     // as soon as it runs, and Horizon's section HTML can arrive while this
@@ -1975,7 +1914,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     }
 
     function paintPlus() {
-      var amount = plusLabelForRoot(root, state.surchargeCents, state.variantShopCents);
+      var amount = state.feeLabel || '';
       var standalone = root.querySelector('[data-appai-my-pet-plus]');
       if (standalone) {
         standalone.textContent = '';
@@ -1995,14 +1934,49 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       openBtn.textContent = amount ? (openBtnOriginalLabel + ' · ' + amount) : openBtnOriginalLabel;
     }
 
+    function rememberFee(fee) {
+      if (!fee || !fee.variantId) {
+        state.feeVariantId = '';
+        state.feeAmount = '';
+        state.feeCurrency = '';
+        state.feeLabel = '';
+        paintPlus();
+        return;
+      }
+      state.feeVariantId = String(fee.variantId).replace(/\D/g, '');
+      state.feeAmount = fee.amount ? String(fee.amount) : '';
+      state.feeCurrency = String(fee.currency || activeCurrency() || '').trim().toUpperCase();
+      state.feeDecimals = Number.isFinite(Number(fee.decimals)) ? Number(fee.decimals) : 2;
+      state.feeLabel = state.feeAmount ? formatFeeAmount(state.feeAmount, state.feeCurrency) : '';
+      paintPlus();
+      var id = state.feeVariantId;
+      if (!id) return;
+      fetch('/variants/' + id + '.js', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (variant) {
+          if (!variant || String(state.feeVariantId) !== id) return;
+          var rawPrice = variant.price == null ? '' : String(variant.price);
+          var label = rawPrice.indexOf('.') !== -1
+            ? formatFeeAmount(rawPrice, state.feeCurrency)
+            : labelFromVariantMinor(Math.round(Number(rawPrice)), state.feeDecimals, state.feeCurrency);
+          if (label) state.feeLabel = label;
+          paintPlus();
+        })
+        .catch(function () {});
+    }
+
     function refreshCapStatus() {
-      return getJson('my-pet/cap-status', { productId: shopifyProductId })
+      return getJson('my-pet/cap-status', {
+        productId: shopifyProductId,
+        currency: activeCurrency(),
+        feeLine: '1',
+      })
         .then(function (status) {
           state.capStatus = status || null;
           state.surchargeCents = status && Number(status.surchargeCents) > 0 ? Math.round(Number(status.surchargeCents)) : 0;
           state.variantShopCents = status && status.variantShopCents && typeof status.variantShopCents === 'object' ? status.variantShopCents : null;
+          rememberFee(status && status.fee);
           renderAttemptsCaption(state.capStatus);
-          paintPlus();
           refreshDesignList();
           applyCatalogueFulfillment(status);
           return state.capStatus;
@@ -9305,6 +9279,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           guard: current,
         }).then(function (res) {
           if (!res || !res.variantId || !current()) return null;
+          if (res.fee && res.fee.variantId) rememberFee(res.fee);
           var entry = {
             key: key,
             catalogId: sel.catalogId,
@@ -9983,11 +9958,22 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
     }
 
+    function feeCartItem() {
+      var id = String(state.feeVariantId || '').replace(/\D/g, '');
+      if (!id || !(state.surchargeCents > 0)) return null;
+      // Fee only. The render id stays on the shirt line so fulfilment still
+      // finds the design, and this line is not a second print.
+      return { id: id, quantity: 1, properties: { _appai_my_pet_fee: '1' } };
+    }
+
     function fallbackCartAdd(res, properties) {
+      var items = [{ id: res.variantId, quantity: 1, properties: properties }];
+      var fee = feeCartItem();
+      if (fee) items.push(fee);
       return fetch('/cart/add.js', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: [{ id: res.variantId, quantity: 1, properties: properties }] }),
+        body: JSON.stringify({ items: items }),
       }).then(function (r) {
         return r.json().then(function (j) { return { ok: r.ok, json: j }; });
       }).then(function (added) {
@@ -10028,6 +10014,23 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       });
     }
 
+    function addFeeLine() {
+      var fee = feeCartItem();
+      if (!fee) {
+        if (state.surchargeCents > 0) return Promise.reject(new Error('Could not add this design to cart.'));
+        return Promise.resolve();
+      }
+      return fetch('/cart/add.js', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [fee] }),
+      }).then(function (r) {
+        return r.json().then(function (j) { return { ok: r.ok, json: j }; });
+      }).then(function (added) {
+        if (!added.ok) throw new Error((added.json && (added.json.description || added.json.message)) || 'Could not add this design to cart.');
+      });
+    }
+
     function submitCustomLine(path, entry, sel, form) {
       if (!entry || !entry.shadowId) throw new Error('Could not add this design to cart.');
       var colour = (sel && sel.colour) || entry.colour || '';
@@ -10037,15 +10040,20 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       rememberSubmittedMockup(entry.shadowId, sentMockup);
       myPetLog(TAG, 'atc path=' + path, 'mockup=' + (mockup ? 'yes' : 'no'), 'tail=' + srcTail(mockup));
       myPetLog(TAG, 'atc _mockup_url=' + sentMockup);
+      if (state.surchargeCents > 0 && !feeCartItem()) {
+        return Promise.reject(new Error('Could not add this design to cart.'));
+      }
       if (path === 'fetch') {
         return fallbackCartAdd({ variantId: entry.shadowId }, entry.properties).then(function () {
           noteShadowCartAdded(entry.shadowId);
           return { ok: true, themed: false };
         });
       }
-      noteShadowCartAdded(entry.shadowId);
-      submitThemeOnce(form, entry, sel);
-      return Promise.resolve({ ok: true, themed: true });
+      return addFeeLine().then(function () {
+        noteShadowCartAdded(entry.shadowId);
+        submitThemeOnce(form, entry, sel);
+        return { ok: true, themed: true };
+      });
     }
 
     function showSwapToast(pair) {
@@ -10463,7 +10471,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
             if (String(entry.shadowId) === String(entry.catalogId)) throw new Error('Could not add this design to cart.');
             logShadowCreate(state.renderId, sel, entry.reused === true);
             setPreparing(false);
-            submitCustomLine('theme', entry, sel, form || primaryCartForm());
+            return submitCustomLine('theme', entry, sel, form || primaryCartForm());
           })
           .catch(function (err) {
             console.warn(TAG, 'inline ATC failed:', err && err.message);
@@ -11112,7 +11120,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
      */
     function attemptResolveVariant(variantId, attempt, extra) {
       if (extra && typeof extra.guard === 'function' && !extra.guard()) return Promise.resolve(null);
-      var body = { renderId: state.renderId, variantId: variantId };
+      var body = { renderId: state.renderId, variantId: variantId, splitFee: true, currency: activeCurrency() };
       if (extra) {
         if (extra.colorName) body.colorName = extra.colorName;
         if (extra.sizeName) body.sizeName = extra.sizeName;
@@ -11220,6 +11228,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           // sees them on the Shopify order page.
           // Bugs B/C — write the shopper's ACTUAL selected colour/size, not
           // whatever happened to be on the PDP form when ATC was clicked.
+          if (res.fee && res.fee.variantId) rememberFee(res.fee);
           var entry = {
             shadowId: String(res.variantId),
             catalogId: exactVariantId,

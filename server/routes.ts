@@ -11847,6 +11847,9 @@ ${orientationExtra}
         });
       };
       const source = String(sourceRaw || "");
+      // New storefronts send splitFee so the $1 is its own cart line.
+      // Older storefronts still bake it into the shirt price.
+      const splitFee = source === "my-pet" && req.body?.splitFee === true;
       const shop = normalizeMyshopifyShopDomain(shopRaw);
       if (!shop || !variantId || !designId || !mockupUrl) {
         return res.status(400).json({ success: false, error: "shop, variantId, designId and mockupUrl are required" });
@@ -12074,6 +12077,10 @@ ${orientationExtra}
         // Re-read live base FRONT price, then apply both-tier override if sent.
         // A stale $27 shadow must become $18.95 on next front reuse; Both must stay both-tier.
         // Independent of purchasable/visibility, so it overlaps them (never rejects).
+        if (splitFee && existing.id && (existing.priceSurchargeCents ?? 0) > 0) {
+          await storage.updatePublishedProduct(existing.id, { priceSurchargeCents: 0 });
+          existing.priceSurchargeCents = 0;
+        }
         const syncedPromise = existing.shopifyVariantId
           ? syncShadowVariantPrice({
               shop,
@@ -12085,7 +12092,7 @@ ${orientationExtra}
               sizeId,
               colorId,
               clientPrice: priceOverride,
-              surchargeCents: existing.priceSurchargeCents ?? 0,
+              surchargeCents: splitFee ? 0 : (existing.priceSurchargeCents ?? 0),
             })
           : Promise.resolve(null);
         try {
@@ -12385,7 +12392,7 @@ ${orientationExtra}
         return res.json({ success: false, error: "Base variant not found", fallback: true, variantId: String(variantId) });
       }
       let myPetSurchargeCents = 0;
-      if (source === "my-pet") {
+      if (source === "my-pet" && !splitFee) {
         const { getMyPetSettings } = await import("./my-pet");
         myPetSurchargeCents = (await getMyPetSettings(shop)).surchargeCents;
       }
@@ -12530,7 +12537,7 @@ ${orientationExtra}
         status: 'active',
         expiresAt: sixHoursFromNow,
         cartAddedAt: null,
-        priceSurchargeCents: source === "my-pet" ? myPetSurchargeCents : null,
+        priceSurchargeCents: source === "my-pet" ? (splitFee ? 0 : myPetSurchargeCents) : null,
       } as any);
       step("persisted");
 
@@ -14523,6 +14530,41 @@ ${orientationExtra}
       console.error("[Product Intelligence Sync] Interval error:", e),
     );
   }, 24 * 60 * 60 * 1000);
+
+  // My Pet generation fee: rewrite each market's fixed presentment price from
+  // Shopify's published rates. Shops that have never created the fee product
+  // are left alone, so an older storefront keeps the shirt-priced surcharge.
+  if (process.env.NODE_ENV !== "test") {
+    const refreshMyPetFees = () => {
+      import("./my-pet-fee")
+        .then(async ({ refreshExistingMyPetFee }) => {
+          const { db } = await import("./db");
+          const { myPetSettings } = await import("@shared/schema");
+          const { gt } = await import("drizzle-orm");
+          const rows = await db
+            .select({
+              shopDomain: myPetSettings.shopDomain,
+              surchargeCents: myPetSettings.surchargeCents,
+            })
+            .from(myPetSettings)
+            .where(gt(myPetSettings.surchargeCents, 0));
+          for (const row of rows) {
+            const installation = await storage.getShopifyInstallationByShop(row.shopDomain);
+            if (!installation?.accessToken) continue;
+            const tokenReady = await ensureValidOfflineAccessToken(installation);
+            const token = tokenReady.ok ? tokenReady.accessToken : installation.accessToken;
+            await refreshExistingMyPetFee({
+              shop: row.shopDomain,
+              token,
+              surchargeCents: row.surchargeCents || 0,
+            });
+          }
+        })
+        .catch((e: Error) => console.error("[my-pet-fee] refresh error:", e));
+    };
+    setTimeout(refreshMyPetFees, 2 * 60 * 1000);
+    setInterval(refreshMyPetFees, 24 * 60 * 60 * 1000);
+  }
 
   // Last week of month: remind merchants about leftover included gens → coupon promos.
   setTimeout(() => {
