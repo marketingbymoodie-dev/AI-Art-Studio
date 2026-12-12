@@ -9958,17 +9958,32 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       }
     }
 
-    function feeCartItem() {
-      var id = String(state.feeVariantId || '').replace(/\D/g, '');
-      if (!id || !(state.surchargeCents > 0)) return null;
-      // Fee only. The render id stays on the shirt line so fulfilment still
-      // finds the design, and this line is not a second print.
-      return { id: id, quantity: 1, properties: { _appai_my_pet_fee: '1' } };
+    function shirtQuantity(form) {
+      var target = form;
+      try { if (!target) target = primaryCartForm(); } catch (e) { target = null; }
+      var input = target && target.querySelector ? target.querySelector('input[name="quantity"]') : null;
+      var n = input ? Math.round(Number(input.value)) : 1;
+      if (!isFinite(n) || n < 1) return 1;
+      return n;
     }
 
-    function fallbackCartAdd(res, properties) {
-      var items = [{ id: res.variantId, quantity: 1, properties: properties }];
-      var fee = feeCartItem();
+    function feeCartItem(shirtVariantId) {
+      var id = String(state.feeVariantId || '').replace(/\D/g, '');
+      if (!id || !(state.surchargeCents > 0)) return null;
+      // Fee only, always quantity 1. The shirt variant keeps two sizes from
+      // merging into one fee quantity. The render id stays on the shirt line
+      // so fulfilment still finds the design, and this line is not a second print.
+      var properties = { _appai_my_pet_fee: '1' };
+      var forId = String(shirtVariantId || '').replace(/\D/g, '');
+      if (forId) properties._appai_my_pet_fee_for = forId;
+      return { id: id, quantity: 1, properties: properties };
+    }
+
+    function fallbackCartAdd(res, properties, shirtQty) {
+      var qty = Math.round(Number(shirtQty));
+      if (!isFinite(qty) || qty < 1) qty = 1;
+      var items = [{ id: res.variantId, quantity: qty, properties: properties }];
+      var fee = feeCartItem(res.variantId);
       if (fee) items.push(fee);
       return fetch('/cart/add.js', {
         method: 'POST',
@@ -10014,8 +10029,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       });
     }
 
-    function addFeeLine() {
-      var fee = feeCartItem();
+    function addFeeLine(shirtVariantId) {
+      var fee = feeCartItem(shirtVariantId);
       if (!fee) {
         if (state.surchargeCents > 0) return Promise.reject(new Error('Could not add this design to cart.'));
         return Promise.resolve();
@@ -10040,16 +10055,16 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       rememberSubmittedMockup(entry.shadowId, sentMockup);
       myPetLog(TAG, 'atc path=' + path, 'mockup=' + (mockup ? 'yes' : 'no'), 'tail=' + srcTail(mockup));
       myPetLog(TAG, 'atc _mockup_url=' + sentMockup);
-      if (state.surchargeCents > 0 && !feeCartItem()) {
+      if (state.surchargeCents > 0 && !feeCartItem(entry.shadowId)) {
         return Promise.reject(new Error('Could not add this design to cart.'));
       }
       if (path === 'fetch') {
-        return fallbackCartAdd({ variantId: entry.shadowId }, entry.properties).then(function () {
+        return fallbackCartAdd({ variantId: entry.shadowId }, entry.properties, shirtQuantity(form)).then(function () {
           noteShadowCartAdded(entry.shadowId);
           return { ok: true, themed: false };
         });
       }
-      return addFeeLine().then(function () {
+      return addFeeLine(entry.shadowId).then(function () {
         noteShadowCartAdded(entry.shadowId);
         submitThemeOnce(form, entry, sel);
         return { ok: true, themed: true };
@@ -11648,7 +11663,82 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     setInterval(paintPlus, 800);
   }
 
+  // One fee per shirt line. A later cart quantity change must not scale it.
+  function installFeeQuantityGuard() {
+    if (window.__appaiMyPetFeeQtyGuard) return;
+    window.__appaiMyPetFeeQtyGuard = true;
+    var depth = 0;
+
+    function requestUrl(input) {
+      if (typeof input === 'string') return input;
+      if (input && input.url) return input.url;
+      return '';
+    }
+
+    function isCartWrite(url) {
+      var path = '';
+      try { path = new URL(String(url || ''), window.location.origin).pathname; } catch (e) { path = String(url || ''); }
+      return path === '/cart/add.js' || path === '/cart/change.js' || path === '/cart/update.js'
+        || path === '/cart/add' || path === '/cart/change' || path === '/cart/update';
+    }
+
+    function isFeeItem(item) {
+      var props = item && item.properties;
+      return !!(props && String(props._appai_my_pet_fee || '') === '1');
+    }
+
+    function paintFeeRow(item) {
+      if (!item || !item.key) return;
+      var key = String(item.key);
+      var row = null;
+      try { row = document.querySelector('[data-key="' + (window.CSS && CSS.escape ? CSS.escape(key) : key) + '"]'); } catch (e) {}
+      if (!row) return;
+      var input = row.querySelector('input[name="updates[]"], input[name="quantity"]');
+      if (input && String(input.value) !== '1') input.value = '1';
+    }
+
+    function clampFeeQuantities() {
+      if (depth) return;
+      depth++;
+      fetch('/cart.js', { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
+        .then(function (r) { return r.json(); })
+        .then(function (cart) {
+          var fixes = [];
+          var items = (cart && cart.items) || [];
+          for (var i = 0; i < items.length; i++) {
+            if (isFeeItem(items[i]) && Number(items[i].quantity) > 1) fixes.push(items[i]);
+          }
+          var chain = Promise.resolve();
+          fixes.forEach(function (item) {
+            chain = chain.then(function () {
+              return fetch('/cart/change.js', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ id: item.key, quantity: 1 }),
+              }).then(function () { paintFeeRow(item); });
+            });
+          });
+          return chain;
+        })
+        .then(function () { depth--; }, function () { depth--; });
+    }
+
+    var origFetch = window.fetch;
+    if (typeof origFetch !== 'function') return;
+    window.fetch = function (input) {
+      var url = requestUrl(input);
+      var pending = origFetch.apply(this, arguments);
+      if (!isCartWrite(url) || depth) return pending;
+      return Promise.resolve(pending).then(function (res) {
+        if (res && res.ok) clampFeeQuantities();
+        return res;
+      });
+    };
+  }
+
   function boot() {
+    installFeeQuantityGuard();
     var roots = document.querySelectorAll('.appai-my-pet');
     for (var i = 0; i < roots.length; i++) init(roots[i]);
   }

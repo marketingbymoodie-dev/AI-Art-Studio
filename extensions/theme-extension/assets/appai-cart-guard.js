@@ -128,15 +128,21 @@
     }
   }
 
+  function isMyPetFeeItem(obj) {
+    var props = obj && obj.properties;
+    if (!props) return false;
+    return String(props._appai_my_pet_fee || "") === "1";
+  }
+
   function injectPropsIntoJsonObj(obj, latest) {
     if (Array.isArray(obj.items)) {
       for (var i = 0; i < obj.items.length; i++) {
         var item = obj.items[i];
-        if (!item || typeof item !== "object") continue;
+        if (!item || typeof item !== "object" || isMyPetFeeItem(item)) continue;
         item.properties = item.properties || {};
         mergePropsOnto(item.properties, latest);
       }
-    } else {
+    } else if (!isMyPetFeeItem(obj)) {
       obj.properties = obj.properties || {};
       mergePropsOnto(obj.properties, latest);
     }
