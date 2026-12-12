@@ -6,11 +6,12 @@ import {
 } from "./creator-affiliate";
 
 describe("Petposterous affiliate shop", () => {
-  it("accepts the real Petposterous shop only", () => {
+  it("accepts Petposterous and the Pet Stage demo store", () => {
     expect(isPetposterousAffiliateShop("h7epay-gh.myshopify.com")).toBe(true);
     expect(isPetposterousAffiliateShop("https://h7epay-gh.myshopify.com/")).toBe(true);
     expect(isPetposterousAffiliateShop("h7epay-gh")).toBe(true);
-    expect(isPetposterousAffiliateShop("petstage.myshopify.com")).toBe(false);
+    expect(isPetposterousAffiliateShop("petstage.myshopify.com")).toBe(true);
+    expect(isPetposterousAffiliateShop("https://petstage.myshopify.com/")).toBe(true);
     expect(isPetposterousAffiliateShop("whi6jd-nv.myshopify.com")).toBe(false);
   });
 });
