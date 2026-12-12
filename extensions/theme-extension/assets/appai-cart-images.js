@@ -1,7 +1,7 @@
 ;(function () {
   'use strict';
   // Bump VER on every ship so a stale cached copy cannot block the new installer.
-  var CART_IMG_VERSION = '3.12';
+  var CART_IMG_VERSION = '3.13';
   if (window.__APPAI_CART_IMG_REPLACER_VER__ === CART_IMG_VERSION) return;
   window.__APPAI_CART_IMG_REPLACER_VER__ = CART_IMG_VERSION;
   window.__APPAI_CART_IMG_REPLACER_V2__ = true;
@@ -36,7 +36,15 @@
     '[data-appai-demoted],[data-appai-demoted] *,' +
     'a[data-appai-media-nolink],a[data-appai-media-nolink] *,' +
     '.appai-cart-line-locked a,.appai-cart-line-locked a *{' +
-    'cursor:default!important;text-decoration:none!important;}';
+    'cursor:default!important;text-decoration:none!important;}' +
+    // Fee row: no thumbnail, no quantity stepper, no remove. The shirt row is untouched.
+    '[data-appai-my-pet-fee="1"] .cart-items__media-container,' +
+    '[data-appai-my-pet-fee="1"] .cart-items__media img,' +
+    '[data-appai-my-pet-fee="1"] .cart-items__media svg,' +
+    '[data-appai-my-pet-fee="1"] .quantity-selector,' +
+    '[data-appai-my-pet-fee="1"] cart-quantity-selector-component,' +
+    '[data-appai-my-pet-fee="1"] .cart-items__remove{' +
+    'display:none!important;}';
 
   /**
    * Rules:
@@ -993,7 +1001,7 @@
       if (!key || seen[key]) continue;
       seen[key] = true;
       var img = lineImgs(el)[0];
-      parts.push(key + '=' + fileKey(imgSrc(img)));
+      parts.push(key + '=' + fileKey(imgSrc(img)) + ':' + (el.getAttribute('data-appai-my-pet-fee') || ''));
     }
     parts.sort();
     return parts.join('|');
@@ -1040,6 +1048,94 @@
     return rows.length === 1 ? rows[0] : null;
   }
 
+  function isFeeLine(it) {
+    var entries = propEntries(it && it.properties);
+    for (var i = 0; i < entries.length; i++) {
+      var name = String((entries[i] && (entries[i].name || entries[i].key)) || '');
+      if (name === '_appai_my_pet_fee' && String(entries[i].value || '') === '1') return true;
+    }
+    return false;
+  }
+
+  var FEE_ARTWORK = {
+    _mockup_url: 1,
+    mockup_url: 1,
+    _artwork_url: 1,
+    _design_id: 1,
+    _appai_job_id: 1,
+    _appai_my_pet_render_id: 1,
+  };
+  var feeStripBusy = false;
+
+  function feeProperties(it) {
+    var entries = propEntries(it && it.properties);
+    var keep = {};
+    var dirty = false;
+    for (var i = 0; i < entries.length; i++) {
+      var name = String((entries[i] && (entries[i].name || entries[i].key)) || '');
+      if (!name) continue;
+      if (FEE_ARTWORK[name]) {
+        if (entries[i].value) dirty = true;
+        continue;
+      }
+      keep[name] = entries[i].value;
+    }
+    return { dirty: dirty, keep: keep };
+  }
+
+  function forgetFeeThumb(item) {
+    var key = item && item.key ? String(item.key) : '';
+    var id = String((item && item.variant_id) || '').replace(/\D/g, '');
+    try {
+      if (key) {
+        var lines = lineImageCache();
+        if (lines[key]) {
+          delete lines[key];
+          sessionStorage.setItem('appai:lineImages', JSON.stringify(lines));
+        }
+      }
+      if (id && window.AppAI && window.AppAI.myPetMockupByVariant) delete window.AppAI.myPetMockupByVariant[id];
+      if (id) {
+        var raw = sessionStorage.getItem('appai:mockupByVariant');
+        var bag = raw ? JSON.parse(raw) : null;
+        if (bag && bag[id]) {
+          delete bag[id];
+          sessionStorage.setItem('appai:mockupByVariant', JSON.stringify(bag));
+        }
+      }
+    } catch (e) {}
+  }
+
+  // Mark the fee row from /cart.js (data-key on this theme's cart page and drawer).
+  // CSS hides the thumbnail, the quantity stepper, and the remove button.
+  // A fee line that already carries the shirt mockup has that property removed.
+  function presentFeeLines(cart) {
+    var items = (cart && cart.items) || [];
+    var dirty = [];
+    for (var i = 0; i < items.length; i++) {
+      if (!isFeeLine(items[i])) continue;
+      var row = rowForKey(items[i].key);
+      if (row) row.setAttribute('data-appai-my-pet-fee', '1');
+      forgetFeeThumb(items[i]);
+      if (feeProperties(items[i]).dirty) dirty.push(items[i]);
+    }
+    if (!dirty.length || feeStripBusy) return;
+    feeStripBusy = true;
+    var chain = Promise.resolve();
+    dirty.forEach(function (item) {
+      chain = chain.then(function () {
+        var kept = feeProperties(item).keep;
+        return fetch('/cart/change.js', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ id: item.key, properties: kept }),
+        }).catch(function () {});
+      });
+    });
+    chain.then(function () { feeStripBusy = false; }, function () { feeStripBusy = false; });
+  }
+
   var lastThumbFp = '';
   var lastPassSig = '';
   var pendingFresh = false;
@@ -1083,6 +1179,7 @@
       .then(function (cart) {
         var sig = passSignature(cart);
         if (!addPass && sig && sig === lastPassSig && trigger !== 'load') {
+          try { presentFeeLines(cart); } catch (_) {}
           lastThumbFp = thumbFingerprint();
           finishApply(true, false);
           return;
@@ -1100,6 +1197,9 @@
           for (var i = 0; i < items.length; i++) {
             var it = items[i];
             if (addPass) logLineProps(it);
+            // The fee product has no image. Painting _mockup_url here is what
+            // put the shirt design on the fee row. Leave that row alone.
+            if (isFeeLine(it)) continue;
             var cachedUrl = cachedMockupForVariant(it.variant_id);
             if (!lineIsCustomizer(it) && !cachedUrl) continue;
             rememberCustomizerItem(it);
@@ -1127,6 +1227,7 @@
             }
           }
         } catch (_) {}
+        try { presentFeeLines(cart); } catch (_) {}
         if (addPass) logAddPass(trigger, items.length, replaced);
         else if (replaced) logPass(trigger || 'load', replaced);
         lastPassSig = passSignature(cart);

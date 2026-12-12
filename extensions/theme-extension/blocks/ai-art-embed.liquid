@@ -1,3 +1,38 @@
+{% comment %}
+  My Pet generation fee. This theme's cart page and cart drawer both render
+  snippets/cart-products.liquid. The fee line is the row whose property
+  _appai_my_pet_fee is 1. Hide its thumbnail, quantity stepper, and remove
+  button. The shirt row is not matched.
+{% endcomment %}
+<style id="appai-my-pet-fee-line-rules">
+  [data-appai-my-pet-fee="1"] .cart-items__media-container,
+  [data-appai-my-pet-fee="1"] .cart-items__media img,
+  [data-appai-my-pet-fee="1"] .cart-items__media svg,
+  [data-appai-my-pet-fee="1"] .quantity-selector,
+  [data-appai-my-pet-fee="1"] cart-quantity-selector-component,
+  [data-appai-my-pet-fee="1"] .cart-items__remove { display: none !important; }
+</style>
+{% capture appai_fee_line_css %}{% endcapture %}
+{% for item in cart.items %}
+  {% assign appai_fee_line = false %}
+  {% for property in item.properties %}
+    {% if property.first == '_appai_my_pet_fee' and property.last == '1' %}
+      {% assign appai_fee_line = true %}
+    {% endif %}
+  {% endfor %}
+  {% if appai_fee_line %}
+    {% capture appai_fee_one %}[data-key="{{ item.key | escape }}"] .cart-items__media-container,[data-key="{{ item.key | escape }}"] .cart-items__media img,[data-key="{{ item.key | escape }}"] .cart-items__media svg,[data-key="{{ item.key | escape }}"] .quantity-selector,[data-key="{{ item.key | escape }}"] cart-quantity-selector-component,[data-key="{{ item.key | escape }}"] .cart-items__remove{% endcapture %}
+    {% if appai_fee_line_css != blank %}
+      {% capture appai_fee_line_css %}{{ appai_fee_line_css }},{{ appai_fee_one }}{% endcapture %}
+    {% else %}
+      {% capture appai_fee_line_css %}{{ appai_fee_one }}{% endcapture %}
+    {% endif %}
+  {% endif %}
+{% endfor %}
+{% assign appai_fee_line_css = appai_fee_line_css | strip %}
+{% if appai_fee_line_css != blank %}
+  <style id="appai-my-pet-fee-line">{{ appai_fee_line_css }}{display:none!important}</style>
+{% endif %}
 <div
   id="appai-root"
   data-shop="{{ shop.permanent_domain }}"

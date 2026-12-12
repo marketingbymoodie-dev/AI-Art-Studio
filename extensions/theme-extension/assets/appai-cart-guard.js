@@ -14,7 +14,7 @@
   NS.latest = NS.latest || null;
 
   var LOG_PREFIX = "[AppAI Cart Guard]";
-  var CART_GUARD_VERSION = '1.5';
+  var CART_GUARD_VERSION = '1.6';
   var HIDDEN_CART_PROP_KEYS = [
     '_appai_job_id',
     '_artwork_url',
@@ -134,15 +134,54 @@
     return String(props._appai_my_pet_fee || "") === "1";
   }
 
+  var FEE_ARTWORK_KEYS = ["_mockup_url", "mockup_url", "_artwork_url", "_design_id", "_appai_job_id", "_appai_my_pet_render_id"];
+
+  function stripFeeArtwork(props) {
+    if (!props) return;
+    for (var i = 0; i < FEE_ARTWORK_KEYS.length; i++) delete props[FEE_ARTWORK_KEYS[i]];
+  }
+
+  function formBodyIsFee(body) {
+    try {
+      if (typeof FormData !== "undefined" && body instanceof FormData) {
+        return String(body.get("properties[_appai_my_pet_fee]") || "") === "1";
+      }
+      if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
+        return String(body.get("properties[_appai_my_pet_fee]") || "") === "1";
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function stripFeeFormArtwork(body) {
+    var keys = [
+      "properties[_mockup_url]",
+      "properties[mockup_url]",
+      "properties[_artwork_url]",
+      "properties[_design_id]",
+      "properties[_appai_job_id]",
+      "properties[_appai_my_pet_render_id]",
+    ];
+    for (var i = 0; i < keys.length; i++) {
+      try { body.delete(keys[i]); } catch (_) {}
+    }
+  }
+
   function injectPropsIntoJsonObj(obj, latest) {
     if (Array.isArray(obj.items)) {
       for (var i = 0; i < obj.items.length; i++) {
         var item = obj.items[i];
-        if (!item || typeof item !== "object" || isMyPetFeeItem(item)) continue;
+        if (!item || typeof item !== "object") continue;
+        if (isMyPetFeeItem(item)) {
+          stripFeeArtwork(item.properties);
+          continue;
+        }
         item.properties = item.properties || {};
         mergePropsOnto(item.properties, latest);
       }
-    } else if (!isMyPetFeeItem(obj)) {
+    } else if (isMyPetFeeItem(obj)) {
+      stripFeeArtwork(obj.properties);
+    } else {
       obj.properties = obj.properties || {};
       mergePropsOnto(obj.properties, latest);
     }
@@ -176,8 +215,14 @@
       }
     }
 
-    // FormData body
+    // FormData body. A fee line must not pick up the shirt mockup.
     if (typeof FormData !== "undefined" && body instanceof FormData) {
+      if (formBodyIsFee(body)) {
+        stripFeeFormArtwork(body);
+        nextInit.body = body;
+        nextInit.headers = headers;
+        return nextInit;
+      }
       if (!body.has("properties[_mockup_url]")) {
         body.set("properties[_design_id]", latest._design_id || "");
         body.set("properties[_mockup_url]", latest._mockup_url || "");
@@ -191,6 +236,13 @@
     // URLSearchParams or string body
     if (typeof body === "string") {
       var p = new URLSearchParams(body);
+      if (formBodyIsFee(p)) {
+        stripFeeFormArtwork(p);
+        nextInit.body = p.toString();
+        if (!contentType) headers.set("content-type", "application/x-www-form-urlencoded; charset=UTF-8");
+        nextInit.headers = headers;
+        return nextInit;
+      }
       if (!p.has("properties[_mockup_url]")) {
         p.set("properties[_design_id]", latest._design_id || "");
         p.set("properties[_mockup_url]", latest._mockup_url || "");
@@ -246,6 +298,10 @@
         }
       } catch(_) {}
       var params = new URLSearchParams(body);
+      if (formBodyIsFee(params)) {
+        stripFeeFormArtwork(params);
+        return params.toString();
+      }
       if (!params.has("properties[_mockup_url]")) {
         params.set("properties[_design_id]", latest._design_id || "");
         params.set("properties[_mockup_url]", latest._mockup_url || "");
@@ -256,6 +312,10 @@
     }
 
     if (typeof FormData !== "undefined" && body instanceof FormData) {
+      if (formBodyIsFee(body)) {
+        stripFeeFormArtwork(body);
+        return body;
+      }
       if (!body.has("properties[_mockup_url]")) {
         body.set("properties[_design_id]", latest._design_id || "");
         body.set("properties[_mockup_url]", latest._mockup_url || "");
@@ -265,6 +325,10 @@
     }
 
     if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
+      if (formBodyIsFee(body)) {
+        stripFeeFormArtwork(body);
+        return body;
+      }
       if (!body.has("properties[_mockup_url]")) {
         body.set("properties[_design_id]", latest._design_id || "");
         body.set("properties[_mockup_url]", latest._mockup_url || "");
@@ -284,6 +348,8 @@
       if (!/\/cart\/add(\.js)?(\?|$)/.test(form.action)) return;
       var latest = NS.latest;
       if (!latest || !latest._mockup_url) return;
+      var feeInput = form.querySelector('input[name="properties[_appai_my_pet_fee]"]');
+      if (feeInput && String(feeInput.value || "") === "1") return;
       upsertPropInput(form, "_design_id", latest._design_id);
       upsertPropInput(form, "_mockup_url", latest._mockup_url);
       upsertPropInput(form, "_artwork_url", latest._artwork_url);

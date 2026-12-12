@@ -9671,15 +9671,55 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         var click = state.atcClick;
         return click && click.mockupUrl && String(click.mockupUrl).indexOf('https://') === 0 ? String(click.mockupUrl) : '';
       }
+      function feeRow(row) {
+        return !!(row && row.properties && String(row.properties._appai_my_pet_fee || '') === '1');
+      }
+      function stripFeeArtwork(props) {
+        if (!props) return false;
+        var dirty = false;
+        var keys = ['_mockup_url', 'mockup_url', '_artwork_url', '_design_id', '_appai_job_id', '_appai_my_pet_render_id'];
+        for (var i = 0; i < keys.length; i++) {
+          if (props[keys[i]] == null || props[keys[i]] === '') continue;
+          delete props[keys[i]];
+          dirty = true;
+        }
+        return dirty;
+      }
+      function formIsFee(body) {
+        try {
+          if (typeof FormData !== 'undefined' && body instanceof FormData) {
+            return String(body.get('properties[_appai_my_pet_fee]') || '') === '1';
+          }
+          if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+            return String(body.get('properties[_appai_my_pet_fee]') || '') === '1';
+          }
+        } catch (e) {}
+        return false;
+      }
+      function stripFeeForm(body) {
+        var keys = ['properties[_mockup_url]', 'properties[mockup_url]', 'properties[_artwork_url]', 'properties[_design_id]', 'properties[_appai_job_id]', 'properties[_appai_my_pet_render_id]'];
+        for (var i = 0; i < keys.length; i++) {
+          try { body.delete(keys[i]); } catch (e) {}
+        }
+      }
+      // The shirt line is the one that carries the design. This interceptor used
+      // to copy the pending mockup onto every item in the same /cart/add,
+      // including the fee line, and the cart thumbnail script then painted it.
       function injectBody(body) {
+        if (body == null) return body;
         var mock = pendingMockup();
-        if (!mock || body == null) return body;
+        if (formIsFee(body)) {
+          stripFeeForm(body);
+          return body;
+        }
         if (typeof FormData !== 'undefined' && body instanceof FormData) {
+          if (!mock) return body;
           if (!body.get('properties[_mockup_url]')) body.append('properties[_mockup_url]', mock);
           myPetLog(TAG, 'atc formdata properties[_mockup_url]=' + (body.get('properties[_mockup_url]') ? 'yes' : 'no'));
           return body;
         }
         if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+          if (!mock) return body;
           if (!body.get('properties[_mockup_url]')) body.append('properties[_mockup_url]', mock);
           myPetLog(TAG, 'atc formdata properties[_mockup_url]=yes');
           return body;
@@ -9687,15 +9727,27 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
         if (typeof body === 'string') {
           try {
             var parsed = JSON.parse(body);
-            if (!parsed || typeof parsed !== 'object') return body;
-            var rows = Array.isArray(parsed.items) ? parsed.items : [parsed];
-            for (var i = 0; i < rows.length; i++) {
-              if (!rows[i] || typeof rows[i] !== 'object') continue;
-              rows[i].properties = rows[i].properties || {};
-              if (!rows[i].properties._mockup_url) rows[i].properties._mockup_url = mock;
+            if (parsed && typeof parsed === 'object') {
+              var rows = Array.isArray(parsed.items) ? parsed.items : [parsed];
+              var changed = false;
+              var stamped = false;
+              for (var i = 0; i < rows.length; i++) {
+                if (!rows[i] || typeof rows[i] !== 'object') continue;
+                if (feeRow(rows[i])) {
+                  if (stripFeeArtwork(rows[i].properties)) changed = true;
+                  continue;
+                }
+                if (!mock) continue;
+                rows[i].properties = rows[i].properties || {};
+                if (!rows[i].properties._mockup_url) {
+                  rows[i].properties._mockup_url = mock;
+                  changed = true;
+                  stamped = true;
+                }
+              }
+              if (stamped) myPetLog(TAG, 'atc formdata properties[_mockup_url]=yes');
+              return changed ? JSON.stringify(parsed) : body;
             }
-            myPetLog(TAG, 'atc formdata properties[_mockup_url]=yes');
-            return JSON.stringify(parsed);
           } catch (e) {}
         }
         return body;
