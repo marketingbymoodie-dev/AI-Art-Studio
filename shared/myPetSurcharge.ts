@@ -31,8 +31,6 @@ const ROUND_UP_MINOR: Record<string, number> = {
   DKK: 50,
 };
 
-const INFERENCE_STEPS = [1, 5, 10, 25, 50, 100, 500, 1000, 10000];
-
 export function shopifyRoundUpIncrement(currency: string): number {
   const code = String(currency || "").trim().toUpperCase();
   return ROUND_UP_MINOR[code] ?? 100;
@@ -55,36 +53,43 @@ export function presentmentCents(shopCents: number, rate: number, incrementMinor
 }
 
 /**
- * Increment that reproduces Shopify's presentment prices for these shop prices.
- * Prefers the currency's Markets default when it fits. Shop currency (rate 1)
- * is 1 minor unit — no round-up.
+ * Markets round-up step for a converted currency. Shop currency (rate 1) is
+ * 1 minor unit — no round-up. A converted currency keeps the market step even
+ * when the theme's variant price is still in cents: cent-rounding the $1 on
+ * its own is what showed +A$1.54 while the cart added the rounded difference.
  */
 export function inferRoundUpIncrement(
-  pairs: Array<{ shopCents: number; presentmentCents: number }>,
+  _pairs: Array<{ shopCents: number; presentmentCents: number }>,
   rate: number,
   currency: string,
 ): number {
   const preferred = shopifyRoundUpIncrement(currency);
   const r = rate > 0 ? rate : 1;
   if (Math.abs(r - 1) < 1e-9) return 1;
-  const usable = pairs.filter((p) => p.shopCents > 0 && p.presentmentCents > 0);
-  if (!usable.length) return preferred;
-  const fitting = INFERENCE_STEPS.filter((inc) =>
-    usable.every((p) => presentmentCents(p.shopCents, r, inc) === p.presentmentCents),
-  );
-  if (fitting.includes(preferred)) return preferred;
-  if (fitting.length) return Math.max(...fitting);
   return preferred;
 }
 
+/**
+ * Rounded custom presentment minus the catalogue presentment.
+ * The catalogue figure is Shopify's own rounded price when the storefront
+ * already has one sitting on the market increment. The custom figure is
+ * (shop price + surcharge) converted and rounded up the same way. The $1
+ * itself is never what gets rounded.
+ */
 export function myPetPlusCents(
   shopCents: number,
   surchargeShopCents: number,
   rate: number,
   incrementMinor = 1,
+  cataloguePresentmentCents = 0,
 ): number {
   const extra = Math.round(surchargeShopCents || 0);
   const shop = Math.round(shopCents);
   if (extra <= 0 || shop <= 0) return 0;
-  return presentmentCents(shop + extra, rate, incrementMinor) - presentmentCents(shop, rate, incrementMinor);
+  const roundedCustom = presentmentCents(shop + extra, rate, incrementMinor);
+  const shown = Math.round(cataloguePresentmentCents || 0);
+  const onIncrement = !(incrementMinor > 1) || (shown > 0 && shown % incrementMinor === 0);
+  const roundedBase = shown > 0 && onIncrement ? shown : presentmentCents(shop, rate, incrementMinor);
+  const diff = roundedCustom - roundedBase;
+  return diff > 0 ? diff : 0;
 }

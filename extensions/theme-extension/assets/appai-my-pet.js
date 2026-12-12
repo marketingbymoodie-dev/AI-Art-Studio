@@ -1449,7 +1449,6 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
   // Mirrors shared/myPetSurcharge.ts. Round-up increments are Shopify Markets defaults.
   var ROUND_UP_MINOR = { USD: 100, AUD: 100, CAD: 100, NZD: 100, GBP: 100, SGD: 100, HKD: 100, EUR: 5, CHF: 5, JPY: 100, KRW: 100, SEK: 100, NOK: 100, DKK: 50 };
-  var INFERENCE_STEPS = [1, 5, 10, 25, 50, 100, 500, 1000, 10000];
 
   function shopifyRoundUpIncrement(currency) {
     var code = String(currency || '').trim().toUpperCase();
@@ -1475,33 +1474,25 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     var preferred = shopifyRoundUpIncrement(currency);
     var r = rate > 0 ? rate : 1;
     if (Math.abs(r - 1) < 1e-9) return 1;
-    var usable = [];
-    for (var i = 0; i < pairs.length; i++) {
-      if (pairs[i].shopCents > 0 && pairs[i].presentmentCents > 0) usable.push(pairs[i]);
-    }
-    if (!usable.length) return preferred;
-    var fitting = [];
-    for (var s = 0; s < INFERENCE_STEPS.length; s++) {
-      var inc = INFERENCE_STEPS[s];
-      var ok = true;
-      for (var p = 0; p < usable.length; p++) {
-        if (presentmentCents(usable[p].shopCents, r, inc) !== usable[p].presentmentCents) { ok = false; break; }
-      }
-      if (ok) fitting.push(inc);
-    }
-    if (fitting.indexOf(preferred) !== -1) return preferred;
-    if (!fitting.length) return preferred;
-    var best = fitting[0];
-    for (var f = 1; f < fitting.length; f++) if (fitting[f] > best) best = fitting[f];
-    return best;
+    return preferred;
   }
 
-  /** Rounded custom presentment minus rounded catalogue presentment. */
-  function myPetPlusCents(shopCents, surchargeShopCents, rate, incrementMinor) {
+  /**
+   * Rounded custom presentment minus Shopify's catalogue presentment.
+   * cataloguePresentmentCents is the price the storefront already shows.
+   * Use it when it sits on the market step, so the button subtracts the
+   * same rounded base the cart does.
+   */
+  function myPetPlusCents(shopCents, surchargeShopCents, rate, incrementMinor, cataloguePresentmentCents) {
     var extra = Math.round(surchargeShopCents || 0);
     var shop = Math.round(shopCents);
     if (extra <= 0 || shop <= 0) return 0;
-    return presentmentCents(shop + extra, rate, incrementMinor) - presentmentCents(shop, rate, incrementMinor);
+    var roundedCustom = presentmentCents(shop + extra, rate, incrementMinor);
+    var shown = Math.round(cataloguePresentmentCents || 0);
+    var onIncrement = !(incrementMinor > 1) || (shown > 0 && shown % incrementMinor === 0);
+    var roundedBase = shown > 0 && onIncrement ? shown : presentmentCents(shop, rate, incrementMinor);
+    var diff = roundedCustom - roundedBase;
+    return diff > 0 ? diff : 0;
   }
 
   function currencyRate() {
@@ -1542,7 +1533,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     }
     if (!pairs.length && presentment) pairs.push({ shopCents: shop, presentmentCents: presentment });
     var increment = inferRoundUpIncrement(pairs, rate, code);
-    return formatPlus(myPetPlusCents(shop, surchargeCents, rate, increment));
+    return formatPlus(myPetPlusCents(shop, surchargeCents, rate, increment, presentment));
   }
 
   function init(root) {
