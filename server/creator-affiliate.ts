@@ -18,6 +18,10 @@ export type AffiliateShopEnv = {
 
 /** Cart attribute / order note attribute. Hidden from the checkout summary. */
 export const CREATOR_REF_ATTRIBUTE = "_creator_username";
+/** organic | ad. Set from ?ref=&ch=ad. Hidden from the checkout summary. */
+export const CREATOR_CHANNEL_ATTRIBUTE = "_creator_channel";
+
+export type AffiliateChannel = "organic" | "ad";
 
 export function normalizeAffiliateShop(shop: string | null | undefined): string {
   return String(shop || "")
@@ -127,6 +131,48 @@ export function discountCodesFromOrder(order: any): string[] {
     for (const item of list) push(item?.code);
   }
   return found;
+}
+
+export function creatorChannelFromNoteAttributes(order: any): AffiliateChannel {
+  for (const list of attributeLists(order)) {
+    for (const attr of list) {
+      const name = String(attr?.name || attr?.key || "").trim();
+      if (name !== CREATOR_CHANNEL_ATTRIBUTE) continue;
+      if (String(attr?.value ?? "").trim().toLowerCase() === "ad") return "ad";
+    }
+  }
+  return "organic";
+}
+
+/**
+ * Ad applies to a link click, and to a discount code only when that same
+ * creator's ad link is still on the order. A code with no ad click is organic.
+ */
+export function channelForAffiliateCredit(params: {
+  source: "code" | "link";
+  noteChannel: AffiliateChannel;
+  noteUsername: string | null;
+  creditedUsername: string | null;
+}): AffiliateChannel {
+  if (params.noteChannel !== "ad") return "organic";
+  if (params.source === "link") return "ad";
+  const note = params.noteUsername ? normalizeCreatorUsername(params.noteUsername) : "";
+  const credited = params.creditedUsername
+    ? normalizeCreatorUsername(params.creditedUsername)
+    : "";
+  if (note && credited && note === credited) return "ad";
+  return "organic";
+}
+
+/** Null ad rate means "use the organic rate", so nothing changes until it is set. */
+export function creatorSharePctForChannel(
+  channel: AffiliateChannel,
+  organicPct: number,
+  adPct: number | null | undefined,
+): number {
+  const organic = Math.min(100, Math.max(0, Math.round(Number(organicPct) || 0)));
+  if (channel !== "ad" || adPct == null || !Number.isFinite(Number(adPct))) return organic;
+  return Math.min(100, Math.max(0, Math.round(Number(adPct))));
 }
 
 /** A mapped discount code beats the referral cookie. A line creator still wins later. */

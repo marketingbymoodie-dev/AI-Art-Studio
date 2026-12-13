@@ -133,11 +133,13 @@ export function parseSharePatch(body: Record<string, unknown>): {
   shareBasis?: CreatorShareBasis;
   revenueShareCreatorPct?: number;
   revenueShareAasPct?: number;
+  revenueShareCreatorPctAd?: number | null;
 } {
   const out: {
     shareBasis?: CreatorShareBasis;
     revenueShareCreatorPct?: number;
     revenueShareAasPct?: number;
+    revenueShareCreatorPctAd?: number | null;
   } = {};
   if (body.shareBasis != null) {
     const b = String(body.shareBasis);
@@ -156,6 +158,14 @@ export function parseSharePatch(body: Record<string, unknown>): {
       100,
       Math.max(0, Math.round(Number(body.revenueShareAasPct))),
     );
+  }
+  if (body.revenueShareCreatorPctAd === null) {
+    out.revenueShareCreatorPctAd = null;
+  } else if (body.revenueShareCreatorPctAd != null && body.revenueShareCreatorPctAd !== "") {
+    const n = Number(body.revenueShareCreatorPctAd);
+    if (Number.isFinite(n)) {
+      out.revenueShareCreatorPctAd = Math.min(100, Math.max(0, Math.round(n)));
+    }
   }
   if (
     out.revenueShareCreatorPct != null &&

@@ -5,6 +5,9 @@ import {
   creatorForAffiliateLine,
   creatorUsernameFromNoteAttributes,
   discountCodesFromOrder,
+  channelForAffiliateCredit,
+  creatorChannelFromNoteAttributes,
+  creatorSharePctForChannel,
   formatCreatorDiscountCode,
   isPetposterousAffiliateShop,
   normalizeDiscountCode,
@@ -99,6 +102,41 @@ describe("creator note attributes", () => {
     expect(code).toBe("MADCLOWNCORE-K7Q2MX");
     expect(code).not.toBe(normalizeDiscountCode("madclowncore"));
     expect(formatCreatorDiscountCode("max-studio", "ab")).toBe("");
+  });
+
+  it("records an ad click and keeps a code-only order organic", () => {
+    expect(
+      creatorChannelFromNoteAttributes({
+        note_attributes: [{ name: "_creator_channel", value: "ad" }],
+      }),
+    ).toBe("ad");
+    expect(
+      channelForAffiliateCredit({
+        source: "link",
+        noteChannel: "ad",
+        noteUsername: "madclowncore",
+        creditedUsername: "madclowncore",
+      }),
+    ).toBe("ad");
+    expect(
+      channelForAffiliateCredit({
+        source: "code",
+        noteChannel: "ad",
+        noteUsername: "someone-else",
+        creditedUsername: "madclowncore",
+      }),
+    ).toBe("organic");
+    expect(
+      channelForAffiliateCredit({
+        source: "code",
+        noteChannel: "ad",
+        noteUsername: "madclowncore",
+        creditedUsername: "madclowncore",
+      }),
+    ).toBe("ad");
+    expect(creatorSharePctForChannel("ad", 80, null)).toBe(80);
+    expect(creatorSharePctForChannel("ad", 80, 40)).toBe(40);
+    expect(creatorSharePctForChannel("organic", 80, 40)).toBe(80);
   });
 
   it("creates Shopify codes only on the staging test shops", () => {

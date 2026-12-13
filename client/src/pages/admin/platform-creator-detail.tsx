@@ -93,6 +93,7 @@ export default function PlatformCreatorDetailDialog({
   const [backgroundImageUrl, setBackgroundImageUrl] = useState("");
   const [shareBasis, setShareBasis] = useState("net_contribution");
   const [creatorPct, setCreatorPct] = useState("100");
+  const [adPct, setAdPct] = useState("100");
   const [aasPct, setAasPct] = useState("0");
   const [betaEnd, setBetaEnd] = useState("");
   const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
@@ -261,6 +262,7 @@ export default function PlatformCreatorDetailDialog({
     setMerchantShop(c.shopDomain || "");
     setShareBasis(c.shareBasis || "net_contribution");
     setCreatorPct(String(c.revenueShareCreatorPct ?? 100));
+    setAdPct(String(c.revenueShareCreatorPctAd ?? c.revenueShareCreatorPct ?? 100));
     setAasPct(String(c.revenueShareAasPct ?? 0));
     setBetaEnd(c.betaEndAt ? String(c.betaEndAt).slice(0, 10) : "");
     const b = c.branding || {};
@@ -402,6 +404,7 @@ export default function PlatformCreatorDetailDialog({
         shareBasis,
         revenueShareCreatorPct: Number(creatorPct),
         revenueShareAasPct: Number(aasPct),
+        revenueShareCreatorPctAd: Number(adPct),
         betaEndAt: betaEnd || null,
       });
       await apiRequest("PUT", `/api/platform/creators/${creatorId}/pages`, {
@@ -898,6 +901,13 @@ export default function PlatformCreatorDetailDialog({
                 <div className="space-y-1">
                   <Label>Studio share %</Label>
                   <Input value={aasPct} onChange={(e) => setAasPct(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label>Ad share %</Label>
+                  <Input value={adPct} onChange={(e) => setAdPct(e.target.value)} />
+                  <p className="text-xs text-muted-foreground">
+                    Used when the referral link has ch=ad. Matches the creator share until you change it.
+                  </p>
                 </div>
               </div>
               <Button
