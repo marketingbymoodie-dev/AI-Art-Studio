@@ -259,6 +259,9 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "creators",                  column: "revenue_share_creator_pct_ad", type: "INTEGER" },
   { table: "creators",                  column: "discount_code",           type: "TEXT" },
   { table: "creator_orders",            column: "channel",                 type: "TEXT NOT NULL DEFAULT 'organic'" },
+  { table: "creator_order_lines",       column: "design_title",            type: "TEXT" },
+  { table: "creator_order_lines",       column: "mockup_url",              type: "TEXT" },
+  { table: "creator_order_lines",       column: "my_pet_render_id",        type: "TEXT" },
   { table: "creators",                  column: "discount_shopify_ids",    type: "JSONB" },
   { table: "help_articles",             column: "demo_url",                type: "TEXT" },
   { table: "shipping_store_settings",   column: "pinned_fx_currency",      type: "TEXT" },
@@ -1807,6 +1810,9 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
         "quantity" integer NOT NULL DEFAULT 1,
         "unit_revenue_cents" integer NOT NULL DEFAULT 0,
         "unit_cogs_cents" integer NOT NULL DEFAULT 0,
+        "design_title" text,
+        "mockup_url" text,
+        "my_pet_render_id" text,
         "created_at" timestamp DEFAULT NOW() NOT NULL
       )
     `,
