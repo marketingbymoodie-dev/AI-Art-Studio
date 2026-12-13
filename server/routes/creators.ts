@@ -782,6 +782,7 @@ export function registerCreatorMarketplaceRoutes(
         creatorId: creatorDailyStats.creatorId,
         visitors: sql<number>`coalesce(sum(${creatorDailyStats.visitors}), 0)::int`,
         generations: sql<number>`coalesce(sum(${creatorDailyStats.generations}), 0)::int`,
+        atcCount: sql<number>`coalesce(sum(${creatorDailyStats.atcCount}), 0)::int`,
         orders: sql<number>`coalesce(sum(${creatorDailyStats.orders}), 0)::int`,
         grossCents: sql<number>`coalesce(sum(${creatorDailyStats.grossCents}), 0)::int`,
         productProfitCents: sql<number>`coalesce(sum(${creatorDailyStats.productProfitCents}), 0)::int`,
@@ -812,6 +813,7 @@ export function registerCreatorMarketplaceRoutes(
           stats30d: {
             visitors: m?.visitors ?? 0,
             generations: m?.generations ?? 0,
+            atcCount: m?.atcCount ?? 0,
             orders: m?.orders ?? 0,
             grossCents: m?.grossCents ?? 0,
             productProfitCents: m?.productProfitCents ?? 0,

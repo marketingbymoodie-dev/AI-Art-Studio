@@ -157,6 +157,7 @@ export default function PlatformCreatorsPage() {
       stats30d?: {
         visitors: number;
         generations: number;
+        atcCount: number;
         orders: number;
         grossCents: number;
         productProfitCents: number;
@@ -676,6 +677,7 @@ export default function PlatformCreatorsPage() {
                   <TableHead>Status</TableHead>
                   <TableHead>Visitors</TableHead>
                   <TableHead>Gens</TableHead>
+                  <TableHead>ATC</TableHead>
                   <TableHead>Orders</TableHead>
                   <TableHead>Net</TableHead>
                   <TableHead>Share</TableHead>
@@ -685,7 +687,7 @@ export default function PlatformCreatorsPage() {
               <TableBody>
                 {creatorRows.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={9} className="text-muted-foreground">
+                    <TableCell colSpan={10} className="text-muted-foreground">
                       No creators yet — accept an application to start onboarding.
                     </TableCell>
                   </TableRow>
@@ -718,6 +720,7 @@ export default function PlatformCreatorsPage() {
                           ({c.monthlyGenerationsUsed}/{c.monthlyGenerationAllowance})
                         </span>
                       </TableCell>
+                      <TableCell>{c.stats30d?.atcCount ?? 0}</TableCell>
                       <TableCell>{c.stats30d?.orders ?? 0}</TableCell>
                       <TableCell>
                         ${(((c.stats30d?.netContributionCents ?? 0) as number) / 100).toFixed(2)}
