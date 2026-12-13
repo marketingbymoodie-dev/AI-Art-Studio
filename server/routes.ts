@@ -61,6 +61,10 @@ import path from "path";
 import sharp from "sharp";
 import jwt from "jsonwebtoken";
 import { storage } from "./storage";
+import {
+  creatorUsernameFromNoteAttributes,
+  isPetposterousAffiliateShop,
+} from "./creator-affiliate";
 import { protectShadowsOnPaidOrder } from "./shadow-reaper-guard";
 import { runDesignSkuCleanup, runShadowProductCleanup } from "./scheduled-shadow-cleanup";
 import { runShadowSweepHealthCheck } from "./shadow-sweep-health";
@@ -13919,6 +13923,14 @@ ${orientationExtra}
       const shop = req.headers["x-shopify-shop-domain"] as string;
       const order = req.body || {};
       const orderId = order.admin_graphql_api_id || order.id;
+      const creatorUsernamePresent = Boolean(creatorUsernameFromNoteAttributes(order));
+      const affiliateShop = isPetposterousAffiliateShop(shop);
+      console.log("[Shopify Orders Paid] arrival", {
+        shop,
+        orderId,
+        creatorUsernamePresent,
+        affiliateShop,
+      });
       if (!(await verifyShopifyWebhookHmac(req))) {
         console.warn("[Shopify Orders Paid] invalid HMAC", { shop, orderId });
         return res.status(401).send("Unauthorized");
@@ -14063,9 +14075,14 @@ ${orientationExtra}
             recordCreatorOrdersFromPaidWebhook(shop, order),
           )
           .then((r) => {
-            if (r.ordersUpserted > 0) {
-              console.log("[Shopify Orders Paid] creator ledger", r);
-            }
+            console.log("[Shopify Orders Paid] creator ledger", {
+              shop,
+              orderId,
+              creatorUsernamePresent,
+              affiliateShop,
+              creatorsTouched: r.creatorsTouched,
+              ordersUpserted: r.ordersUpserted,
+            });
           })
           .catch((e: any) =>
             console.warn("[Shopify Orders Paid] creator ledger failed:", e?.message || e),
