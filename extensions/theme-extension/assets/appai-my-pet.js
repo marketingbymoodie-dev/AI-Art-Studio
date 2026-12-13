@@ -10684,14 +10684,14 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           if (res.code === 'not_found' && statusMisses < 1) {
             statusMisses += 1;
             var pending = readPending(shopifyProductId) || {};
-            postJson('my-pet/generate', {
+            postJson('my-pet/generate', Object.assign({
               candidateId: pending.candidateId || candidateId,
               shopifyProductId: shopifyProductId,
               photoId: pending.photoId || uploadPhotoId,
               colorName: pending.colorName || currentColourName() || '',
               sizeId: pending.sizeId || currentSizeName() || '',
               runId: jobId,
-            }).then(function (start) {
+            }, referralForGenerate())).then(function (start) {
               if (token !== generationToken) return;
               if (start && start.ok && start.renderId) { applyGenerated(start); return; }
               if (start && start.pending !== false && start.ok !== false) {
@@ -10731,6 +10731,41 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       return picker;
     }
 
+    // The generate POST is an app-proxy call. Shopify does not forward the
+    // storefront cookie, so the referring creator has to travel in the body.
+    function referralForGenerate() {
+      function readCookie(name) {
+        var parts = (document.cookie || '').split(';');
+        for (var i = 0; i < parts.length; i++) {
+          var p = parts[i].replace(/^\s+/, '');
+          if (p.indexOf(name + '=') === 0) return decodeURIComponent(p.slice(name.length + 1));
+        }
+        return '';
+      }
+      function normalize(raw) {
+        var u = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '');
+        if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/.test(u)) return '';
+        return u;
+      }
+      var raw = readCookie('appai_creator_ref');
+      var username = '';
+      var refAt = 0;
+      var channel = 'organic';
+      if (raw.indexOf('v1.') === 0) {
+        var bits = raw.split('.');
+        username = normalize(bits[1]);
+        refAt = Number(bits[2]) || 0;
+        channel = bits[3] === 'ad' ? 'ad' : 'organic';
+      } else {
+        username = normalize(raw);
+        channel = readCookie('appai_creator_ch') === 'ad' ? 'ad' : 'organic';
+      }
+      if (!username) return {};
+      var hint = { affiliateRef: username, affiliateChannel: channel };
+      if (refAt > 0) hint.affiliateRefAt = refAt;
+      return hint;
+    }
+
     function beginGeneration(file) {
       if (!file) return;
       selectedPhotoFile = file;
@@ -10751,14 +10786,14 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           var runId = newRunId();
           rememberPending(runId);
           var info = currentVariantInfo(root);
-          return postJson('my-pet/generate', {
+          return postJson('my-pet/generate', Object.assign({
             candidateId: candidateId,
             shopifyProductId: shopifyProductId,
             photoId: uploadRes.photoId,
             colorName: currentColourName() || info.colorName || '',
             sizeId: currentSizeName() || '',
             runId: runId,
-          });
+          }, referralForGenerate()));
         })
         .then(function (start) {
           if (token !== generationToken || !start) return;

@@ -8,6 +8,7 @@ import {
   channelForAffiliateCredit,
   creatorChannelFromNoteAttributes,
   affiliateRefStillOpen,
+  affiliateReferralFromClient,
   creatorAffiliateWindowDays,
   creatorSharePctForChannel,
   formatCreatorDiscountCode,
@@ -155,6 +156,16 @@ describe("creator note attributes", () => {
     expect(affiliateDiscountShops(stagingOn)).toEqual(["petstage.myshopify.com"]);
     expect(affiliateDiscountShops(stagingOff)).toEqual([]);
     expect(affiliateDiscountShops(productionWithList)).toEqual(["h7epay-gh.myshopify.com"]);
+  });
+
+  it("reads a referral the storefront put on the generate body", () => {
+    expect(affiliateReferralFromClient({})).toBeNull();
+    expect(affiliateReferralFromClient({ affiliateRef: "MadClownCore", affiliateChannel: "ad", affiliateRefAt: 1700000000 })).toEqual({
+      username: "madclowncore",
+      channel: "ad",
+      refAtSec: 1700000000,
+    });
+    expect(affiliateReferralFromClient({ affiliateRef: "!" })).toBeNull();
   });
 
   it("keeps a line creator ahead of the order ref", () => {

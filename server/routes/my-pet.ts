@@ -6,6 +6,7 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import { MY_PET_EMAIL_SEND_FAILED_MESSAGE, MyPetEmailSendError } from "@shared/myPetEmailSender";
 import { isMyPetSettingsShop } from "@shared/myPetSettings";
 import { resubmitMyPetPrintify } from "../my-pet-printify-retry";
+import { affiliateReferralFromClient } from "../creator-affiliate";
 import { clientIpFromReq } from "../creator-rate-limit";
 import { ensureMyPetDeviceKeyFromProxy } from "../my-pet-device";
 import {
@@ -278,6 +279,7 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
         clientIp,
         colorName: colorName ? String(colorName) : null,
         sizeId: sizeId ? String(sizeId) : null,
+        affiliate: affiliateReferralFromClient(req.body),
       });
       sendGenerationView(res, view, signed);
     } catch (err: any) {

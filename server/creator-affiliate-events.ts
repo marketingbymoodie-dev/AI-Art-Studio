@@ -9,7 +9,7 @@ import {
   isPetposterousAffiliateShop,
   type AffiliateChannel,
 } from "./creator-affiliate";
-import { recordCreatorEvent, upsertCreatorSession } from "./creator-analytics";
+import { recordCreatorEvent, rollupCreatorDailyStats, upsertCreatorSession, utcDayKey } from "./creator-analytics";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -56,5 +56,10 @@ export async function recordAffiliateReferralEvent(params: {
     productTypeId: params.productTypeId ?? null,
     metadata: { source: "petposterous-ref", channel },
   });
+  if (params.kind === "generation") {
+    await rollupCreatorDailyStats({ day: utcDayKey(), creatorId: creator.id }).catch((err) => {
+      console.warn("[creator-affiliate] generation rollup failed:", (err as Error)?.message);
+    });
+  }
   return true;
 }
