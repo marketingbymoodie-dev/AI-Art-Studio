@@ -117,6 +117,7 @@ export default function PlatformCreatorsPage() {
       branding: Record<string, unknown> | null;
       revenueShareCreatorPct?: number;
       shareBasis?: string;
+      discountCode?: string | null;
       stats30d?: {
         visitors: number;
         generations: number;
@@ -628,6 +629,7 @@ export default function PlatformCreatorsPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Creator</TableHead>
+                  <TableHead>Code</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Visitors</TableHead>
                   <TableHead>Gens</TableHead>
@@ -640,7 +642,7 @@ export default function PlatformCreatorsPage() {
               <TableBody>
                 {creatorRows.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={8} className="text-muted-foreground">
+                    <TableCell colSpan={9} className="text-muted-foreground">
                       No creators yet — accept an application to start onboarding.
                     </TableCell>
                   </TableRow>
@@ -652,6 +654,9 @@ export default function PlatformCreatorsPage() {
                         <div className="text-xs text-muted-foreground">
                           @{c.username} · {c.creatorType}
                         </div>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {c.discountCode || "—"}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline">{c.status}</Badge>

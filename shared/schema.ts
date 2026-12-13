@@ -2509,6 +2509,10 @@ export const creators = pgTable(
     shareBasis: text("share_basis").notNull().default("net_contribution"),
     revenueShareCreatorPct: integer("revenue_share_creator_pct").notNull().default(100),
     revenueShareAasPct: integer("revenue_share_aas_pct").notNull().default(0),
+    /** Shopify discount code for Petposterous referral. Null until provisioned. */
+    discountCode: text("discount_code"),
+    /** Shop domain → Shopify discount node id, so a retry does not mint a second code. */
+    discountShopifyIds: jsonb("discount_shopify_ids").$type<Record<string, string>>(),
     agreementStatus: text("agreement_status"),
     agreementStartAt: timestamp("agreement_start_at"),
     agreementEndAt: timestamp("agreement_end_at"),
@@ -2523,6 +2527,7 @@ export const creators = pgTable(
   (table) => [
     uniqueIndex("creators_username_uidx").on(table.username),
     uniqueIndex("creators_subdomain_uidx").on(table.subdomain),
+    uniqueIndex("creators_discount_code_uidx").on(table.discountCode),
     index("creators_status_idx").on(table.status),
     index("creators_email_idx").on(table.email),
   ],

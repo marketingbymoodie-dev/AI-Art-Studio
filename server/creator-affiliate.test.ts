@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  affiliateCreatorFromSignals,
+  affiliateDiscountShops,
   creatorForAffiliateLine,
   creatorUsernameFromNoteAttributes,
+  discountCodesFromOrder,
+  formatCreatorDiscountCode,
   isPetposterousAffiliateShop,
+  normalizeDiscountCode,
 } from "./creator-affiliate";
 
 const stagingOff = { RAILWAY_ENVIRONMENT_NAME: "staging" };
@@ -68,6 +73,38 @@ describe("creator note attributes", () => {
         note_attributes: [{ name: "_creator_username", value: "x" }],
       }),
     ).toBeNull();
+  });
+
+  it("reads order discount codes and lets a mapped code beat the referral", () => {
+    expect(
+      discountCodesFromOrder({
+        discount_codes: [{ code: "madclowncore-k7q2mx", amount: "1.00", type: "percentage" }],
+        discount_applications: [{ title: "Summer sale" }],
+      }),
+    ).toEqual(["MADCLOWNCORE-K7Q2MX"]);
+    expect(
+      affiliateCreatorFromSignals(
+        { creatorId: "from-code" },
+        { creatorId: "from-link" },
+      ),
+    ).toEqual({ creator: { creatorId: "from-code" }, source: "code" });
+    expect(affiliateCreatorFromSignals(null, { creatorId: "from-link" })).toEqual({
+      creator: { creatorId: "from-link" },
+      source: "link",
+    });
+  });
+
+  it("builds a code that is not the bare username", () => {
+    const code = formatCreatorDiscountCode("madclowncore", "K7Q2MX");
+    expect(code).toBe("MADCLOWNCORE-K7Q2MX");
+    expect(code).not.toBe(normalizeDiscountCode("madclowncore"));
+    expect(formatCreatorDiscountCode("max-studio", "ab")).toBe("");
+  });
+
+  it("creates Shopify codes only on the staging test shops", () => {
+    expect(affiliateDiscountShops(stagingOn)).toEqual(["petstage.myshopify.com"]);
+    expect(affiliateDiscountShops(stagingOff)).toEqual([]);
+    expect(affiliateDiscountShops(productionWithList)).toEqual(["h7epay-gh.myshopify.com"]);
   });
 
   it("keeps a line creator ahead of the order ref", () => {
