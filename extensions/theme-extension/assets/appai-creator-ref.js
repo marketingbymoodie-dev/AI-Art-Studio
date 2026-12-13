@@ -77,6 +77,55 @@
       .catch(function () {});
   }
 
+  function sessionId() {
+    try {
+      var key = 'appai_creator_ref_session';
+      var existing = sessionStorage.getItem(key);
+      if (existing) return existing;
+      var id = window.crypto && crypto.randomUUID ? crypto.randomUUID() : '';
+      if (!id) return '';
+      sessionStorage.setItem(key, id);
+      return id;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function beacon(kind, username) {
+    fetch('/apps/appai/creator-ref/event', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        kind: kind,
+        username: username,
+        channel: readChannel(),
+        sessionId: sessionId(),
+      }),
+      keepalive: true,
+    }).catch(function () {});
+  }
+
+  if (window.fetch) {
+    var origFetch = window.fetch;
+    window.fetch = function (input, init) {
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var method = (init && init.method) || (input && input.method) || 'GET';
+      return origFetch.apply(this, arguments).then(function (res) {
+        try {
+          if (String(method).toUpperCase() === 'POST' && /\/cart\/add(\.js)?([?#]|$)/.test(String(url)) && res && res.ok) {
+            var who = normalize(readCookie(COOKIE));
+            if (who) beacon('atc', who);
+          }
+        } catch (e) {}
+        return res;
+      });
+    };
+  }
+
   var username = remember();
-  if (username) stamp(username);
+  if (username) {
+    stamp(username);
+    beacon('visit', username);
+  }
 })();

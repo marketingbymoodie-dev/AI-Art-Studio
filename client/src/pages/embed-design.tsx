@@ -9794,6 +9794,38 @@ export default function EmbedDesign({ embeddedContext, testerActions, testerPrev
     }
   }, [isStorefront, runtimeMode, generatedDesign, mockupLoading, mockupsUpdating, getPreferredMockupUrl, isAddingToCart, atcWorkingLabel, atcCooldownRemainingMs, selectedSize, selectedFrameColor, frameColorObjects, frameOptionsRedundantWithSizes, printSizes, showFrameColorSelector, isPhoneCaseProduct, productTypeConfig, bridgeReady, variants, shopifyVariants, overrideVariantId, shopifyVariantId, mockupsStale, flatApplyStatus, flatPlacementDirty, flatRenderFailed, flatPlacerEditOpen, showPatternStep, aopApplyStatus, flatPlacerState, toteFoldedLayout, transform.scale, transform.x, transform.y, shopDomain, atcUpdatesPending, saveStatePending, aopPrintPanelsReady, useAopCustomizer, hoodieAopPlacerState, aopPlacementSettings, printPlacement, anonSessionId, storefrontIdentityToken]);
 
+  function readStorefrontAffiliateRef(): {
+    affiliateRef?: string;
+    affiliateChannel?: "organic" | "ad";
+    affiliateRefAt?: number;
+  } {
+    if (typeof document === "undefined") return {};
+    let raw = "";
+    let channelCookie: "organic" | "ad" = "organic";
+    for (const part of (document.cookie || "").split(";")) {
+      const p = part.trim();
+      if (p.startsWith("appai_creator_ref=")) {
+        raw = decodeURIComponent(p.slice("appai_creator_ref=".length));
+      } else if (p === "appai_creator_ch=ad") {
+        channelCookie = "ad";
+      }
+    }
+    if (raw.startsWith("v1.")) {
+      const bits = raw.split(".");
+      const username = String(bits[1] || "").toLowerCase();
+      if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/.test(username)) return {};
+      const refAt = Number(bits[2]);
+      return {
+        affiliateRef: username,
+        affiliateChannel: bits[3] === "ad" ? "ad" : "organic",
+        affiliateRefAt: Number.isFinite(refAt) ? refAt : undefined,
+      };
+    }
+    const username = raw.trim().toLowerCase();
+    if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/.test(username)) return {};
+    return { affiliateRef: username, affiliateChannel: channelCookie };
+  }
+
   const generateMutation = useMutation({
     mutationFn: async (payload: {
       prompt: string;
@@ -9818,6 +9850,9 @@ export default function EmbedDesign({ embeddedContext, testerActions, testerPrev
       creatorUsername?: string;
       creatorId?: string;
       creatorSessionId?: string;
+      affiliateRef?: string;
+      affiliateChannel?: "organic" | "ad";
+      affiliateRefAt?: number;
       reuseRegenerate?: boolean;
     }) => {
       const endpoint = isStorefront
@@ -11019,7 +11054,7 @@ export default function EmbedDesign({ embeddedContext, testerActions, testerPrev
               creatorId: creatorIdParam || undefined,
               creatorSessionId: creatorSessionIdRef.current || undefined,
             }
-          : {}),
+          : readStorefrontAffiliateRef()),
       });
       scrollArtworkIntoViewOnMobile(50);
     } catch (err: any) {
