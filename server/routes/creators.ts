@@ -2044,6 +2044,9 @@ export function registerCreatorMarketplaceRoutes(
         if (share.revenueShareAasPct != null) {
           patch.revenueShareAasPct = share.revenueShareAasPct;
         }
+        if (share.revenueShareCreatorPctAd !== undefined) {
+          patch.revenueShareCreatorPctAd = share.revenueShareCreatorPctAd;
+        }
         if (body.betaStartAt !== undefined) {
           patch.betaStartAt = body.betaStartAt ? new Date(String(body.betaStartAt)) : null;
         }

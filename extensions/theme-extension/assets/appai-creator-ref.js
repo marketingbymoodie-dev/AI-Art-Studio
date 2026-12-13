@@ -1,6 +1,6 @@
 /**
- * Petposterous affiliate link: petposterous.com/?ref=<creator username>.
- * First landing stores the handle. Later visits keep that handle.
+ * Petposterous affiliate link: ?ref=<creator username>, or ?ref=<username>&ch=ad.
+ * First landing stores the handle and channel. Later visits keep that handle.
  * The cart attribute becomes the paid order's note attribute.
  */
 ;(function () {
@@ -9,7 +9,9 @@
   window.__APPAI_CREATOR_REF__ = true;
 
   var COOKIE = 'appai_creator_ref';
+  var CHANNEL_COOKIE = 'appai_creator_ch';
   var ATTRIBUTE = '_creator_username';
+  var CHANNEL_ATTRIBUTE = '_creator_channel';
   var MAX_AGE = 2592000;
 
   function readCookie(name) {
@@ -25,6 +27,14 @@
     document.cookie = COOKIE + '=' + encodeURIComponent(value) + '; Path=/; Max-Age=' + MAX_AGE + '; SameSite=Lax';
   }
 
+  function writeChannel(channel) {
+    document.cookie = CHANNEL_COOKIE + '=' + (channel === 'ad' ? 'ad' : 'organic') + '; Path=/; Max-Age=' + MAX_AGE + '; SameSite=Lax';
+  }
+
+  function readChannel() {
+    return readCookie(CHANNEL_COOKIE) === 'ad' ? 'ad' : 'organic';
+  }
+
   function normalize(raw) {
     var u = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '');
     if (!/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/.test(u)) return '';
@@ -38,7 +48,12 @@
     try { ref = new URLSearchParams(window.location.search).get('ref') || ''; } catch (e) {}
     var username = normalize(ref);
     if (!username) return '';
+    var channel = 'organic';
+    try {
+      if ((new URLSearchParams(window.location.search).get('ch') || '') === 'ad') channel = 'ad';
+    } catch (e) {}
     writeCookie(username);
+    writeChannel(channel);
     return username;
   }
 
@@ -46,13 +61,17 @@
     fetch('/cart.js', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
       .then(function (r) { return r.json(); })
       .then(function (cart) {
-        var current = cart && cart.attributes ? String(cart.attributes[ATTRIBUTE] || '') : '';
-        if (current === username) return null;
+        var attrs = cart && cart.attributes ? cart.attributes : {};
+        var current = String(attrs[ATTRIBUTE] || '');
+        var channel = readChannel();
+        if (current === username && String(attrs[CHANNEL_ATTRIBUTE] || '') === channel) return null;
         return fetch('/cart/update.js', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ attributes: { _creator_username: username } }),
+          body: JSON.stringify({
+            attributes: { _creator_username: username, _creator_channel: channel },
+          }),
         });
       })
       .catch(function () {});

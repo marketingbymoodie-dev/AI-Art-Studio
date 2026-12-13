@@ -2509,6 +2509,8 @@ export const creators = pgTable(
     shareBasis: text("share_basis").notNull().default("net_contribution"),
     revenueShareCreatorPct: integer("revenue_share_creator_pct").notNull().default(100),
     revenueShareAasPct: integer("revenue_share_aas_pct").notNull().default(0),
+    /** Ad-channel creator share. Null uses revenueShareCreatorPct. */
+    revenueShareCreatorPctAd: integer("revenue_share_creator_pct_ad"),
     /** Shopify discount code for Petposterous referral. Null until provisioned. */
     discountCode: text("discount_code"),
     /** Shop domain → Shopify discount node id, so a retry does not mint a second code. */
@@ -2749,6 +2751,8 @@ export const creatorOrders = pgTable(
     shopifyOrderName: text("shopify_order_name"),
     sessionId: varchar("session_id"),
     attributionSnapshot: jsonb("attribution_snapshot"),
+    /** organic | ad. Organic until an ad referral is credited. */
+    channel: text("channel").notNull().default("organic"),
     grossCents: integer("gross_cents").notNull().default(0),
     discountCents: integer("discount_cents").notNull().default(0),
     shippingCollectedCents: integer("shipping_collected_cents").notNull().default(0),

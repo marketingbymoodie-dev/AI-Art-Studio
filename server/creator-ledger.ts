@@ -31,10 +31,14 @@ import { normalizeShopifyOrderLine } from "./flat-order-fulfillment";
 import { storage } from "./storage";
 import {
   affiliateCreatorFromSignals,
+  channelForAffiliateCredit,
+  creatorChannelFromNoteAttributes,
   creatorForAffiliateLine,
+  creatorSharePctForChannel,
   creatorUsernameFromNoteAttributes,
   discountCodesFromOrder,
   isPetposterousAffiliateShop,
+  type AffiliateChannel,
 } from "./creator-affiliate";
 import { lookupCreatorByDiscountCode } from "./creator-discounts";
 import { lookupCreatorByUsername } from "./creator-host";
@@ -315,6 +319,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
   let orderCreator: { creatorId: string; sessionId: string | null } | null = null;
   let affiliateRef: string | null = null;
   let affiliateSource: "code" | "link" | null = null;
+  let affiliateChannel: AffiliateChannel = "organic";
   if (affiliateShop) {
     const noteUsername = creatorUsernameFromNoteAttributes(order);
     const noteCreator = noteUsername ? await lookupCreatorByUsername(noteUsername) : null;
@@ -327,6 +332,12 @@ export async function recordCreatorOrdersFromPaidWebhook(
       orderCreator = { creatorId: picked.creator.creatorId, sessionId: null };
       affiliateRef = picked.creator.username;
       affiliateSource = picked.source;
+      affiliateChannel = channelForAffiliateCredit({
+        source: picked.source,
+        noteChannel: creatorChannelFromNoteAttributes(order),
+        noteUsername,
+        creditedUsername: picked.creator.username,
+      });
     }
   }
 
@@ -415,6 +426,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
         shareBasis: creators.shareBasis,
         revenueShareCreatorPct: creators.revenueShareCreatorPct,
         revenueShareAasPct: creators.revenueShareAasPct,
+        revenueShareCreatorPctAd: creators.revenueShareCreatorPctAd,
       })
       .from(creators)
       .where(eq(creators.id, creatorId))
@@ -473,6 +485,8 @@ export async function recordCreatorOrdersFromPaidWebhook(
       .limit(1);
 
     const refundCents = existing?.refundCents ?? 0;
+    const orderChannel: AffiliateChannel =
+      orderCreator?.creatorId === creatorId ? affiliateChannel : "organic";
     const pnl = computeCreatorOrderPnl({
       grossCents,
       discountCents,
@@ -481,7 +495,11 @@ export async function recordCreatorOrdersFromPaidWebhook(
       aiGenCostCents,
       refundCents,
       shareBasis: parseShareBasis(creatorRow.shareBasis),
-      revenueShareCreatorPct: creatorRow.revenueShareCreatorPct,
+      revenueShareCreatorPct: creatorSharePctForChannel(
+        orderChannel,
+        creatorRow.revenueShareCreatorPct,
+        creatorRow.revenueShareCreatorPctAd,
+      ),
       revenueShareAasPct: creatorRow.revenueShareAasPct,
     });
 
@@ -498,8 +516,8 @@ export async function recordCreatorOrdersFromPaidWebhook(
       jobIds,
       recordedAt: new Date().toISOString(),
       ...(affiliateShop && orderCreator?.creatorId === creatorId && affiliateRef
-        ? { affiliateRef, affiliateSource }
-        : {}),
+        ? { affiliateRef, affiliateSource, channel: orderChannel }
+        : { channel: orderChannel }),
     };
 
     let orderId = existing?.id;
@@ -510,6 +528,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
           shopifyOrderName: order.name || null,
           sessionId: bucket.sessionId,
           attributionSnapshot,
+          channel: orderChannel,
           grossCents,
           discountCents,
           shippingCollectedCents,
@@ -536,6 +555,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
           shopifyOrderName: order.name || null,
           sessionId: bucket.sessionId,
           attributionSnapshot,
+          channel: orderChannel,
           grossCents,
           discountCents,
           shippingCollectedCents,
