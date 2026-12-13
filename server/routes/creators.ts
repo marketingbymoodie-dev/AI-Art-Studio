@@ -4,7 +4,7 @@
  * - Admin applications, quotas, ledger, partner/payouts, beta lifecycle
  */
 import { type Express, type Response } from "express";
-import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, lt, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
   creatorApplications,
@@ -45,6 +45,7 @@ import {
   type CreatorApplyTrack,
   type CreatorPayoutMethod,
 } from "@shared/creatorMarketplace";
+import { designsForOrderLines } from "../creator-order-design-load";
 import { requirePlatformAdmin } from "../platformAdmin";
 import {
   getAiGenerationCostUsd,
@@ -134,6 +135,13 @@ function parseFollowerCount(raw: unknown): number | null {
   const n = typeof raw === "number" ? raw : parseInt(String(raw).replace(/,/g, ""), 10);
   if (!Number.isFinite(n) || n < 0) return null;
   return Math.min(1_000_000_000, Math.floor(n));
+}
+
+function parseOrderBound(value: unknown): Date | null {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 export function registerCreatorMarketplaceRoutes(
@@ -2285,10 +2293,18 @@ export function registerCreatorMarketplaceRoutes(
     async (req: any, res: Response) => {
       if (!requirePlatformAdmin(req, res)) return;
       const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit || "25"), 10) || 25));
+      const since = parseOrderBound(req.query.since);
+      const until = parseOrderBound(req.query.until);
       const orders = await db
         .select()
         .from(creatorOrders)
-        .where(eq(creatorOrders.creatorId, req.params.id))
+        .where(
+          and(
+            eq(creatorOrders.creatorId, req.params.id),
+            since ? gte(creatorOrders.createdAt, since) : undefined,
+            until ? lt(creatorOrders.createdAt, until) : undefined,
+          ),
+        )
         .orderBy(desc(creatorOrders.createdAt))
         .limit(limit);
       const orderIds = orders.map((o) => o.id);
@@ -2299,12 +2315,25 @@ export function registerCreatorMarketplaceRoutes(
               .select()
               .from(creatorOrderLines)
               .where(inArray(creatorOrderLines.creatorOrderId, orderIds));
-      const linesByOrder = new Map<string, typeof lines>();
-      for (const line of lines) {
+      const designs = await designsForOrderLines(lines).catch((err) => {
+        console.warn("[platform creators] order designs:", (err as Error)?.message);
+        return lines.map((line) => ({
+          designTitle: line.designTitle || null,
+          mockupUrl: line.mockupUrl || null,
+          myPetRenderId: line.myPetRenderId || null,
+        }));
+      });
+      const linesByOrder = new Map<string, Array<(typeof lines)[number] & { designTitle: string | null; mockupUrl: string | null }>>();
+      lines.forEach((line, index) => {
+        const design = designs[index];
         const list = linesByOrder.get(line.creatorOrderId) || [];
-        list.push(line);
+        list.push({
+          ...line,
+          designTitle: design?.designTitle || line.designTitle || null,
+          mockupUrl: design?.mockupUrl || line.mockupUrl || null,
+        });
         linesByOrder.set(line.creatorOrderId, list);
-      }
+      });
       res.json({
         orders: orders.map((o) => ({
           ...o,

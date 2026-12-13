@@ -94,6 +94,12 @@ export default function PlatformCreatorsPage() {
   });
 
   const [creatorEditId, setCreatorEditId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<string | null>(null);
+  const [orderWindow, setOrderWindow] = useState<{
+    since: string;
+    until: string;
+    label: string;
+  } | null>(null);
   const [search, setSearch] = useSearch();
   const urlParams = new URLSearchParams(search);
   const urlCreator = urlParams.get("creator");
@@ -102,6 +108,36 @@ export default function PlatformCreatorsPage() {
   useEffect(() => {
     if (urlCreator) setCreatorEditId(urlCreator);
   }, [urlCreator]);
+
+  function monthOrderWindow(month: string) {
+    const [year, mon] = month.split("-").map((part) => Number(part));
+    if (!year || !mon) return null;
+    const since = new Date(Date.UTC(year, mon - 1, 1));
+    const until = new Date(Date.UTC(year, mon, 1));
+    const label = since.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+    return { since: since.toISOString(), until: until.toISOString(), label };
+  }
+
+  function last30OrderWindow() {
+    const until = new Date();
+    const since = new Date(until.getTime() - 30 * 24 * 60 * 60 * 1000);
+    return { since: since.toISOString(), until: until.toISOString(), label: "Last 30 days" };
+  }
+
+  function openCreatorOrders(
+    id: string,
+    window: { since: string; until: string; label: string } | null,
+  ) {
+    setOrderWindow(window);
+    setDetailTab("financials");
+    setCreatorEditId(id);
+  }
+
+  function openCreatorManage(id: string) {
+    setOrderWindow(null);
+    setDetailTab("overview");
+    setCreatorEditId(id);
+  }
 
   const { data: creatorsData } = useQuery<{
     creators: Array<{
@@ -159,6 +195,7 @@ export default function PlatformCreatorsPage() {
     month: string;
     rows: Array<{
       rank: number;
+      creatorId: string;
       username: string;
       displayName: string;
       visitors: number;
@@ -510,8 +547,14 @@ export default function PlatformCreatorsPage() {
                       <TableRow key={row.username}>
                         <TableCell>#{row.rank}</TableCell>
                         <TableCell>
-                          {row.displayName}
-                          <span className="ml-1 text-muted-foreground">@{row.username}</span>
+                          <button
+                            type="button"
+                            className="text-left hover:underline"
+                            onClick={() => openCreatorOrders(row.creatorId, monthOrderWindow(reportMonth))}
+                          >
+                            {row.displayName}
+                            <span className="ml-1 text-muted-foreground">@{row.username}</span>
+                          </button>
                         </TableCell>
                         <TableCell>${(row.salesCents / 100).toFixed(2)}</TableCell>
                         <TableCell>${(row.productProfitCents / 100).toFixed(2)}</TableCell>
@@ -650,10 +693,16 @@ export default function PlatformCreatorsPage() {
                   creatorRows.map((c) => (
                     <TableRow key={c.id}>
                       <TableCell>
-                        <div className="font-medium">{c.displayName}</div>
-                        <div className="text-xs text-muted-foreground">
-                          @{c.username} · {c.creatorType}
-                        </div>
+                        <button
+                          type="button"
+                          className="text-left hover:underline"
+                          onClick={() => openCreatorOrders(c.id, last30OrderWindow())}
+                        >
+                          <div className="font-medium">{c.displayName}</div>
+                          <div className="text-xs text-muted-foreground">
+                            @{c.username} · {c.creatorType}
+                          </div>
+                        </button>
                       </TableCell>
                       <TableCell className="font-mono text-xs">
                         {c.discountCode || "—"}
@@ -680,7 +729,7 @@ export default function PlatformCreatorsPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => setCreatorEditId(c.id)}
+                          onClick={() => openCreatorManage(c.id)}
                         >
                           Manage
                         </Button>
@@ -701,9 +750,12 @@ export default function PlatformCreatorsPage() {
         <PlatformCreatorDetailDialog
           creatorId={creatorEditId}
           platformShopDomain={config?.platformShopDomain}
-          initialTab={urlCreator && creatorEditId === urlCreator ? urlTab : "overview"}
+          orderWindow={orderWindow}
+          initialTab={detailTab || (urlCreator && creatorEditId === urlCreator ? urlTab : "overview")}
           onClose={() => {
             setCreatorEditId(null);
+            setDetailTab(null);
+            setOrderWindow(null);
             const next = new URLSearchParams(search);
             next.delete("creator");
             next.delete("tab");
@@ -811,7 +863,7 @@ export default function PlatformCreatorsPage() {
                       onClick={() => {
                         const id = detail.application.creatorId;
                         setSelectedId(null);
-                        if (id) setCreatorEditId(id);
+                        if (id) openCreatorManage(id);
                       }}
                     >
                       Open creator settings

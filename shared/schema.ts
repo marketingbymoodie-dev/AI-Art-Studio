@@ -2831,6 +2831,12 @@ export const creatorOrderLines = pgTable(
     quantity: integer("quantity").notNull().default(1),
     unitRevenueCents: integer("unit_revenue_cents").notNull().default(0),
     unitCogsCents: integer("unit_cogs_cents").notNull().default(0),
+    /** Cart property _design_id, e.g. "My Pet — Pen Ink". */
+    designTitle: text("design_title"),
+    /** Cart property _mockup_url. May expire; the read path re-signs when it can. */
+    mockupUrl: text("mockup_url"),
+    /** Cart property _appai_my_pet_render_id. */
+    myPetRenderId: text("my_pet_render_id"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [index("creator_order_lines_order_idx").on(table.creatorOrderId)],

@@ -27,6 +27,7 @@ import {
   getCreatorTransactionFeeConfig,
   isCreatorMarketplaceEnabled,
 } from "./creator-config";
+import { designFieldsFromLineProperties } from "./creator-order-design";
 import { normalizeShopifyOrderLine } from "./flat-order-fulfillment";
 import { storage } from "./storage";
 import {
@@ -293,6 +294,9 @@ type LineDraft = {
   lineDiscountCents: number;
   shippingCogsCents: number;
   sessionId: string | null;
+  designTitle: string | null;
+  mockupUrl: string | null;
+  myPetRenderId: string | null;
 };
 
 /**
@@ -397,6 +401,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
       colorId,
     });
 
+    const design = designFieldsFromLineProperties(props);
     const draft: LineDraft = {
       shopifyLineId: raw.id != null ? String(raw.id) : null,
       productTypeId,
@@ -407,6 +412,9 @@ export async function recordCreatorOrdersFromPaidWebhook(
       lineDiscountCents,
       shippingCogsCents: cogs.shippingCents,
       sessionId: creator.sessionId,
+      designTitle: design.designTitle,
+      mockupUrl: design.mockupUrl,
+      myPetRenderId: design.myPetRenderId,
     };
 
     const bucket = byCreator.get(creator.creatorId) || {
@@ -586,6 +594,9 @@ export async function recordCreatorOrdersFromPaidWebhook(
           quantity: l.quantity,
           unitRevenueCents: l.unitRevenueCents,
           unitCogsCents: l.unitCogsCents,
+          designTitle: l.designTitle,
+          mockupUrl: l.mockupUrl,
+          myPetRenderId: l.myPetRenderId,
         })),
       );
       ordersUpserted++;

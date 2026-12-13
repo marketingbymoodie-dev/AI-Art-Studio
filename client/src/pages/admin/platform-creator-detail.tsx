@@ -58,10 +58,17 @@ type AssignablePage = {
   baseProductTitle: string | null;
 };
 
+type OrderWindow = {
+  since: string;
+  until: string;
+  label: string;
+};
+
 type Props = {
   creatorId: string | null;
   platformShopDomain?: string | null;
   initialTab?: string;
+  orderWindow?: OrderWindow | null;
   onClose: () => void;
 };
 
@@ -73,6 +80,7 @@ export default function PlatformCreatorDetailDialog({
   creatorId,
   platformShopDomain,
   initialTab = "overview",
+  orderWindow = null,
   onClose,
 }: Props) {
   const { toast } = useToast();
@@ -164,6 +172,7 @@ export default function PlatformCreatorDetailDialog({
     orders: Array<{
       id: string;
       shopifyOrderId: string;
+      shopifyOrderName: string | null;
       grossCents: number;
       productProfitCents: number;
       netContributionCents: number;
@@ -171,12 +180,20 @@ export default function PlatformCreatorDetailDialog({
       aasShareCents: number;
       refundCents: number;
       createdAt: string;
-      lines: Array<{ quantity: number; unitRevenueCents: number }>;
+      lines: Array<{
+        quantity: number;
+        unitRevenueCents: number;
+        designTitle: string | null;
+        mockupUrl: string | null;
+      }>;
     }>;
   }>({
-    queryKey: [`/api/platform/creators/${creatorId}/orders`],
+    queryKey: [`/api/platform/creators/${creatorId}/orders`, orderWindow?.since || "", orderWindow?.until || ""],
     queryFn: async () => {
-      const res = await apiRequest("GET", `/api/platform/creators/${creatorId}/orders?limit=20`);
+      const params = new URLSearchParams({ limit: "50" });
+      if (orderWindow?.since) params.set("since", orderWindow.since);
+      if (orderWindow?.until) params.set("until", orderWindow.until);
+      const res = await apiRequest("GET", `/api/platform/creators/${creatorId}/orders?${params}`);
       return res.json();
     },
     enabled: !!creatorId,
@@ -979,13 +996,16 @@ export default function PlatformCreatorDetailDialog({
                   </div>
                 </div>
               ) : null}
+              <p className="text-xs text-muted-foreground">
+                {orderWindow?.label || "Recent orders"}. Each line is the design that sold.
+              </p>
               <div className="rounded-md border overflow-hidden">
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Order</TableHead>
+                      <TableHead>Design</TableHead>
                       <TableHead>Gross</TableHead>
-                      <TableHead>Product $</TableHead>
                       <TableHead>Net</TableHead>
                       <TableHead>Creator</TableHead>
                     </TableRow>
@@ -994,19 +1014,48 @@ export default function PlatformCreatorDetailDialog({
                     {(ordersData?.orders || []).length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={5} className="text-muted-foreground">
-                          No ledger orders yet.
+                          No ledger orders in this period.
                         </TableCell>
                       </TableRow>
                     ) : (
                       ordersData!.orders.map((o) => (
                         <TableRow key={o.id}>
-                          <TableCell className="text-xs max-w-[120px] truncate">
-                            {o.shopifyOrderId}
+                          <TableCell className="text-xs align-top">
+                            <div className="font-medium">{o.shopifyOrderName || o.shopifyOrderId}</div>
+                            <div className="text-muted-foreground">
+                              {new Date(o.createdAt).toLocaleDateString()}
+                            </div>
                           </TableCell>
-                          <TableCell>{cents(o.grossCents)}</TableCell>
-                          <TableCell>{cents(o.productProfitCents)}</TableCell>
-                          <TableCell>{cents(o.netContributionCents)}</TableCell>
-                          <TableCell>{cents(o.creatorShareCents)}</TableCell>
+                          <TableCell className="align-top">
+                            {(o.lines || []).length === 0 ? (
+                              <span className="text-xs text-muted-foreground">No lines</span>
+                            ) : (
+                              <div className="space-y-2">
+                                {o.lines.map((line, index) => (
+                                  <div key={`${o.id}-${index}`} className="flex items-center gap-2">
+                                    {line.mockupUrl ? (
+                                      <img
+                                        src={line.mockupUrl}
+                                        alt={line.designTitle || "Design"}
+                                        className="h-10 w-10 rounded border object-cover bg-muted"
+                                      />
+                                    ) : (
+                                      <div className="h-10 w-10 rounded border bg-muted" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-medium">
+                                        {line.designTitle || "Design not recorded"}
+                                      </div>
+                                      <div className="text-xs text-muted-foreground">Qty {line.quantity}</div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="align-top">{cents(o.grossCents)}</TableCell>
+                          <TableCell className="align-top">{cents(o.netContributionCents)}</TableCell>
+                          <TableCell className="align-top">{cents(o.creatorShareCents)}</TableCell>
                         </TableRow>
                       ))
                     )}
