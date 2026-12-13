@@ -7,6 +7,8 @@ import {
   discountCodesFromOrder,
   channelForAffiliateCredit,
   creatorChannelFromNoteAttributes,
+  affiliateRefStillOpen,
+  creatorAffiliateWindowDays,
   creatorSharePctForChannel,
   formatCreatorDiscountCode,
   isPetposterousAffiliateShop,
@@ -137,6 +139,16 @@ describe("creator note attributes", () => {
     expect(creatorSharePctForChannel("ad", 80, null)).toBe(80);
     expect(creatorSharePctForChannel("ad", 80, 40)).toBe(40);
     expect(creatorSharePctForChannel("organic", 80, 40)).toBe(80);
+  });
+
+  it("keeps a referral inside CREATOR_AFFILIATE_WINDOW_DAYS and drops it after", () => {
+    expect(creatorAffiliateWindowDays({})).toBe(60);
+    expect(creatorAffiliateWindowDays({ CREATOR_AFFILIATE_WINDOW_DAYS: "14" })).toBe(14);
+    const now = Date.parse("2026-12-13T00:00:00.000Z");
+    const day = 24 * 60 * 60;
+    expect(affiliateRefStillOpen(null, now, 60)).toBe(true);
+    expect(affiliateRefStillOpen(Math.floor(now / 1000) - 59 * day, now, 60)).toBe(true);
+    expect(affiliateRefStillOpen(Math.floor(now / 1000) - 61 * day, now, 60)).toBe(false);
   });
 
   it("creates Shopify codes only on the staging test shops", () => {

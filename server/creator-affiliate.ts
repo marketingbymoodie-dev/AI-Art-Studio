@@ -14,14 +14,41 @@ export type AffiliateShopEnv = {
   NODE_ENV?: string;
   RAILWAY_ENVIRONMENT_NAME?: string;
   CREATOR_AFFILIATE_TEST_SHOPS?: string;
+  CREATOR_AFFILIATE_WINDOW_DAYS?: string;
 };
 
 /** Cart attribute / order note attribute. Hidden from the checkout summary. */
 export const CREATOR_REF_ATTRIBUTE = "_creator_username";
 /** organic | ad. Set from ?ref=&ch=ad. Hidden from the checkout summary. */
 export const CREATOR_CHANNEL_ATTRIBUTE = "_creator_channel";
+/** Unix seconds when the referral cookie was set. */
+export const CREATOR_REF_AT_ATTRIBUTE = "_creator_ref_at";
+
+export const CREATOR_AFFILIATE_WINDOW_DAYS_ENV = "CREATOR_AFFILIATE_WINDOW_DAYS";
+export const CREATOR_AFFILIATE_WINDOW_DAYS_DEFAULT = 60;
 
 export type AffiliateChannel = "organic" | "ad";
+
+export function creatorAffiliateWindowDays(env: AffiliateShopEnv = process.env): number {
+  const raw = Number(env.CREATOR_AFFILIATE_WINDOW_DAYS);
+  if (!Number.isFinite(raw) || raw < 1) return CREATOR_AFFILIATE_WINDOW_DAYS_DEFAULT;
+  return Math.min(365, Math.round(raw));
+}
+
+/**
+ * A missing timestamp is a Phase 1 cart and still attributes.
+ * A present timestamp attributes only inside the window.
+ */
+export function affiliateRefStillOpen(
+  refAtSec: number | null | undefined,
+  nowMs = Date.now(),
+  windowDays = creatorAffiliateWindowDays(),
+): boolean {
+  if (refAtSec == null || !Number.isFinite(refAtSec) || refAtSec <= 0) return true;
+  const ageMs = nowMs - refAtSec * 1000;
+  if (ageMs < -5 * 60 * 1000) return false;
+  return ageMs <= windowDays * 24 * 60 * 60 * 1000;
+}
 
 export function normalizeAffiliateShop(shop: string | null | undefined): string {
   return String(shop || "")
@@ -131,6 +158,18 @@ export function discountCodesFromOrder(order: any): string[] {
     for (const item of list) push(item?.code);
   }
   return found;
+}
+
+export function creatorRefAtFromNoteAttributes(order: any): number | null {
+  for (const list of attributeLists(order)) {
+    for (const attr of list) {
+      const name = String(attr?.name || attr?.key || "").trim();
+      if (name !== CREATOR_REF_AT_ATTRIBUTE) continue;
+      const n = Number(attr?.value);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return null;
 }
 
 export function creatorChannelFromNoteAttributes(order: any): AffiliateChannel {

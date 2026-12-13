@@ -9073,6 +9073,7 @@ ${orientationExtra}
         creatorSessionId: rawCreatorSessionId,
         affiliateRef: rawAffiliateRef,
         affiliateChannel: rawAffiliateChannel,
+        affiliateRefAt: rawAffiliateRefAt,
         decorBackgroundFill: decorBackgroundFillSf,
       } = req.body;
       console.log(P, reqId, "start", { shop, sessionId: sessionId?.substring(0, 8), customerId, productTypeId, contentType: req.headers["content-type"] });
@@ -10195,6 +10196,7 @@ ${orientationExtra}
                     username: String(rawAffiliateRef),
                     kind: "generation",
                     channel: rawAffiliateChannel === "ad" ? "ad" : "organic",
+                    refAtSec: Number(rawAffiliateRefAt) || null,
                     generationJobId: jobId,
                     productTypeId: productTypeId ? Number(productTypeId) || null : null,
                   }),
@@ -25605,6 +25607,12 @@ ${orientationExtra}
     next();
   }
 
+  app.get("/api/proxy/creator-ref/config", proxyAuth, async (_req: Request, res: Response) => {
+    const { creatorAffiliateWindowDays } = await import("./creator-affiliate");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.json({ windowDays: creatorAffiliateWindowDays() });
+  });
+
   app.post("/api/proxy/creator-ref/event", proxyAuth, async (req: Request, res: Response) => {
     const shop = (req as any).proxyShop as string;
     if (!shop) return res.status(400).json({ error: "shop required" });
@@ -25625,6 +25633,7 @@ ${orientationExtra}
         username: String(body.username || ""),
         kind,
         channel: body.channel === "ad" ? "ad" : "organic",
+        refAtSec: Number(body.refAt) || null,
         sessionId: body.sessionId ? String(body.sessionId) : null,
       });
       res.json({ ok });

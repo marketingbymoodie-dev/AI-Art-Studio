@@ -4,7 +4,11 @@
  * monthly report counts. Mini-store events keep their own writer.
  */
 import { lookupCreatorByUsername } from "./creator-host";
-import { isPetposterousAffiliateShop, type AffiliateChannel } from "./creator-affiliate";
+import {
+  affiliateRefStillOpen,
+  isPetposterousAffiliateShop,
+  type AffiliateChannel,
+} from "./creator-affiliate";
 import { recordCreatorEvent, upsertCreatorSession } from "./creator-analytics";
 
 const UUID_RE =
@@ -15,11 +19,13 @@ export async function recordAffiliateReferralEvent(params: {
   username: string;
   kind: "visit" | "atc" | "generation";
   channel?: AffiliateChannel | null;
+  refAtSec?: number | null;
   sessionId?: string | null;
   generationJobId?: string | null;
   productTypeId?: number | null;
 }): Promise<boolean> {
   if (!isPetposterousAffiliateShop(params.shop)) return false;
+  if (!affiliateRefStillOpen(params.refAtSec)) return false;
   const creator = await lookupCreatorByUsername(params.username);
   if (!creator) return false;
 

@@ -31,9 +31,11 @@ import { normalizeShopifyOrderLine } from "./flat-order-fulfillment";
 import { storage } from "./storage";
 import {
   affiliateCreatorFromSignals,
+  affiliateRefStillOpen,
   channelForAffiliateCredit,
   creatorChannelFromNoteAttributes,
   creatorForAffiliateLine,
+  creatorRefAtFromNoteAttributes,
   creatorSharePctForChannel,
   creatorUsernameFromNoteAttributes,
   discountCodesFromOrder,
@@ -321,7 +323,8 @@ export async function recordCreatorOrdersFromPaidWebhook(
   let affiliateSource: "code" | "link" | null = null;
   let affiliateChannel: AffiliateChannel = "organic";
   if (affiliateShop) {
-    const noteUsername = creatorUsernameFromNoteAttributes(order);
+    const noteOpen = affiliateRefStillOpen(creatorRefAtFromNoteAttributes(order));
+    const noteUsername = noteOpen ? creatorUsernameFromNoteAttributes(order) : null;
     const noteCreator = noteUsername ? await lookupCreatorByUsername(noteUsername) : null;
     const codeCreator = await lookupCreatorByDiscountCode(discountCodesFromOrder(order));
     const picked = affiliateCreatorFromSignals(
@@ -334,7 +337,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
       affiliateSource = picked.source;
       affiliateChannel = channelForAffiliateCredit({
         source: picked.source,
-        noteChannel: creatorChannelFromNoteAttributes(order),
+        noteChannel: noteOpen ? creatorChannelFromNoteAttributes(order) : "organic",
         noteUsername,
         creditedUsername: picked.creator.username,
       });
