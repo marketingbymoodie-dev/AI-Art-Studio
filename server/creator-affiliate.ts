@@ -245,3 +245,25 @@ export function randomDiscountSuffix(bytes = new Uint8Array(6)): string {
   }
   return out;
 }
+
+export type AffiliateReferralHint = {
+  username: string;
+  channel: AffiliateChannel;
+  refAtSec: number | null;
+};
+
+/**
+ * Referral the storefront client read from its own cookie.
+ * The app proxy does not forward that cookie to the app server.
+ */
+export function affiliateReferralFromClient(body: unknown): AffiliateReferralHint | null {
+  const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const username = normalizeCreatorUsername(String(record.affiliateRef || ""));
+  if (!username) return null;
+  const refAt = Number(record.affiliateRefAt);
+  return {
+    username,
+    channel: record.affiliateChannel === "ad" ? "ad" : "organic",
+    refAtSec: Number.isFinite(refAt) && refAt > 0 ? Math.round(refAt) : null,
+  };
+}

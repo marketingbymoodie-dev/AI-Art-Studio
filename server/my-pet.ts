@@ -11,6 +11,7 @@
  * print file from the stored edited artwork.
  */
 import { createHash, randomUUID } from "crypto";
+import type { AffiliateReferralHint } from "./creator-affiliate";
 import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { readPublishColorTicks } from "@shared/cataloguePublish";
 import { catalogueShopDomain, STAGING_CATALOGUE_SHOP } from "@shared/operatorCatalogue";
@@ -569,6 +570,8 @@ export async function generateMyPetRender(args: {
   clientIp: string;
   colorName: string | null;
   sizeId: string | null;
+  /** Referring creator, read by the storefront from its own cookie. */
+  affiliate?: AffiliateReferralHint | null;
 }): Promise<MyPetGenerateResult> {
   const [photo] = await db.select().from(myPetPetPhotos).where(eq(myPetPetPhotos.id, args.photoId));
   if (!photo || photo.shopDomain !== args.shop || photo.deviceKey !== args.deviceKey) {
@@ -915,6 +918,24 @@ export async function generateMyPetRender(args: {
     replicatePredictionUrl: result.providerRequestUrl,
   });
 
+  if (args.affiliate?.username) {
+    const hint = args.affiliate;
+    try {
+      const { recordAffiliateReferralEvent } = await import("./creator-affiliate-events");
+      await recordAffiliateReferralEvent({
+        shop: args.shop,
+        username: hint.username,
+        kind: "generation",
+        channel: hint.channel,
+        refAtSec: hint.refAtSec,
+        generationJobId: jobId,
+        productTypeId: productType.id,
+      });
+    } catch (err) {
+      console.warn("[my-pet] referral generation not recorded:", (err as Error)?.message);
+    }
+  }
+
   // STAGING-95 bug — the pre-composite map `previewUrlsByColor` is built
   // ~150 lines above (and the `[my-pet] generate pre-compose ... ok=N`
   // log confirms the compositions succeed server-side), but this final
@@ -1035,6 +1056,7 @@ async function completeGenerationRun(runId: string, args: {
   clientIp: string;
   colorName: string | null;
   sizeId: string | null;
+  affiliate?: AffiliateReferralHint | null;
 }): Promise<void> {
   try {
     const result = await generateMyPetRender(args);
@@ -1069,6 +1091,7 @@ export async function startMyPetGeneration(args: {
   clientIp: string;
   colorName: string | null;
   sizeId: string | null;
+  affiliate?: AffiliateReferralHint | null;
 }): Promise<MyPetGenerationView> {
   const runId = isMyPetRunId(args.runId) ? args.runId : randomUUID();
   const existing = await loadGenerationRun(runId);
@@ -1143,6 +1166,7 @@ export async function startMyPetGeneration(args: {
     clientIp: args.clientIp,
     colorName: args.colorName,
     sizeId: args.sizeId,
+    affiliate: args.affiliate,
   });
   return { pending: true, jobId: runId };
 }
