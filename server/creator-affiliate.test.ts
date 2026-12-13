@@ -5,14 +5,43 @@ import {
   isPetposterousAffiliateShop,
 } from "./creator-affiliate";
 
+const stagingOff = { RAILWAY_ENVIRONMENT_NAME: "staging" };
+const stagingOn = {
+  RAILWAY_ENVIRONMENT_NAME: "staging",
+  CREATOR_AFFILIATE_TEST_SHOPS: "petstage.myshopify.com",
+};
+const productionWithList = {
+  RAILWAY_ENVIRONMENT_NAME: "production",
+  CREATOR_AFFILIATE_TEST_SHOPS: "petstage.myshopify.com",
+  NODE_ENV: "production",
+};
+
 describe("Petposterous affiliate shop", () => {
-  it("accepts Petposterous and the Pet Stage demo store", () => {
-    expect(isPetposterousAffiliateShop("h7epay-gh.myshopify.com")).toBe(true);
-    expect(isPetposterousAffiliateShop("https://h7epay-gh.myshopify.com/")).toBe(true);
-    expect(isPetposterousAffiliateShop("h7epay-gh")).toBe(true);
-    expect(isPetposterousAffiliateShop("petstage.myshopify.com")).toBe(true);
-    expect(isPetposterousAffiliateShop("https://petstage.myshopify.com/")).toBe(true);
-    expect(isPetposterousAffiliateShop("whi6jd-nv.myshopify.com")).toBe(false);
+  it("always accepts the real Petposterous shop", () => {
+    expect(isPetposterousAffiliateShop("h7epay-gh.myshopify.com", stagingOff)).toBe(true);
+    expect(isPetposterousAffiliateShop("https://h7epay-gh.myshopify.com/", stagingOff)).toBe(true);
+    expect(isPetposterousAffiliateShop("h7epay-gh", productionWithList)).toBe(true);
+  });
+
+  it("credits Pet Stage only from the staging test allowlist", () => {
+    expect(isPetposterousAffiliateShop("petstage.myshopify.com", stagingOff)).toBe(false);
+    expect(isPetposterousAffiliateShop("petstage.myshopify.com", stagingOn)).toBe(true);
+    expect(isPetposterousAffiliateShop("https://petstage.myshopify.com/", stagingOn)).toBe(true);
+    expect(isPetposterousAffiliateShop("petstage", stagingOn)).toBe(true);
+  });
+
+  it("ignores the test allowlist on production", () => {
+    expect(isPetposterousAffiliateShop("petstage.myshopify.com", productionWithList)).toBe(false);
+    expect(isPetposterousAffiliateShop("https://petstage.myshopify.com/", productionWithList)).toBe(false);
+    expect(isPetposterousAffiliateShop("h7epay-gh.myshopify.com", productionWithList)).toBe(true);
+    expect(isPetposterousAffiliateShop("petstage.myshopify.com", {
+      NODE_ENV: "production",
+      CREATOR_AFFILIATE_TEST_SHOPS: "petstage.myshopify.com",
+    })).toBe(false);
+  });
+
+  it("does not credit any other shop", () => {
+    expect(isPetposterousAffiliateShop("whi6jd-nv.myshopify.com", stagingOn)).toBe(false);
   });
 });
 
