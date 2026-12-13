@@ -9071,6 +9071,8 @@ ${orientationExtra}
         creatorUsername: rawCreatorUsername,
         creatorId: rawCreatorId,
         creatorSessionId: rawCreatorSessionId,
+        affiliateRef: rawAffiliateRef,
+        affiliateChannel: rawAffiliateChannel,
         decorBackgroundFill: decorBackgroundFillSf,
       } = req.body;
       console.log(P, reqId, "start", { shop, sessionId: sessionId?.substring(0, 8), customerId, productTypeId, contentType: req.headers["content-type"] });
@@ -10185,6 +10187,22 @@ ${orientationExtra}
                 console.warn("[Storefront Generate] creator gen cost failed:", e?.message || e),
               );
           } else {
+            if (rawAffiliateRef) {
+              void import("./creator-affiliate-events")
+                .then(({ recordAffiliateReferralEvent }) =>
+                  recordAffiliateReferralEvent({
+                    shop,
+                    username: String(rawAffiliateRef),
+                    kind: "generation",
+                    channel: rawAffiliateChannel === "ad" ? "ad" : "organic",
+                    generationJobId: jobId,
+                    productTypeId: productTypeId ? Number(productTypeId) || null : null,
+                  }),
+                )
+                .catch((e: any) =>
+                  console.warn("[Storefront Generate] affiliate gen event failed:", e?.message || e),
+                );
+            }
             await finalizeGenerationBilling({
               installation,
               billingMode: workerBillingMode,
@@ -25586,6 +25604,35 @@ ${orientationExtra}
     (req as any).proxyShop = normalizeMyshopifyShopDomain(query.shop ?? "");
     next();
   }
+
+  app.post("/api/proxy/creator-ref/event", proxyAuth, async (req: Request, res: Response) => {
+    const shop = (req as any).proxyShop as string;
+    if (!shop) return res.status(400).json({ error: "shop required" });
+    const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+    const kind = body.kind === "atc" ? "atc" : body.kind === "visit" ? "visit" : "";
+    if (!kind) return res.status(400).json({ error: "kind must be visit or atc" });
+    try {
+      const { checkCreatorRateLimit, clientIpFromReq } = await import("./creator-rate-limit");
+      const rl = checkCreatorRateLimit({
+        key: `affiliate-ref:${clientIpFromReq(req)}`,
+        limit: 120,
+        windowMs: 60 * 60 * 1000,
+      });
+      if (!rl.ok) return res.status(429).json({ error: "Rate limited." });
+      const { recordAffiliateReferralEvent } = await import("./creator-affiliate-events");
+      const ok = await recordAffiliateReferralEvent({
+        shop,
+        username: String(body.username || ""),
+        kind,
+        channel: body.channel === "ad" ? "ad" : "organic",
+        sessionId: body.sessionId ? String(body.sessionId) : null,
+      });
+      res.json({ ok });
+    } catch (e: any) {
+      console.warn("[creator-ref] event failed:", e?.message || e);
+      res.status(200).json({ ok: false });
+    }
+  });
 
   app.post("/api/proxy/atc-telemetry", proxyAuth, (req: Request, res: Response) => {
     const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};

@@ -1,0 +1,54 @@
+/**
+ * Petposterous referral activity. Visits, generations, and add-to-carts that
+ * carry the referral cookie are stored on the same creator_events rows the
+ * monthly report counts. Mini-store events keep their own writer.
+ */
+import { lookupCreatorByUsername } from "./creator-host";
+import { isPetposterousAffiliateShop, type AffiliateChannel } from "./creator-affiliate";
+import { recordCreatorEvent, upsertCreatorSession } from "./creator-analytics";
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export async function recordAffiliateReferralEvent(params: {
+  shop: string;
+  username: string;
+  kind: "visit" | "atc" | "generation";
+  channel?: AffiliateChannel | null;
+  sessionId?: string | null;
+  generationJobId?: string | null;
+  productTypeId?: number | null;
+}): Promise<boolean> {
+  if (!isPetposterousAffiliateShop(params.shop)) return false;
+  const creator = await lookupCreatorByUsername(params.username);
+  if (!creator) return false;
+
+  const channel = params.channel === "ad" ? "ad" : "organic";
+  const sessionId =
+    params.sessionId && UUID_RE.test(params.sessionId) ? params.sessionId : null;
+
+  if (params.kind === "visit") {
+    const session = await upsertCreatorSession({
+      creatorId: creator.id,
+      sessionId,
+    });
+    if (!session.created) return true;
+    await recordCreatorEvent({
+      creatorId: creator.id,
+      sessionId: session.sessionId,
+      eventType: "page_view",
+      metadata: { source: "petposterous-ref", channel },
+    });
+    return true;
+  }
+
+  await recordCreatorEvent({
+    creatorId: creator.id,
+    sessionId,
+    eventType: params.kind === "generation" ? "generation" : "atc",
+    generationJobId: params.generationJobId || null,
+    productTypeId: params.productTypeId ?? null,
+    metadata: { source: "petposterous-ref", channel },
+  });
+  return true;
+}
