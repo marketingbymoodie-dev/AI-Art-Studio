@@ -256,6 +256,8 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "creators",               column: "socials",                    type: "JSONB" },
   { table: "creator_style_assignments", column: "sort_order",              type: "INTEGER NOT NULL DEFAULT 0" },
   { table: "creators",                  column: "previous_username",       type: "TEXT" },
+  { table: "creators",                  column: "discount_code",           type: "TEXT" },
+  { table: "creators",                  column: "discount_shopify_ids",    type: "JSONB" },
   { table: "help_articles",             column: "demo_url",                type: "TEXT" },
   { table: "shipping_store_settings",   column: "pinned_fx_currency",      type: "TEXT" },
   { table: "shipping_store_settings",   column: "free_shipping_enabled",   type: "BOOLEAN NOT NULL DEFAULT FALSE" },
@@ -1508,6 +1510,8 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
         "share_basis" text NOT NULL DEFAULT 'net_contribution',
         "revenue_share_creator_pct" integer NOT NULL DEFAULT 100,
         "revenue_share_aas_pct" integer NOT NULL DEFAULT 0,
+        "discount_code" text,
+        "discount_shopify_ids" jsonb,
         "agreement_status" text,
         "agreement_start_at" timestamp,
         "agreement_end_at" timestamp,
@@ -3178,6 +3182,12 @@ const INDEX_MIGRATIONS: { name: string; sql: string }[] = [
   {
     name: "creators_email_idx",
     sql: `CREATE INDEX IF NOT EXISTS "creators_email_idx" ON "creators" ("email")`,
+  },
+  {
+    name: "creators_discount_code_uidx",
+    sql: `CREATE UNIQUE INDEX IF NOT EXISTS "creators_discount_code_uidx"
+      ON "creators" ("discount_code")
+      WHERE "discount_code" IS NOT NULL`,
   },
   {
     name: "creator_applications_status_idx",

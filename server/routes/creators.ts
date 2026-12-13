@@ -99,6 +99,7 @@ import {
   utcDayKey,
 } from "../creator-analytics";
 import { checkCreatorRateLimit, clientIpFromReq } from "../creator-rate-limit";
+import { ensureCreatorDiscountCodes } from "../creator-discounts";
 import {
   applyCreatorBetaAction,
   getCreatorPayoutSummary,
@@ -782,12 +783,24 @@ export function registerCreatorMarketplaceRoutes(
       .where(sql`${creatorDailyStats.day} >= ${sinceDay}`)
       .groupBy(creatorDailyStats.creatorId);
     const byId = new Map(money.map((m) => [m.creatorId, m]));
+    const codes = await ensureCreatorDiscountCodes(
+      rows.map((c) => ({
+        id: c.id,
+        username: c.username,
+        discountCode: c.discountCode,
+        discountShopifyIds: c.discountShopifyIds,
+      })),
+    ).catch((e: any) => {
+      console.warn("[platform creators] discount codes:", e?.message || e);
+      return new Map<string, string | null>();
+    });
 
     res.json({
       creators: rows.map((c) => {
         const m = byId.get(c.id);
         return {
           ...sanitizeCreatorForAdmin(c),
+          discountCode: codes.get(c.id) ?? c.discountCode ?? null,
           stats30d: {
             visitors: m?.visitors ?? 0,
             generations: m?.generations ?? 0,

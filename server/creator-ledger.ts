@@ -30,10 +30,13 @@ import {
 import { normalizeShopifyOrderLine } from "./flat-order-fulfillment";
 import { storage } from "./storage";
 import {
+  affiliateCreatorFromSignals,
   creatorForAffiliateLine,
   creatorUsernameFromNoteAttributes,
+  discountCodesFromOrder,
   isPetposterousAffiliateShop,
 } from "./creator-affiliate";
+import { lookupCreatorByDiscountCode } from "./creator-discounts";
 import { lookupCreatorByUsername } from "./creator-host";
 function dollarsToCents(v: unknown): number {
   const n = Number(v);
@@ -311,11 +314,19 @@ export async function recordCreatorOrdersFromPaidWebhook(
 
   let orderCreator: { creatorId: string; sessionId: string | null } | null = null;
   let affiliateRef: string | null = null;
+  let affiliateSource: "code" | "link" | null = null;
   if (affiliateShop) {
-    affiliateRef = creatorUsernameFromNoteAttributes(order);
-    if (affiliateRef) {
-      const row = await lookupCreatorByUsername(affiliateRef);
-      if (row) orderCreator = { creatorId: row.id, sessionId: null };
+    const noteUsername = creatorUsernameFromNoteAttributes(order);
+    const noteCreator = noteUsername ? await lookupCreatorByUsername(noteUsername) : null;
+    const codeCreator = await lookupCreatorByDiscountCode(discountCodesFromOrder(order));
+    const picked = affiliateCreatorFromSignals(
+      codeCreator ? { creatorId: codeCreator.id, username: codeCreator.username } : null,
+      noteCreator ? { creatorId: noteCreator.id, username: noteCreator.username } : null,
+    );
+    if (picked) {
+      orderCreator = { creatorId: picked.creator.creatorId, sessionId: null };
+      affiliateRef = picked.creator.username;
+      affiliateSource = picked.source;
     }
   }
 
@@ -487,7 +498,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
       jobIds,
       recordedAt: new Date().toISOString(),
       ...(affiliateShop && orderCreator?.creatorId === creatorId && affiliateRef
-        ? { affiliateRef }
+        ? { affiliateRef, affiliateSource }
         : {}),
     };
 

@@ -83,3 +83,80 @@ export function creatorUsernameFromNoteAttributes(order: any): string | null {
 export function creatorForAffiliateLine<T>(lineCreator: T | null, orderCreator: T | null): T | null {
   return lineCreator || orderCreator;
 }
+
+/**
+ * Shops where this process may create Shopify discount codes.
+ * Staging creates them only on CREATOR_AFFILIATE_TEST_SHOPS, so a staging
+ * boot cannot mint codes on the live Petposterous store. Production would
+ * mint them on the real shop; this build is not deployed there.
+ */
+export function affiliateDiscountShops(env: AffiliateShopEnv = process.env): string[] {
+  const name = String(env.RAILWAY_ENVIRONMENT_NAME || "").trim().toLowerCase();
+  const production =
+    name === "production" ||
+    (!name && String(env.NODE_ENV || "").trim().toLowerCase() === "production");
+  if (production) return [PETPOSTEROUS_AFFILIATE_SHOP];
+  return creatorAffiliateTestShops(env);
+}
+
+/** 10% off, so the code is a real checkout discount and shows on the order. */
+export const CREATOR_AFFILIATE_CODE_DISCOUNT_RATE = 0.1;
+
+export function normalizeDiscountCode(raw: unknown): string {
+  const s = String(raw ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, "");
+  if (s.length < 4 || s.length > 64) return "";
+  return s;
+}
+
+/** Codes the customer actually entered. Automatic discount titles are ignored. */
+export function discountCodesFromOrder(order: any): string[] {
+  const found: string[] = [];
+  const push = (raw: unknown) => {
+    const code = normalizeDiscountCode(raw);
+    if (code && !found.includes(code)) found.push(code);
+  };
+  for (const list of [order?.discount_codes, order?.discountCodes]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) push(typeof item === "string" ? item : item?.code);
+  }
+  for (const list of [order?.discount_applications, order?.discountApplications]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) push(item?.code);
+  }
+  return found;
+}
+
+/** A mapped discount code beats the referral cookie. A line creator still wins later. */
+export function affiliateCreatorFromSignals<T>(
+  codeCreator: T | null,
+  noteCreator: T | null,
+): { creator: T; source: "code" | "link" } | null {
+  if (codeCreator) return { creator: codeCreator, source: "code" };
+  if (noteCreator) return { creator: noteCreator, source: "link" };
+  return null;
+}
+
+const CODE_SUFFIX_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function formatCreatorDiscountCode(username: string, suffix: string): string {
+  const base = String(username || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 20);
+  const tail = String(suffix || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+  if (!base || tail.length < 4) return "";
+  return normalizeDiscountCode(`${base}-${tail}`);
+}
+
+export function randomDiscountSuffix(bytes = new Uint8Array(6)): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += CODE_SUFFIX_ALPHABET[bytes[i] % CODE_SUFFIX_ALPHABET.length];
+  }
+  return out;
+}
