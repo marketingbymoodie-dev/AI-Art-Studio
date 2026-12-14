@@ -46,6 +46,8 @@ import {
   type CreatorPayoutMethod,
 } from "@shared/creatorMarketplace";
 import { designsForOrderLines } from "../creator-order-design-load";
+import { trafficGaugesByCreator } from "../creator-traffic-floor-alert";
+import { referredTrafficFloor } from "../creator-traffic-floor";
 import { requirePlatformAdmin } from "../platformAdmin";
 import {
   getAiGenerationCostUsd,
@@ -792,6 +794,10 @@ export function registerCreatorMarketplaceRoutes(
       .where(sql`${creatorDailyStats.day} >= ${sinceDay}`)
       .groupBy(creatorDailyStats.creatorId);
     const byId = new Map(money.map((m) => [m.creatorId, m]));
+    const gauges = await trafficGaugesByCreator().catch((e: any) => {
+      console.warn("[platform creators] traffic floor:", e?.message || e);
+      return new Map();
+    });
     const codes = await ensureCreatorDiscountCodes(
       rows.map((c) => ({
         id: c.id,
@@ -818,6 +824,12 @@ export function registerCreatorMarketplaceRoutes(
             grossCents: m?.grossCents ?? 0,
             productProfitCents: m?.productProfitCents ?? 0,
             netContributionCents: m?.netContributionCents ?? 0,
+          },
+          trafficGauge: gauges.get(c.id) || {
+            generations: 0,
+            orders: 0,
+            floor: referredTrafficFloor(0),
+            warning: false,
           },
         };
       }),

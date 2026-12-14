@@ -259,6 +259,7 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "creators",                  column: "revenue_share_creator_pct_ad", type: "INTEGER" },
   { table: "creators",                  column: "discount_code",           type: "TEXT" },
   { table: "creator_orders",            column: "channel",                 type: "TEXT NOT NULL DEFAULT 'organic'" },
+  { table: "creators",                  column: "traffic_floor_alert_open", type: "BOOLEAN NOT NULL DEFAULT FALSE" },
   { table: "creator_order_lines",       column: "design_title",            type: "TEXT" },
   { table: "creator_order_lines",       column: "mockup_url",              type: "TEXT" },
   { table: "creator_order_lines",       column: "my_pet_render_id",        type: "TEXT" },

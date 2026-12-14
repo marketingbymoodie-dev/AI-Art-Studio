@@ -600,6 +600,12 @@ export async function recordCreatorOrdersFromPaidWebhook(
         })),
       );
       ordersUpserted++;
+      try {
+        const { relaxTrafficFloor } = await import("./creator-traffic-floor-alert");
+        await relaxTrafficFloor(creatorId);
+      } catch (err) {
+        console.warn("[creator-ledger] traffic floor relax failed:", (err as Error)?.message);
+      }
     }
   }
 

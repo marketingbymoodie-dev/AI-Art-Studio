@@ -2550,6 +2550,8 @@ export const creators = pgTable(
     monthlyGenerationAllowance: integer("monthly_generation_allowance").notNull().default(250),
     generationMonth: text("generation_month"),
     monthlyGenerationsUsed: integer("monthly_generations_used").notNull().default(0),
+    /** Admin alert already sent for the current over-floor episode. */
+    trafficFloorAlertOpen: boolean("traffic_floor_alert_open").notNull().default(false),
     overageCap: integer("overage_cap").notNull().default(0),
     shareBasis: text("share_basis").notNull().default("net_contribution"),
     revenueShareCreatorPct: integer("revenue_share_creator_pct").notNull().default(100),

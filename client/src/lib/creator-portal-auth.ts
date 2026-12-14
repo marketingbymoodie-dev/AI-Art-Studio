@@ -13,10 +13,6 @@ export type CreatorPortalProfile = {
   socialPlatform?: string | null;
   socialUsername?: string | null;
   socials?: Array<{ platform: string; username: string; url?: string | null }>;
-  freeGensPerCustomer: number;
-  monthlyGenerationAllowance: number;
-  monthlyGenerationsUsed: number;
-  generationMonth: string | null;
   shareBasis: string;
   revenueShareCreatorPct: number;
   betaStartAt: string | null;

@@ -60,6 +60,11 @@ export async function recordAffiliateReferralEvent(params: {
     await rollupCreatorDailyStats({ day: utcDayKey(), creatorId: creator.id }).catch((err) => {
       console.warn("[creator-affiliate] generation rollup failed:", (err as Error)?.message);
     });
+    await import("./creator-traffic-floor-alert")
+      .then(({ noteReferredGenerationFloor }) => noteReferredGenerationFloor(creator.id))
+      .catch((err) => {
+        console.warn("[creator-affiliate] traffic floor check failed:", (err as Error)?.message);
+      });
   }
   return true;
 }

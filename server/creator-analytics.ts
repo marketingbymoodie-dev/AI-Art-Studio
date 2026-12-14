@@ -330,6 +330,11 @@ export async function runCreatorDailyStatsRollup(opts?: {
   const y = await rollupCreatorDailyStats({ day: yesterday });
   const t = await rollupCreatorDailyStats({ day: today });
   lastRollupAt = now;
+  await import("./creator-traffic-floor-alert")
+    .then(({ rearmOpenTrafficFloors }) => rearmOpenTrafficFloors())
+    .catch((err) => {
+      console.warn("[Creator Daily Stats] traffic floor rearm failed:", (err as Error)?.message);
+    });
   return {
     day: today,
     creatorsUpdated: y.creatorsUpdated + t.creatorsUpdated,

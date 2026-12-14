@@ -154,6 +154,12 @@ export default function PlatformCreatorsPage() {
       revenueShareCreatorPct?: number;
       shareBasis?: string;
       discountCode?: string | null;
+      trafficGauge?: {
+        generations: number;
+        orders: number;
+        floor: number;
+        warning: boolean;
+      };
       stats30d?: {
         visitors: number;
         generations: number;
@@ -162,6 +168,12 @@ export default function PlatformCreatorsPage() {
         grossCents: number;
         productProfitCents: number;
         netContributionCents: number;
+      };
+      trafficGauge?: {
+        generations: number;
+        orders: number;
+        floor: number;
+        warning: boolean;
       };
     }>;
   }>({
@@ -715,9 +727,16 @@ export default function PlatformCreatorsPage() {
                       <TableCell>{c.stats30d?.visitors ?? 0}</TableCell>
                       <TableCell>
                         {c.stats30d?.generations ?? 0}
-                        <span className="text-xs text-muted-foreground">
+                        <span
+                          className={
+                            c.trafficGauge?.warning
+                              ? "text-xs font-medium text-amber-700"
+                              : "text-xs text-muted-foreground"
+                          }
+                          title="Referred generations versus the 30-day floor (25 + orders × 20). Warning only."
+                        >
                           {" "}
-                          ({c.monthlyGenerationsUsed}/{c.monthlyGenerationAllowance})
+                          ({c.trafficGauge?.generations ?? 0}/{c.trafficGauge?.floor ?? 25})
                         </span>
                       </TableCell>
                       <TableCell>{c.stats30d?.atcCount ?? 0}</TableCell>

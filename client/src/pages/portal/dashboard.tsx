@@ -34,8 +34,7 @@ import { SupportInbox } from "@/components/support/SupportInbox";
 import { HowToLibrary } from "@/components/support/HowToLibrary";
 import { creatorPublicName } from "@shared/creatorMarketplace";
 import { StudioNewsletterSignup } from "@/components/studio-newsletter-signup";
-import { Info, Loader2 } from "lucide-react";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Loader2 } from "lucide-react";
 
 type StatsPayload = {
   days: Array<{
@@ -413,37 +412,6 @@ export default function CreatorPortalDashboardPage() {
                   hint="Product profit minus AI cost — not a payout"
                 />
               </div>
-              <p className="mt-3 flex flex-wrap items-center gap-1.5 text-sm text-stone-500">
-                <span>
-                  Month quota: {creator.monthlyGenerationsUsed}/{creator.monthlyGenerationAllowance} used
-                  {creator.generationMonth ? ` · ${creator.generationMonth}` : ""}
-                </span>
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <button
-                      type="button"
-                      className="inline-flex rounded-full text-stone-400 hover:text-stone-700"
-                      aria-label="What month quota means"
-                    >
-                      <Info className="h-4 w-4" />
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent align="start" className="max-w-sm text-sm leading-relaxed">
-                    <p>
-                      {creator.monthlyGenerationsUsed} of {creator.monthlyGenerationAllowance} included
-                      generations used this calendar month
-                      {creator.generationMonth ? ` (${creator.generationMonth})` : ""}.
-                    </p>
-                    <p className="mt-2">
-                      This is this shop&apos;s monthly generation budget, not the selected range
-                      above. When it hits the cap, storefront generations pause until next month.
-                    </p>
-                    <p className="mt-2">
-                      Paid generation packs do not consume your monthly quota.
-                    </p>
-                  </PopoverContent>
-                </Popover>
-              </p>
             </section>
 
             <section>
