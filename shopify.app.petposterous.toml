@@ -56,6 +56,16 @@ prefix = "apps"
 subpath = "appai"
 url = "https://appai-pod-production.up.railway.app/api/proxy"
 
+# Storefront requests that are not the app proxy. The proxy itself stays on the shop domain.
+[network_access]
+allowed_sources = [
+  "https://appai-pod-production.up.railway.app",
+  "https://images.printify.com",
+  "https://replicate.delivery",
+  "https://*.replicate.delivery",
+  "https://sflcdeqwxltsepmllzzu.supabase.co",
+]
+
 [auth]
 redirect_urls = [
   "https://appai-pod-production.up.railway.app/auth/callback",
