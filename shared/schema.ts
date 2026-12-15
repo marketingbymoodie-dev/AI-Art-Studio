@@ -2554,6 +2554,10 @@ export const creators = pgTable(
     trafficFloorAlertOpen: boolean("traffic_floor_alert_open").notNull().default(false),
     overageCap: integer("overage_cap").notNull().default(0),
     shareBasis: text("share_basis").notNull().default("net_contribution"),
+    /** revenue_share | flat_per_item. Existing rows stay revenue_share. */
+    payoutMode: text("payout_mode").notNull().default("revenue_share"),
+    /** USD cents per eligible garment. Used only when payoutMode is flat_per_item. */
+    flatPerItemCents: integer("flat_per_item_cents").notNull().default(500),
     revenueShareCreatorPct: integer("revenue_share_creator_pct").notNull().default(100),
     revenueShareAasPct: integer("revenue_share_aas_pct").notNull().default(0),
     /** Ad-channel creator share. Null uses revenueShareCreatorPct. */
@@ -2811,6 +2815,13 @@ export const creatorOrders = pgTable(
     creatorShareCents: integer("creator_share_cents").notNull().default(0),
     aasShareCents: integer("aas_share_cents").notNull().default(0),
     refundCents: integer("refund_cents").notNull().default(0),
+    /** Snapshot of the creator payout mode when the order was recorded. */
+    payoutMode: text("payout_mode").notNull().default("revenue_share"),
+    /** USD cents per eligible garment, snapshotted with the order. */
+    flatPerItemCents: integer("flat_per_item_cents").notNull().default(500),
+    /** Shirt/garment quantity. The generation-fee line is not included. */
+    eligibleItemQty: integer("eligible_item_qty").notNull().default(0),
+    refundedItemQty: integer("refunded_item_qty").notNull().default(0),
     status: text("status").notNull().default("paid"),
     payoutId: varchar("payout_id"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -2831,6 +2842,8 @@ export const creatorOrderLines = pgTable(
     productTypeId: integer("product_type_id"),
     generationJobId: varchar("generation_job_id"),
     quantity: integer("quantity").notNull().default(1),
+    /** False for the My Pet generation-fee line. */
+    payoutEligible: boolean("payout_eligible").notNull().default(true),
     unitRevenueCents: integer("unit_revenue_cents").notNull().default(0),
     unitCogsCents: integer("unit_cogs_cents").notNull().default(0),
     /** Cart property _design_id, e.g. "My Pet — Pen Ink". */

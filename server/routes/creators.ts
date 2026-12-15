@@ -35,6 +35,7 @@ import {
   mergeCreatorBranding,
   normalizeCreatorUsername,
   parseCreatorSocials,
+  referralFlatPayoutDefaults,
   sanitizeCreatorBio,
   sanitizeCreatorImageUrl,
   sanitizeCreatorShopName,
@@ -729,6 +730,10 @@ export function registerCreatorMarketplaceRoutes(
             freeGensPerCustomer: DEFAULT_CREATOR_FREE_GENS_PER_CUSTOMER,
             monthlyGenerationAllowance: DEFAULT_CREATOR_MONTHLY_GENERATION_ALLOWANCE,
             applicationId: appRow.id,
+            ...referralFlatPayoutDefaults({
+              applyTrack: appRow.applyTrack,
+              hasShopifyStore: appRow.hasShopifyStore,
+            }),
           })
           .returning();
 
@@ -793,6 +798,15 @@ export function registerCreatorMarketplaceRoutes(
       .from(creatorDailyStats)
       .where(sql`${creatorDailyStats.day} >= ${sinceDay}`)
       .groupBy(creatorDailyStats.creatorId);
+    const payoutRows = await db
+      .select({
+        creatorId: creatorOrders.creatorId,
+        payoutCents: sql<number>`coalesce(sum(${creatorOrders.creatorShareCents}), 0)::int`,
+      })
+      .from(creatorOrders)
+      .where(gte(creatorOrders.createdAt, since))
+      .groupBy(creatorOrders.creatorId);
+    const payoutById = new Map(payoutRows.map((row) => [row.creatorId, Number(row.payoutCents) || 0]));
     const byId = new Map(money.map((m) => [m.creatorId, m]));
     const gauges = await trafficGaugesByCreator().catch((e: any) => {
       console.warn("[platform creators] traffic floor:", e?.message || e);
@@ -824,6 +838,7 @@ export function registerCreatorMarketplaceRoutes(
             grossCents: m?.grossCents ?? 0,
             productProfitCents: m?.productProfitCents ?? 0,
             netContributionCents: m?.netContributionCents ?? 0,
+            payoutCents: payoutById.get(c.id) ?? 0,
           },
           trafficGauge: gauges.get(c.id) || {
             generations: 0,
@@ -2069,6 +2084,8 @@ export function registerCreatorMarketplaceRoutes(
         if (share.revenueShareCreatorPctAd !== undefined) {
           patch.revenueShareCreatorPctAd = share.revenueShareCreatorPctAd;
         }
+        if (share.payoutMode) patch.payoutMode = share.payoutMode;
+        if (share.flatPerItemCents != null) patch.flatPerItemCents = share.flatPerItemCents;
         if (body.betaStartAt !== undefined) {
           patch.betaStartAt = body.betaStartAt ? new Date(String(body.betaStartAt)) : null;
         }

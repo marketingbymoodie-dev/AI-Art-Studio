@@ -7,8 +7,13 @@ import {
   computeCreatorOrderPnl,
   computeTransactionFeeCents,
   CREATOR_SHARE_BASES,
+  DEFAULT_FLAT_PER_ITEM_CENTS,
+  isMyPetGenerationFeeLine,
+  parseCreatorPayoutMode,
+  type CreatorPayoutMode,
   type CreatorShareBasis,
 } from "@shared/creatorMarketplace";
+import { isPetposterousAffiliateShop } from "./creator-affiliate";
 import {
   catalogVariantCosts,
   creatorGenerationCosts,
@@ -297,6 +302,7 @@ type LineDraft = {
   designTitle: string | null;
   mockupUrl: string | null;
   myPetRenderId: string | null;
+  payoutEligible: boolean;
 };
 
 /**
@@ -402,6 +408,13 @@ export async function recordCreatorOrdersFromPaidWebhook(
     });
 
     const design = designFieldsFromLineProperties(props);
+    const payoutEligible = !isMyPetGenerationFeeLine({
+      quantity: qty,
+      sku: raw.sku,
+      title: raw.title,
+      name: raw.name,
+      properties: props,
+    });
     const draft: LineDraft = {
       shopifyLineId: raw.id != null ? String(raw.id) : null,
       productTypeId,
@@ -415,6 +428,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
       designTitle: design.designTitle,
       mockupUrl: design.mockupUrl,
       myPetRenderId: design.myPetRenderId,
+      payoutEligible,
     };
 
     const bucket = byCreator.get(creator.creatorId) || {
@@ -438,6 +452,8 @@ export async function recordCreatorOrdersFromPaidWebhook(
         revenueShareCreatorPct: creators.revenueShareCreatorPct,
         revenueShareAasPct: creators.revenueShareAasPct,
         revenueShareCreatorPctAd: creators.revenueShareCreatorPctAd,
+        payoutMode: creators.payoutMode,
+        flatPerItemCents: creators.flatPerItemCents,
       })
       .from(creators)
       .where(eq(creators.id, creatorId))
@@ -485,7 +501,13 @@ export async function recordCreatorOrdersFromPaidWebhook(
     }
 
     const [existing] = await db
-      .select({ id: creatorOrders.id, refundCents: creatorOrders.refundCents })
+      .select({
+        id: creatorOrders.id,
+        refundCents: creatorOrders.refundCents,
+        refundedItemQty: creatorOrders.refundedItemQty,
+        payoutMode: creatorOrders.payoutMode,
+        flatPerItemCents: creatorOrders.flatPerItemCents,
+      })
       .from(creatorOrders)
       .where(
         and(
@@ -496,6 +518,16 @@ export async function recordCreatorOrdersFromPaidWebhook(
       .limit(1);
 
     const refundCents = existing?.refundCents ?? 0;
+    const refundedItemQty = existing?.refundedItemQty ?? 0;
+    const payoutMode: CreatorPayoutMode = parseCreatorPayoutMode(creatorRow.payoutMode);
+    const flatPerItemCents = Math.max(
+      0,
+      Math.round(creatorRow.flatPerItemCents ?? DEFAULT_FLAT_PER_ITEM_CENTS),
+    );
+    const eligibleItemQty = bucket.lines.reduce(
+      (sum, line) => sum + (line.payoutEligible ? line.quantity : 0),
+      0,
+    );
     const orderChannel: AffiliateChannel =
       orderCreator?.creatorId === creatorId ? affiliateChannel : "organic";
     const pnl = computeCreatorOrderPnl({
@@ -512,6 +544,10 @@ export async function recordCreatorOrdersFromPaidWebhook(
         creatorRow.revenueShareCreatorPctAd,
       ),
       revenueShareAasPct: creatorRow.revenueShareAasPct,
+      payoutMode,
+      flatPerItemCents,
+      eligibleItemQty,
+      refundedItemQty,
     });
 
     const shippingCollectedCents = dollarsToCents(
@@ -550,6 +586,9 @@ export async function recordCreatorOrdersFromPaidWebhook(
           netContributionCents: pnl.netContributionCents,
           creatorShareCents: pnl.creatorShareCents,
           aasShareCents: pnl.aasShareCents,
+          payoutMode,
+          flatPerItemCents,
+          eligibleItemQty,
           status: refundCents > 0 ? "partially_refunded" : "paid",
           updatedAt: new Date(),
         })
@@ -578,6 +617,10 @@ export async function recordCreatorOrdersFromPaidWebhook(
           creatorShareCents: pnl.creatorShareCents,
           aasShareCents: pnl.aasShareCents,
           refundCents: 0,
+          payoutMode,
+          flatPerItemCents,
+          eligibleItemQty,
+          refundedItemQty: 0,
           status: "paid",
         })
         .returning({ id: creatorOrders.id });
@@ -597,6 +640,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
           designTitle: l.designTitle,
           mockupUrl: l.mockupUrl,
           myPetRenderId: l.myPetRenderId,
+          payoutEligible: l.payoutEligible,
         })),
       );
       ordersUpserted++;
@@ -643,17 +687,30 @@ async function findCreatorOrdersByShopifyId(orderId: string) {
   );
 }
 
+/**
+ * Platform shops keep the existing money clawback. Petposterous referral shops
+ * only claw back flat-per-item orders, by refunded garment quantity.
+ */
+async function creatorOrdersForRefund(shop: string, orderId: string) {
+  if (!isCreatorMarketplaceEnabled()) return [];
+  const platform = isPlatformShop(shop);
+  const affiliate = isPetposterousAffiliateShop(shop);
+  if (!platform && !affiliate) return [];
+  const rows = await findCreatorOrdersByShopifyId(orderId);
+  if (platform) return rows;
+  return rows.filter((row) => parseCreatorPayoutMode(row.payoutMode) === "flat_per_item");
+}
+
 /** Apply absolute refund total to an existing creator order (idempotent max). */
 export async function applyCreatorOrderRefund(params: {
   shop: string;
   orderId: string;
   refundCents: number;
+  additionalRefundedQty?: number;
 }): Promise<{ updated: number }> {
-  if (!isCreatorMarketplaceEnabled()) return { updated: 0 };
-  if (!isPlatformShop(params.shop)) return { updated: 0 };
-  const rows = await findCreatorOrdersByShopifyId(params.orderId);
+  const rows = await creatorOrdersForRefund(params.shop, params.orderId);
   if (rows.length === 0) return { updated: 0 };
-  return applyRefundToRows(rows, params.refundCents);
+  return applyRefundToRows(rows, params.refundCents, params.additionalRefundedQty || 0);
 }
 
 /** Add a refund event amount onto existing refund_cents. */
@@ -661,16 +718,16 @@ export async function addCreatorOrderRefund(params: {
   shop: string;
   orderId: string;
   additionalRefundCents: number;
+  additionalRefundedQty?: number;
 }): Promise<{ updated: number }> {
-  if (!isCreatorMarketplaceEnabled()) return { updated: 0 };
-  if (!isPlatformShop(params.shop)) return { updated: 0 };
-  const rows = await findCreatorOrdersByShopifyId(params.orderId);
+  const rows = await creatorOrdersForRefund(params.shop, params.orderId);
   if (rows.length === 0) return { updated: 0 };
   let updated = 0;
   for (const row of rows) {
     const r = await applyRefundToRows(
       [row],
       row.refundCents + Math.max(0, Math.round(params.additionalRefundCents || 0)),
+      params.additionalRefundedQty || 0,
     );
     updated += r.updated;
   }
@@ -680,10 +737,12 @@ export async function addCreatorOrderRefund(params: {
 async function applyRefundToRows(
   rows: Array<typeof creatorOrders.$inferSelect>,
   refundCentsIn: number,
+  additionalRefundedQty = 0,
 ): Promise<{ updated: number }> {
   // Treat inbound amount as absolute total refunded on the order (Shopify refunds
   // webhooks often send the refund event amount; callers pass cumulative when known).
   const inbound = Math.max(0, Math.round(refundCentsIn || 0));
+  const addedQty = Math.max(0, Math.round(additionalRefundedQty || 0));
   let updated = 0;
   for (const row of rows) {
     const [creatorRow] = await db
@@ -701,6 +760,11 @@ async function applyRefundToRows(
       row.grossCents,
       Math.max(row.refundCents, inbound),
     );
+    const payoutMode = parseCreatorPayoutMode(row.payoutMode);
+    const nextRefundedQty = Math.min(
+      Math.max(0, row.eligibleItemQty || 0),
+      Math.max(0, row.refundedItemQty || 0) + addedQty,
+    );
 
     const pnl = computeCreatorOrderPnl({
       grossCents: row.grossCents,
@@ -712,13 +776,22 @@ async function applyRefundToRows(
       shareBasis: parseShareBasis(creatorRow.shareBasis),
       revenueShareCreatorPct: creatorRow.revenueShareCreatorPct,
       revenueShareAasPct: creatorRow.revenueShareAasPct,
+      payoutMode,
+      flatPerItemCents: row.flatPerItemCents,
+      eligibleItemQty: row.eligibleItemQty,
+      refundedItemQty: nextRefundedQty,
     });
 
-    const fullyRefunded = nextRefund >= Math.max(0, row.grossCents - row.discountCents);
+    const chargeable = Math.max(0, row.grossCents - row.discountCents);
+    const fullyRefunded =
+      payoutMode === "flat_per_item" && row.eligibleItemQty > 0
+        ? nextRefundedQty >= row.eligibleItemQty
+        : nextRefund >= chargeable;
     await db
       .update(creatorOrders)
       .set({
         refundCents: nextRefund,
+        refundedItemQty: nextRefundedQty,
         productProfitCents: pnl.productProfitCents,
         netContributionCents: pnl.netContributionCents,
         creatorShareCents: pnl.creatorShareCents,
@@ -737,15 +810,17 @@ export async function applyCreatorOrderCancelled(params: {
   shop: string;
   orderId: string;
 }): Promise<{ updated: number }> {
-  if (!isCreatorMarketplaceEnabled()) return { updated: 0 };
-  if (!isPlatformShop(params.shop)) return { updated: 0 };
-  const matched = await findCreatorOrdersByShopifyId(params.orderId);
+  const matched = await creatorOrdersForRefund(params.shop, params.orderId);
   if (matched.length === 0) return { updated: 0 };
 
   let updated = 0;
   for (const row of matched) {
     const refundTarget = Math.max(0, row.grossCents - row.discountCents);
-    const r = await applyRefundToRows([row], refundTarget);
+    const r = await applyRefundToRows(
+      [row],
+      refundTarget,
+      Math.max(0, (row.eligibleItemQty || 0) - (row.refundedItemQty || 0)),
+    );
     if (r.updated > 0) {
       await db
         .update(creatorOrders)
