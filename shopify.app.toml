@@ -28,12 +28,19 @@ uri = "/shopify/webhooks/shop-redact"
 topics = [ "app/uninstalled" ]
 uri = "/shopify/webhooks/uninstall"
 
-# orders/paid carries protected customer data. Shopify delivers the payload
-# only after this app's Protected Customer Data access is approved, and the
-# shop reinstalls so the granted read_orders scope is on the token.
-[[webhooks.subscriptions]]
-topics = [ "orders/paid" ]
-uri = "/shopify/webhooks/orders-paid"
+# orders/paid is required to debit the credit ledger after a redeemed
+# Function discount. It carries protected customer data (email, address,
+# customer GID) so it cannot be declared here until the app is approved
+# for "Protected Customer Data" access in the Partners Dashboard.
+# Once approved, re-add:
+#
+# [[webhooks.subscriptions]]
+# topics = [ "orders/paid" ]
+# uri = "/shopify/webhooks/orders-paid"
+#
+# The handler in server/routes.ts is already live and idempotent, so the
+# moment the subscription is re-enabled, redemption debits + audit rows
+# resume automatically.
 #
 # Design product sale recording (My Orders stats dashboard) piggybacks on this
 # same orders/paid handler — see recordDesignProductSalesForOrder in
