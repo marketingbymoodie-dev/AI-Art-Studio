@@ -5,9 +5,11 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import {
   CREATOR_BETA_ACTIONS,
   CREATOR_PAYOUT_STATUSES,
+  CREATOR_PAYOUT_MODES,
   CREATOR_SHARE_BASES,
   DEFAULT_CREATOR_BETA_DAYS,
   type CreatorBetaAction,
+  type CreatorPayoutMode,
   type CreatorPayoutStatus,
   type CreatorShareBasis,
 } from "@shared/creatorMarketplace";
@@ -134,13 +136,35 @@ export function parseSharePatch(body: Record<string, unknown>): {
   revenueShareCreatorPct?: number;
   revenueShareAasPct?: number;
   revenueShareCreatorPctAd?: number | null;
+  payoutMode?: CreatorPayoutMode;
+  flatPerItemCents?: number;
 } {
   const out: {
     shareBasis?: CreatorShareBasis;
     revenueShareCreatorPct?: number;
     revenueShareAasPct?: number;
     revenueShareCreatorPctAd?: number | null;
+    payoutMode?: CreatorPayoutMode;
+    flatPerItemCents?: number;
   } = {};
+  if (body.payoutMode != null) {
+    const mode = String(body.payoutMode);
+    if ((CREATOR_PAYOUT_MODES as readonly string[]).includes(mode)) {
+      out.payoutMode = mode as CreatorPayoutMode;
+    }
+  }
+  const flatUsd = body.flatPerItemUsd ?? body.flatPerItemDollars;
+  if (flatUsd != null && flatUsd !== "") {
+    const dollars = Number(flatUsd);
+    if (Number.isFinite(dollars)) {
+      out.flatPerItemCents = Math.min(1_000_000, Math.max(0, Math.round(dollars * 100)));
+    }
+  } else if (body.flatPerItemCents != null && body.flatPerItemCents !== "") {
+    const cents = Number(body.flatPerItemCents);
+    if (Number.isFinite(cents)) {
+      out.flatPerItemCents = Math.min(1_000_000, Math.max(0, Math.round(cents)));
+    }
+  }
   if (body.shareBasis != null) {
     const b = String(body.shareBasis);
     if ((CREATOR_SHARE_BASES as readonly string[]).includes(b)) {

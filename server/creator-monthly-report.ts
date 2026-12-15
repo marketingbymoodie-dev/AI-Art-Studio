@@ -32,12 +32,13 @@ export type CreatorMonthRow = {
   netProfitCents: number;
   payoutCents: number;
   genCostCents: number;
+  payoutMode?: string;
 };
 
 export type CreatorMonthReport = {
   month: string;
   rows: CreatorMonthRow[];
-  totals: Omit<CreatorMonthRow, "rank" | "creatorId" | "username" | "displayName">;
+  totals: Omit<CreatorMonthRow, "rank" | "creatorId" | "username" | "displayName" | "payoutMode">;
 };
 
 export function previousUtcMonthKey(d = new Date()): string {
@@ -68,6 +69,14 @@ function money(cents: number): string {
   const n = (Number(cents) || 0) / 100;
   const sign = n < 0 ? "-" : "";
   return `${sign}$${Math.abs(n).toFixed(2)}`;
+}
+
+function payoutText(cents: number, payoutMode?: string): string {
+  if (payoutMode === "flat_per_item") {
+    const n = Math.abs((Number(cents) || 0) / 100);
+    return `US$${n.toFixed(2)}`;
+  }
+  return money(cents);
 }
 
 export async function buildCreatorMonthReport(month: string): Promise<CreatorMonthReport> {
@@ -146,6 +155,7 @@ export async function buildCreatorMonthReport(month: string): Promise<CreatorMon
       netProfitCents: Number(d?.netProfitCents) || 0,
       payoutCents: payoutMap.get(c.id) || 0,
       genCostCents: Number(d?.genCostCents) || 0,
+      payoutMode: c.payoutMode,
     };
   });
 
@@ -191,7 +201,7 @@ export function formatCreatorMonthReportText(report: CreatorMonthReport): string
   ];
   for (const r of report.rows) {
     lines.push(
-      `#${r.rank} ${r.displayName} (@${r.username}) — Sales ${money(r.salesCents)} · Profit ${money(r.productProfitCents)} · Net profit ${money(r.netProfitCents)} · Payout ${money(r.payoutCents)} · ${r.visitors} vis · ${r.generations} gens · ${r.atcCount} ATC · ${r.orders} orders`,
+      `#${r.rank} ${r.displayName} (@${r.username}) — Sales ${money(r.salesCents)} · Profit ${money(r.productProfitCents)} · Net profit ${money(r.netProfitCents)} · Payout ${payoutText(r.payoutCents, r.payoutMode)} · ${r.visitors} vis · ${r.generations} gens · ${r.atcCount} ATC · ${r.orders} orders`,
     );
   }
   return lines.join("\n");

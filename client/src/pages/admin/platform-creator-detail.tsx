@@ -76,6 +76,10 @@ function cents(n: number | null | undefined) {
   return `$${((n || 0) / 100).toFixed(2)}`;
 }
 
+function usd(n: number | null | undefined) {
+  return `US$${((n || 0) / 100).toFixed(2)}`;
+}
+
 export default function PlatformCreatorDetailDialog({
   creatorId,
   platformShopDomain,
@@ -100,6 +104,8 @@ export default function PlatformCreatorDetailDialog({
   const [profileImageUrl, setProfileImageUrl] = useState("");
   const [backgroundImageUrl, setBackgroundImageUrl] = useState("");
   const [shareBasis, setShareBasis] = useState("net_contribution");
+  const [payoutMode, setPayoutMode] = useState("revenue_share");
+  const [flatUsd, setFlatUsd] = useState("5.00");
   const [creatorPct, setCreatorPct] = useState("100");
   const [adPct, setAdPct] = useState("100");
   const [aasPct, setAasPct] = useState("0");
@@ -278,6 +284,8 @@ export default function PlatformCreatorDetailDialog({
     setCreatorStatus(c.status || "onboarding");
     setMerchantShop(c.shopDomain || "");
     setShareBasis(c.shareBasis || "net_contribution");
+    setPayoutMode(c.payoutMode || "revenue_share");
+    setFlatUsd((((c.flatPerItemCents ?? 500) as number) / 100).toFixed(2));
     setCreatorPct(String(c.revenueShareCreatorPct ?? 100));
     setAdPct(String(c.revenueShareCreatorPctAd ?? c.revenueShareCreatorPct ?? 100));
     setAasPct(String(c.revenueShareAasPct ?? 0));
@@ -419,6 +427,8 @@ export default function PlatformCreatorDetailDialog({
         profileImageUrl: profileImageUrl || null,
         backgroundImageUrl: backgroundImageUrl || null,
         shareBasis,
+        payoutMode,
+        flatPerItemUsd: Number(flatUsd),
         revenueShareCreatorPct: Number(creatorPct),
         revenueShareAasPct: Number(aasPct),
         revenueShareCreatorPctAd: Number(adPct),
@@ -889,6 +899,27 @@ export default function PlatformCreatorDetailDialog({
             <TabsContent value="partner" className="space-y-4 text-sm">
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
+                  <Label>Payout mode</Label>
+                  <Select value={payoutMode} onValueChange={setPayoutMode}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="revenue_share">Revenue share (%)</SelectItem>
+                      <SelectItem value="flat_per_item">Flat per item (USD)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {payoutMode === "flat_per_item" ? (
+                  <div className="space-y-1">
+                    <Label>USD per shirt</Label>
+                    <Input value={flatUsd} onChange={(e) => setFlatUsd(e.target.value)} />
+                    <p className="text-xs text-muted-foreground">
+                      Fixed US dollars per garment. The generation fee, shipping, and tax are not counted.
+                    </p>
+                  </div>
+                ) : null}
+                <div className="space-y-1">
                   <Label>Share basis</Label>
                   <Select value={shareBasis} onValueChange={setShareBasis}>
                     <SelectTrigger>
@@ -980,19 +1011,27 @@ export default function PlatformCreatorDetailDialog({
                 <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                   <div className="rounded border p-2">
                     <div className="text-muted-foreground">Earned share</div>
-                    <div className="font-semibold">{cents(summary.earnedShareCents)}</div>
+                    <div className="font-semibold">
+                      {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(summary.earnedShareCents)}
+                    </div>
                   </div>
                   <div className="rounded border p-2">
                     <div className="text-muted-foreground">Paid out</div>
-                    <div className="font-semibold">{cents(summary.paidOutCents)}</div>
+                    <div className="font-semibold">
+                      {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(summary.paidOutCents)}
+                    </div>
                   </div>
                   <div className="rounded border p-2">
                     <div className="text-muted-foreground">Pending</div>
-                    <div className="font-semibold">{cents(summary.pendingPayoutCents)}</div>
+                    <div className="font-semibold">
+                      {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(summary.pendingPayoutCents)}
+                    </div>
                   </div>
                   <div className="rounded border p-2">
                     <div className="text-muted-foreground">Outstanding</div>
-                    <div className="font-semibold">{cents(summary.outstandingCents)}</div>
+                    <div className="font-semibold">
+                      {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(summary.outstandingCents)}
+                    </div>
                   </div>
                 </div>
               ) : null}
@@ -1007,7 +1046,9 @@ export default function PlatformCreatorDetailDialog({
                       <TableHead>Design</TableHead>
                       <TableHead>Gross</TableHead>
                       <TableHead>Net</TableHead>
-                      <TableHead>Creator</TableHead>
+                      <TableHead>
+                        {data?.creator?.payoutMode === "flat_per_item" ? "Earning (USD)" : "Creator"}
+                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -1055,7 +1096,9 @@ export default function PlatformCreatorDetailDialog({
                           </TableCell>
                           <TableCell className="align-top">{cents(o.grossCents)}</TableCell>
                           <TableCell className="align-top">{cents(o.netContributionCents)}</TableCell>
-                          <TableCell className="align-top">{cents(o.creatorShareCents)}</TableCell>
+                          <TableCell className="align-top">
+                            {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(o.creatorShareCents)}
+                          </TableCell>
                         </TableRow>
                       ))
                     )}

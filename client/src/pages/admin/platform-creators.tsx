@@ -153,6 +153,8 @@ export default function PlatformCreatorsPage() {
       branding: Record<string, unknown> | null;
       revenueShareCreatorPct?: number;
       shareBasis?: string;
+      payoutMode?: string;
+      flatPerItemCents?: number;
       discountCode?: string | null;
       stats30d?: {
         visitors: number;
@@ -162,6 +164,7 @@ export default function PlatformCreatorsPage() {
         grossCents: number;
         productProfitCents: number;
         netContributionCents: number;
+        payoutCents?: number;
       };
     }>;
   }>({
@@ -723,10 +726,14 @@ export default function PlatformCreatorsPage() {
                       <TableCell>{c.stats30d?.atcCount ?? 0}</TableCell>
                       <TableCell>{c.stats30d?.orders ?? 0}</TableCell>
                       <TableCell>
-                        ${(((c.stats30d?.netContributionCents ?? 0) as number) / 100).toFixed(2)}
+                        {c.payoutMode === "flat_per_item"
+                          ? `US$${(((c.stats30d?.payoutCents ?? 0) as number) / 100).toFixed(2)}`
+                          : `$${(((c.stats30d?.netContributionCents ?? 0) as number) / 100).toFixed(2)}`}
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
-                        {c.revenueShareCreatorPct ?? 100}% / {c.shareBasis || "net"}
+                        {c.payoutMode === "flat_per_item"
+                          ? `US$${(((c.flatPerItemCents ?? 500) as number) / 100).toFixed(2)} / item`
+                          : `${c.revenueShareCreatorPct ?? 100}% / ${c.shareBasis || "net"}`}
                       </TableCell>
                       <TableCell className="text-right space-x-2">
                         <Button

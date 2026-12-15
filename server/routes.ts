@@ -14199,19 +14199,23 @@ ${orientationExtra}
         }).catch((err: any) => console.warn("[Shopify Refunds Create] clawback failed:", err?.message));
 
         // Creator ledger: accumulate refunded cents from this refund event.
+        // Flat-per-item credit reverses US$ per refunded garment, not per fee/shipping dollar.
+        const { refundedEligibleQty } = await import("@shared/creatorMarketplace");
         const refundCents = Array.isArray(body.transactions)
           ? body.transactions.reduce(
               (s: number, t: any) => s + Math.max(0, Math.round(Number(t.amount || 0) * 100)),
               0,
             )
           : Math.max(0, Math.round(Number(body.amount || 0) * 100));
-        if (refundCents > 0) {
+        const refundedQty = refundedEligibleQty(body.refund_line_items);
+        if (refundCents > 0 || refundedQty > 0) {
           void import("./creator-ledger")
             .then(({ addCreatorOrderRefund }) =>
               addCreatorOrderRefund({
                 shop,
                 orderId: String(orderId),
                 additionalRefundCents: refundCents,
+                additionalRefundedQty: refundedQty,
               }),
             )
             .then((r) => {
