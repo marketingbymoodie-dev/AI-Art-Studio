@@ -14207,7 +14207,7 @@ ${orientationExtra}
 
         // Creator ledger: accumulate refunded cents from this refund event.
         // Flat-per-item credit reverses US$ per refunded garment, not per fee/shipping dollar.
-        const { refundedEligibleQty } = await import("@shared/creatorMarketplace");
+        const { refundedEligibleQty, refundedLineQuantities } = await import("@shared/creatorMarketplace");
         const refundCents = Array.isArray(body.transactions)
           ? body.transactions.reduce(
               (s: number, t: any) => s + Math.max(0, Math.round(Number(t.amount || 0) * 100)),
@@ -14223,6 +14223,7 @@ ${orientationExtra}
                 orderId: String(orderId),
                 additionalRefundCents: refundCents,
                 additionalRefundedQty: refundedQty,
+                refundedLines: refundedLineQuantities(body.refund_line_items),
               }),
             )
             .then((r) => {

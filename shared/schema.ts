@@ -2852,6 +2852,8 @@ export const creatorOrderLines = pgTable(
     mockupUrl: text("mockup_url"),
     /** Cart property _appai_my_pet_render_id. */
     myPetRenderId: text("my_pet_render_id"),
+    /** Quantity refunded on this Shopify line. Order-level refunded_item_qty is the older total. */
+    refundedQty: integer("refunded_qty").notNull().default(0),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [index("creator_order_lines_order_idx").on(table.creatorOrderId)],

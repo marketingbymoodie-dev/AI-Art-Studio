@@ -182,6 +182,28 @@ export function eligiblePayoutQty(lines: PayoutLineSignal[]): number {
   return qty;
 }
 
+export type RefundedLineQty = { shopifyLineId: string; quantity: number };
+
+/** Per-line refund quantities from a refunds/create payload. Fee lines are included so the row can be matched; payout math still skips them. */
+export function refundedLineQuantities(
+  refundLineItems: Array<{
+    quantity?: number;
+    line_item_id?: number | string | null;
+    line_item?: { id?: number | string | null } | null;
+  }> | null | undefined,
+): RefundedLineQty[] {
+  if (!Array.isArray(refundLineItems)) return [];
+  const out: RefundedLineQty[] = [];
+  for (const item of refundLineItems) {
+    const n = Math.round(Number(item?.quantity) || 0);
+    if (n <= 0) continue;
+    const id = item?.line_item_id ?? item?.line_item?.id;
+    if (id == null || String(id).trim() === "") continue;
+    out.push({ shopifyLineId: String(id), quantity: n });
+  }
+  return out;
+}
+
 export function refundedEligibleQty(
   refundLineItems: Array<{ quantity?: number; line_item?: PayoutLineSignal | null }> | null | undefined,
 ): number {

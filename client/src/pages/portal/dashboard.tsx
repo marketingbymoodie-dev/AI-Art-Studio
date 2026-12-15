@@ -77,9 +77,11 @@ type OrdersPayload = {
     netContributionCents: number;
     creatorShareCents: number;
     refundCents: number;
+    refundedItemQty?: number;
     createdAt: string;
     lines: Array<{
       quantity: number;
+      refundedQty?: number;
       designTitle: string | null;
       mockupUrl: string | null;
     }>;
@@ -437,7 +439,12 @@ export default function CreatorPortalDashboardPage() {
                     <tbody>
                       {ordersQuery.data!.orders.map((o) => (
                         <tr key={o.id} className="border-b border-stone-50 last:border-0">
-                          <td className="px-3 py-2">{o.shopifyOrderName || o.id.slice(0, 8)}</td>
+                          <td className="px-3 py-2">
+                            <div>{o.shopifyOrderName || o.id.slice(0, 8)}</div>
+                            {(o.refundedItemQty || 0) > 0 ? (
+                              <div className="text-xs text-amber-700">Refunded {o.refundedItemQty}</div>
+                            ) : null}
+                          </td>
                           <td className="px-3 py-2">
                             {(o.lines || []).length === 0 ? (
                               <span className="text-stone-400">—</span>
@@ -455,6 +462,9 @@ export default function CreatorPortalDashboardPage() {
                                     <span>
                                       {line.designTitle || "Design not recorded"}
                                       {line.quantity > 1 ? ` × ${line.quantity}` : ""}
+                                      {(line.refundedQty || 0) > 0
+                                        ? ` · Refunded ${line.refundedQty}`
+                                        : ""}
                                     </span>
                                   </div>
                                 ))}

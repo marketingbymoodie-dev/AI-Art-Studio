@@ -185,9 +185,12 @@ export default function PlatformCreatorDetailDialog({
       creatorShareCents: number;
       aasShareCents: number;
       refundCents: number;
+      refundedItemQty: number;
+      eligibleItemQty: number;
       createdAt: string;
       lines: Array<{
         quantity: number;
+        refundedQty: number;
         unitRevenueCents: number;
         designTitle: string | null;
         mockupUrl: string | null;
@@ -1066,6 +1069,9 @@ export default function PlatformCreatorDetailDialog({
                             <div className="text-muted-foreground">
                               {new Date(o.createdAt).toLocaleDateString()}
                             </div>
+                            {(o.refundedItemQty || 0) > 0 ? (
+                              <div className="text-amber-700">Refunded {o.refundedItemQty}</div>
+                            ) : null}
                           </TableCell>
                           <TableCell className="align-top">
                             {(o.lines || []).length === 0 ? (
@@ -1088,6 +1094,12 @@ export default function PlatformCreatorDetailDialog({
                                         {line.designTitle || "Design not recorded"}
                                       </div>
                                       <div className="text-xs text-muted-foreground">Qty {line.quantity}</div>
+                                      {(line.refundedQty || 0) > 0 ? (
+                                        <div className="text-xs text-amber-700">
+                                          Refunded {line.refundedQty}
+                                          {line.refundedQty < line.quantity ? ` of ${line.quantity}` : ""}
+                                        </div>
+                                      ) : null}
                                     </div>
                                   </div>
                                 ))}

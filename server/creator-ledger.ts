@@ -10,6 +10,7 @@ import {
   DEFAULT_FLAT_PER_ITEM_CENTS,
   isMyPetGenerationFeeLine,
   parseCreatorPayoutMode,
+  type RefundedLineQty,
   type CreatorPayoutMode,
   type CreatorShareBasis,
 } from "@shared/creatorMarketplace";
@@ -32,7 +33,12 @@ import {
   getCreatorTransactionFeeConfig,
   isCreatorMarketplaceEnabled,
 } from "./creator-config";
-import { designFieldsFromLineProperties } from "./creator-order-design";
+import {
+  designFieldsForRecordedLine,
+  httpsUrlOrNull,
+  lineOwnsDesignMockup,
+} from "./creator-order-design";
+import { ensureValidOfflineAccessToken } from "./shopify-offline-token";
 import { normalizeShopifyOrderLine } from "./flat-order-fulfillment";
 import { storage } from "./storage";
 import {
@@ -305,6 +311,54 @@ type LineDraft = {
   payoutEligible: boolean;
 };
 
+async function fetchShopifyVariantImage(shop: string, variantId: string): Promise<string | null> {
+  try {
+    const domain = normalizeShop(shop);
+    if (!domain) return null;
+    const installation = await storage.getShopifyInstallationByShop(domain);
+    if (!installation) return null;
+    const token = await ensureValidOfflineAccessToken(installation);
+    if (!token.ok) return null;
+    const res = await fetch(`https://${domain}/admin/api/2025-10/graphql.json`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Shopify-Access-Token": token.accessToken,
+      },
+      body: JSON.stringify({
+        query:
+          "query($id: ID!) { productVariant(id: $id) { image { url } product { featuredImage { url } } } }",
+        variables: { id: `gid://shopify/ProductVariant/${variantId}` },
+      }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) return null;
+    const body = await res.json().catch(() => ({}));
+    const variant = body?.data?.productVariant;
+    return (
+      httpsUrlOrNull(variant?.image?.url) ||
+      httpsUrlOrNull(variant?.product?.featuredImage?.url)
+    );
+  } catch (err) {
+    console.warn("[creator-ledger] variant image:", (err as Error)?.message);
+    return null;
+  }
+}
+
+function shopifyVariantImageUrl(
+  shop: string,
+  variantId: string | null,
+  cache: Map<string, Promise<string | null>>,
+): Promise<string | null> {
+  const numeric = String(variantId || "").replace(/\D/g, "");
+  if (!numeric) return Promise.resolve(null);
+  const hit = cache.get(numeric);
+  if (hit) return hit;
+  const pending = fetchShopifyVariantImage(shop, numeric);
+  cache.set(numeric, pending);
+  return pending;
+}
+
 /**
  * Record creator order P&L from a paid Shopify order (idempotent per creator+order).
  * Only lines with creator attribution are included; typically platform-shop checkouts.
@@ -355,6 +409,7 @@ export async function recordCreatorOrdersFromPaidWebhook(
   }
 
   const feeCfg = await getCreatorTransactionFeeConfig();
+  const variantImages = new Map<string, Promise<string | null>>();
   const byCreator = new Map<
     string,
     { lines: LineDraft[]; sessionId: string | null }
@@ -407,7 +462,16 @@ export async function recordCreatorOrdersFromPaidWebhook(
       colorId,
     });
 
-    const design = designFieldsFromLineProperties(props);
+    const ownsDesign = lineOwnsDesignMockup(props);
+    const design = designFieldsForRecordedLine({
+      props,
+      title: raw.title,
+      name: raw.name,
+      variantTitle: raw.variant_title,
+      variantImageUrl: ownsDesign
+        ? null
+        : await shopifyVariantImageUrl(shop, line.variantId, variantImages),
+    });
     const payoutEligible = !isMyPetGenerationFeeLine({
       quantity: qty,
       sku: raw.sku,
@@ -567,8 +631,21 @@ export async function recordCreatorOrdersFromPaidWebhook(
         : { channel: orderChannel }),
     };
 
+    const keptRefundedQty = new Map<string, number>();
     let orderId = existing?.id;
     if (existing) {
+      const priorLines = await db
+        .select({
+          shopifyLineId: creatorOrderLines.shopifyLineId,
+          refundedQty: creatorOrderLines.refundedQty,
+        })
+        .from(creatorOrderLines)
+        .where(eq(creatorOrderLines.creatorOrderId, existing.id));
+      for (const prior of priorLines) {
+        if (prior.shopifyLineId && prior.refundedQty > 0) {
+          keptRefundedQty.set(prior.shopifyLineId, prior.refundedQty);
+        }
+      }
       await db
         .update(creatorOrders)
         .set({
@@ -641,6 +718,9 @@ export async function recordCreatorOrdersFromPaidWebhook(
           mockupUrl: l.mockupUrl,
           myPetRenderId: l.myPetRenderId,
           payoutEligible: l.payoutEligible,
+          refundedQty: l.shopifyLineId
+            ? Math.min(l.quantity, keptRefundedQty.get(l.shopifyLineId) || 0)
+            : 0,
         })),
       );
       ordersUpserted++;
@@ -714,11 +794,39 @@ export async function applyCreatorOrderRefund(params: {
 }
 
 /** Add a refund event amount onto existing refund_cents. */
+async function addRefundedQtyToLines(
+  creatorOrderId: string,
+  items: RefundedLineQty[],
+): Promise<void> {
+  if (items.length === 0) return;
+  const lines = await db
+    .select({
+      id: creatorOrderLines.id,
+      shopifyLineId: creatorOrderLines.shopifyLineId,
+      quantity: creatorOrderLines.quantity,
+      refundedQty: creatorOrderLines.refundedQty,
+    })
+    .from(creatorOrderLines)
+    .where(eq(creatorOrderLines.creatorOrderId, creatorOrderId));
+  for (const item of items) {
+    const line = lines.find((row) => row.shopifyLineId === item.shopifyLineId);
+    if (!line) continue;
+    const next = Math.min(line.quantity, Math.max(0, line.refundedQty || 0) + item.quantity);
+    if (next === line.refundedQty) continue;
+    await db
+      .update(creatorOrderLines)
+      .set({ refundedQty: next })
+      .where(eq(creatorOrderLines.id, line.id));
+    line.refundedQty = next;
+  }
+}
+
 export async function addCreatorOrderRefund(params: {
   shop: string;
   orderId: string;
   additionalRefundCents: number;
   additionalRefundedQty?: number;
+  refundedLines?: RefundedLineQty[];
 }): Promise<{ updated: number }> {
   const rows = await creatorOrdersForRefund(params.shop, params.orderId);
   if (rows.length === 0) return { updated: 0 };
@@ -729,6 +837,9 @@ export async function addCreatorOrderRefund(params: {
       row.refundCents + Math.max(0, Math.round(params.additionalRefundCents || 0)),
       params.additionalRefundedQty || 0,
     );
+    if (r.updated > 0) {
+      await addRefundedQtyToLines(row.id, params.refundedLines || []);
+    }
     updated += r.updated;
   }
   return { updated };
@@ -826,6 +937,21 @@ export async function applyCreatorOrderCancelled(params: {
         .update(creatorOrders)
         .set({ status: "cancelled", updatedAt: new Date() })
         .where(eq(creatorOrders.id, row.id));
+      const lines = await db
+        .select({
+          id: creatorOrderLines.id,
+          quantity: creatorOrderLines.quantity,
+          payoutEligible: creatorOrderLines.payoutEligible,
+        })
+        .from(creatorOrderLines)
+        .where(eq(creatorOrderLines.creatorOrderId, row.id));
+      for (const line of lines) {
+        if (!line.payoutEligible) continue;
+        await db
+          .update(creatorOrderLines)
+          .set({ refundedQty: line.quantity })
+          .where(eq(creatorOrderLines.id, line.id));
+      }
       updated += r.updated;
     }
   }

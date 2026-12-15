@@ -35,6 +35,7 @@ import {
   type CreatorAuthedRequest,
 } from "../creator-auth";
 import { rollupCreatorDailyStats, utcDayKey } from "../creator-analytics";
+import { includeLineInDesignBreakdown } from "../creator-order-design";
 import { designsForOrderLines } from "../creator-order-design-load";
 import { getCreatorOwnRanks, runCreatorRankSnapshots } from "../creator-rankings";
 import { checkCreatorRateLimit, clientIpFromReq } from "../creator-rate-limit";
@@ -369,20 +370,22 @@ export function registerCreatorPortalRoutes(app: Express): void {
               .select()
               .from(creatorOrderLines)
               .where(inArray(creatorOrderLines.creatorOrderId, orderIds));
-      const designs = await designsForOrderLines(lines).catch((err) => {
+      const visibleLines = lines.filter(includeLineInDesignBreakdown);
+      const designs = await designsForOrderLines(visibleLines).catch((err) => {
         console.warn("[creator portal] order designs:", (err as Error)?.message);
-        return lines.map((line) => ({
+        return visibleLines.map((line) => ({
           designTitle: line.designTitle || null,
           mockupUrl: line.mockupUrl || null,
           myPetRenderId: line.myPetRenderId || null,
         }));
       });
-      const byOrder = new Map<string, Array<{ quantity: number; designTitle: string | null; mockupUrl: string | null }>>();
-      lines.forEach((line, index) => {
+      const byOrder = new Map<string, Array<{ quantity: number; refundedQty: number; designTitle: string | null; mockupUrl: string | null }>>();
+      visibleLines.forEach((line, index) => {
         const design = designs[index];
         const list = byOrder.get(line.creatorOrderId) || [];
         list.push({
           quantity: line.quantity,
+          refundedQty: line.refundedQty || 0,
           designTitle: design?.designTitle || line.designTitle || null,
           mockupUrl: design?.mockupUrl || null,
         });
@@ -402,6 +405,8 @@ export function registerCreatorPortalRoutes(app: Express): void {
           netContributionCents: o.netContributionCents,
           creatorShareCents: o.creatorShareCents,
           refundCents: o.refundCents,
+          refundedItemQty: o.refundedItemQty,
+          eligibleItemQty: o.eligibleItemQty,
           createdAt: o.createdAt,
           lines: byOrder.get(o.id) || [],
         })),

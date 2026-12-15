@@ -271,6 +271,7 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "creator_orders",            column: "eligible_item_qty",       type: "INTEGER NOT NULL DEFAULT 0" },
   { table: "creator_orders",            column: "refunded_item_qty",       type: "INTEGER NOT NULL DEFAULT 0" },
   { table: "creator_order_lines",       column: "payout_eligible",         type: "BOOLEAN NOT NULL DEFAULT TRUE" },
+  { table: "creator_order_lines",       column: "refunded_qty",            type: "INTEGER NOT NULL DEFAULT 0" },
   { table: "help_articles",             column: "demo_url",                type: "TEXT" },
   { table: "shipping_store_settings",   column: "pinned_fx_currency",      type: "TEXT" },
   { table: "shipping_store_settings",   column: "free_shipping_enabled",   type: "BOOLEAN NOT NULL DEFAULT FALSE" },
@@ -1829,6 +1830,7 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
         "design_title" text,
         "mockup_url" text,
         "my_pet_render_id" text,
+        "refunded_qty" integer NOT NULL DEFAULT 0,
         "created_at" timestamp DEFAULT NOW() NOT NULL
       )
     `,

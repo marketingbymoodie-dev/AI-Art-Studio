@@ -46,6 +46,7 @@ import {
   type CreatorApplyTrack,
   type CreatorPayoutMethod,
 } from "@shared/creatorMarketplace";
+import { includeLineInDesignBreakdown } from "../creator-order-design";
 import { designsForOrderLines } from "../creator-order-design-load";
 import { trafficGaugesByCreator } from "../creator-traffic-floor-alert";
 import { referredTrafficFloor } from "../creator-traffic-floor";
@@ -2346,16 +2347,17 @@ export function registerCreatorMarketplaceRoutes(
               .select()
               .from(creatorOrderLines)
               .where(inArray(creatorOrderLines.creatorOrderId, orderIds));
-      const designs = await designsForOrderLines(lines).catch((err) => {
+      const visibleLines = lines.filter(includeLineInDesignBreakdown);
+      const designs = await designsForOrderLines(visibleLines).catch((err) => {
         console.warn("[platform creators] order designs:", (err as Error)?.message);
-        return lines.map((line) => ({
+        return visibleLines.map((line) => ({
           designTitle: line.designTitle || null,
           mockupUrl: line.mockupUrl || null,
           myPetRenderId: line.myPetRenderId || null,
         }));
       });
-      const linesByOrder = new Map<string, Array<(typeof lines)[number] & { designTitle: string | null; mockupUrl: string | null }>>();
-      lines.forEach((line, index) => {
+      const linesByOrder = new Map<string, Array<(typeof visibleLines)[number] & { designTitle: string | null; mockupUrl: string | null }>>();
+      visibleLines.forEach((line, index) => {
         const design = designs[index];
         const list = linesByOrder.get(line.creatorOrderId) || [];
         list.push({

@@ -11,6 +11,7 @@ import {
   isMyPetGenerationFeeLine,
   referralFlatPayoutDefaults,
   refundedEligibleQty,
+  refundedLineQuantities,
   computeTransactionFeeCents,
   creatorPublicName,
   extractSubdomainFromHost,
@@ -407,6 +408,16 @@ describe("flat per-item creator payout", () => {
       { quantity: 1, line_item: fee },
     ]);
     expect(refunded).toBe(1);
+    expect(
+      refundedLineQuantities([
+        { quantity: 1, line_item_id: 9001, line_item: shirt },
+        { quantity: 1, line_item_id: 9002, line_item: fee },
+        { quantity: 0, line_item_id: 9003 },
+      ]),
+    ).toEqual([
+      { shopifyLineId: "9001", quantity: 1 },
+      { shopifyLineId: "9002", quantity: 1 },
+    ]);
     expect(
       flatPerItemCreditCents({
         flatPerItemCents: 500,

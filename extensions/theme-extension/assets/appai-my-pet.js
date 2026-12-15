@@ -9702,9 +9702,29 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           try { body.delete(keys[i]); } catch (e) {}
         }
       }
-      // The shirt line is the one that carries the design. This interceptor used
-      // to copy the pending mockup onto every item in the same /cart/add,
-      // including the fee line, and the cart thumbnail script then painted it.
+      function digits(value) {
+        return String(value || '').replace(/\D/g, '');
+      }
+      // Only the shadow variant from this My Pet click. A catalogue shirt in the
+      // same /cart/add must keep its own image.
+      function isPendingMyPetVariant(variantId) {
+        var click = state.atcClick;
+        var shadow = digits(click && click.shadowId);
+        var id = digits(variantId);
+        return !!shadow && !!id && shadow === id;
+      }
+      function itemVariantId(item) {
+        if (!item || typeof item !== 'object') return '';
+        if (item.id != null && item.id !== '') return item.id;
+        return item.variant_id != null ? item.variant_id : '';
+      }
+      function stampMockup(props, mock) {
+        if (!mock || (props._mockup_url && String(props._mockup_url).indexOf('https://') === 0)) return false;
+        props._mockup_url = mock;
+        return true;
+      }
+      // The shirt line is the one that carries the design. Stamp the pending
+      // mockup only on that My Pet variant, never on a catalogue line or the fee.
       function injectBody(body) {
         if (body == null) return body;
         var mock = pendingMockup();
@@ -9713,13 +9733,13 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
           return body;
         }
         if (typeof FormData !== 'undefined' && body instanceof FormData) {
-          if (!mock) return body;
+          if (!mock || !isPendingMyPetVariant(body.get('id') || body.get('variant_id'))) return body;
           if (!body.get('properties[_mockup_url]')) body.append('properties[_mockup_url]', mock);
           myPetLog(TAG, 'atc formdata properties[_mockup_url]=' + (body.get('properties[_mockup_url]') ? 'yes' : 'no'));
           return body;
         }
         if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
-          if (!mock) return body;
+          if (!mock || !isPendingMyPetVariant(body.get('id') || body.get('variant_id'))) return body;
           if (!body.get('properties[_mockup_url]')) body.append('properties[_mockup_url]', mock);
           myPetLog(TAG, 'atc formdata properties[_mockup_url]=yes');
           return body;
@@ -9737,10 +9757,9 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
                   if (stripFeeArtwork(rows[i].properties)) changed = true;
                   continue;
                 }
-                if (!mock) continue;
+                if (!isPendingMyPetVariant(itemVariantId(rows[i]))) continue;
                 rows[i].properties = rows[i].properties || {};
-                if (!rows[i].properties._mockup_url) {
-                  rows[i].properties._mockup_url = mock;
+                if (stampMockup(rows[i].properties, mock)) {
                   changed = true;
                   stamped = true;
                 }
