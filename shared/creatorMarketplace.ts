@@ -531,6 +531,125 @@ export function computeCreatorOrderPnl(input: CreatorOrderPnlInput): CreatorOrde
   };
 }
 
+export type RefundedBreakdownLine = {
+  quantity: number;
+  refundedQty?: number;
+  unitRevenueCents: number;
+  payoutEligible?: boolean;
+};
+
+export type RefundedBreakdownInput = {
+  grossCents: number;
+  refundCents?: number;
+  netContributionCents: number;
+  creatorShareCents: number;
+  payoutMode?: CreatorPayoutMode | string | null;
+  flatPerItemCents?: number;
+  lines: RefundedBreakdownLine[];
+};
+
+export type RefundedBreakdownLineMoney = {
+  grossCents: number;
+  netCents: number;
+  earningCents: number;
+  refundedQty: number;
+};
+
+export type RefundedBreakdown = {
+  /** False when the refund was stored only on the order, before per-line quantities. */
+  perLine: boolean;
+  grossCents: number;
+  netCents: number;
+  earningCents: number;
+  lines: RefundedBreakdownLineMoney[];
+};
+
+function allocateByWeight(total: number, weights: number[]): number[] {
+  if (weights.length === 0) return [];
+  const sumW = weights.reduce((sum, weight) => sum + Math.max(0, weight), 0);
+  if (sumW <= 0) return weights.map(() => 0);
+  const shares = weights.map((weight) => Math.round((total * Math.max(0, weight)) / sumW));
+  let drift = total - shares.reduce((sum, share) => sum + share, 0);
+  const ranked = weights
+    .map((weight, index) => ({ weight: Math.max(0, weight), index }))
+    .filter((row) => row.weight > 0)
+    .sort((a, b) => b.weight - a.weight);
+  let step = 0;
+  while (drift !== 0 && ranked.length > 0 && step < 10000) {
+    const index = ranked[step % ranked.length].index;
+    const delta = drift > 0 ? 1 : -1;
+    shares[index] += delta;
+    drift -= delta;
+    step++;
+  }
+  return shares;
+}
+
+/**
+ * Gross is stored as the original sale. Net is stored after `refundCents` is
+ * subtracted. This applies that same refund to the gross shown in the
+ * breakdown. A per-line refund reduces that line; the order figures are the
+ * sum of the lines. An older order-level refund stays on the order.
+ */
+export function refundedOrderBreakdown(input: RefundedBreakdownInput): RefundedBreakdown {
+  const storedGross = Math.max(0, Math.round(input.grossCents || 0));
+  const refundCents = Math.max(0, Math.round(input.refundCents || 0));
+  const net = Math.round(input.netContributionCents || 0);
+  const earning = Math.round(input.creatorShareCents || 0);
+  const lines = input.lines || [];
+  const prepared = lines.map((line) => {
+    const quantity = Math.max(0, Math.round(line.quantity || 0));
+    const refundedQty = Math.min(quantity, Math.max(0, Math.round(line.refundedQty || 0)));
+    const unit = Math.max(0, Math.round(line.unitRevenueCents || 0));
+    return {
+      quantity,
+      refundedQty,
+      originalGross: unit * quantity,
+      grossCents: unit * (quantity - refundedQty),
+      payoutEligible: line.payoutEligible !== false,
+    };
+  });
+  const perLine = prepared.some((line) => line.refundedQty > 0);
+  if (!perLine) {
+    return {
+      perLine: false,
+      grossCents: Math.max(0, storedGross - refundCents),
+      netCents: net,
+      earningCents: earning,
+      lines: prepared.map((line) => ({
+        grossCents: line.originalGross,
+        netCents: 0,
+        earningCents: 0,
+        refundedQty: 0,
+      })),
+    };
+  }
+
+  const grossCents = prepared.reduce((sum, line) => sum + line.grossCents, 0);
+  const remaining = prepared.map((line) => line.grossCents);
+  const remainingWeight = remaining.reduce((sum, weight) => sum + weight, 0);
+  const weights = remainingWeight > 0 ? remaining : prepared.map((line) => line.originalGross);
+  const netShares = allocateByWeight(net, weights);
+  const flat = parseCreatorPayoutMode(input.payoutMode) === "flat_per_item";
+  const rate = Math.max(0, Math.round(input.flatPerItemCents ?? DEFAULT_FLAT_PER_ITEM_CENTS));
+  const earningShares = flat
+    ? prepared.map((line) => (line.payoutEligible ? rate * (line.quantity - line.refundedQty) : 0))
+    : allocateByWeight(earning, weights);
+
+  return {
+    perLine: true,
+    grossCents,
+    netCents: netShares.reduce((sum, share) => sum + share, 0),
+    earningCents: earningShares.reduce((sum, share) => sum + share, 0),
+    lines: prepared.map((line, index) => ({
+      grossCents: line.grossCents,
+      netCents: netShares[index] || 0,
+      earningCents: earningShares[index] || 0,
+      refundedQty: line.refundedQty,
+    })),
+  };
+}
+
 export const SOCIAL_PLATFORMS = [
   "instagram",
   "tiktok",

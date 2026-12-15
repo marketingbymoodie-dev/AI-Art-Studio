@@ -39,6 +39,7 @@ import {
   displayCreatorStyleName,
   parseCreatorHeadingFontId,
   parseCreatorSocials,
+  refundedOrderBreakdown,
   shopNameToHandle,
 } from "@shared/creatorMarketplace";
 import {
@@ -187,6 +188,8 @@ export default function PlatformCreatorDetailDialog({
       refundCents: number;
       refundedItemQty: number;
       eligibleItemQty: number;
+      payoutMode?: string;
+      flatPerItemCents?: number;
       createdAt: string;
       lines: Array<{
         quantity: number;
@@ -1062,14 +1065,26 @@ export default function PlatformCreatorDetailDialog({
                         </TableCell>
                       </TableRow>
                     ) : (
-                      ordersData!.orders.map((o) => (
+                      ordersData!.orders.map((o) => {
+                        const money = refundedOrderBreakdown({
+                          grossCents: o.grossCents,
+                          refundCents: o.refundCents,
+                          netContributionCents: o.netContributionCents,
+                          creatorShareCents: o.creatorShareCents,
+                          payoutMode: o.payoutMode || data?.creator?.payoutMode,
+                          flatPerItemCents: o.flatPerItemCents,
+                          lines: o.lines || [],
+                        });
+                        const flat = (o.payoutMode || data?.creator?.payoutMode) === "flat_per_item";
+                        const moneyText = flat ? usd : cents;
+                        return (
                         <TableRow key={o.id}>
                           <TableCell className="text-xs align-top">
                             <div className="font-medium">{o.shopifyOrderName || o.shopifyOrderId}</div>
                             <div className="text-muted-foreground">
                               {new Date(o.createdAt).toLocaleDateString()}
                             </div>
-                            {(o.refundedItemQty || 0) > 0 ? (
+                            {!money.perLine && (o.refundedItemQty || 0) > 0 ? (
                               <div className="text-amber-700">Refunded {o.refundedItemQty}</div>
                             ) : null}
                           </TableCell>
@@ -1078,7 +1093,9 @@ export default function PlatformCreatorDetailDialog({
                               <span className="text-xs text-muted-foreground">No lines</span>
                             ) : (
                               <div className="space-y-2">
-                                {o.lines.map((line, index) => (
+                                {o.lines.map((line, index) => {
+                                  const lineMoney = money.lines[index];
+                                  return (
                                   <div key={`${o.id}-${index}`} className="flex items-center gap-2">
                                     {line.mockupUrl ? (
                                       <img
@@ -1094,25 +1111,33 @@ export default function PlatformCreatorDetailDialog({
                                         {line.designTitle || "Design not recorded"}
                                       </div>
                                       <div className="text-xs text-muted-foreground">Qty {line.quantity}</div>
-                                      {(line.refundedQty || 0) > 0 ? (
+                                      {lineMoney && lineMoney.refundedQty > 0 ? (
                                         <div className="text-xs text-amber-700">
-                                          Refunded {line.refundedQty}
-                                          {line.refundedQty < line.quantity ? ` of ${line.quantity}` : ""}
+                                          Refunded {lineMoney.refundedQty}
+                                          {lineMoney.refundedQty < line.quantity ? ` of ${line.quantity}` : ""}
+                                        </div>
+                                      ) : null}
+                                      {money.perLine && lineMoney ? (
+                                        <div className="text-xs text-muted-foreground">
+                                          {cents(lineMoney.grossCents)} gross · {cents(lineMoney.netCents)} net
+                                          {flat ? ` · ${usd(lineMoney.earningCents)}` : ""}
                                         </div>
                                       ) : null}
                                     </div>
                                   </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             )}
                           </TableCell>
-                          <TableCell className="align-top">{cents(o.grossCents)}</TableCell>
-                          <TableCell className="align-top">{cents(o.netContributionCents)}</TableCell>
+                          <TableCell className="align-top">{cents(money.grossCents)}</TableCell>
+                          <TableCell className="align-top">{cents(money.netCents)}</TableCell>
                           <TableCell className="align-top">
-                            {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(o.creatorShareCents)}
+                            {moneyText(money.earningCents)}
                           </TableCell>
                         </TableRow>
-                      ))
+                        );
+                      })
                     )}
                   </TableBody>
                 </Table>

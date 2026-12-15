@@ -12,6 +12,7 @@ import {
   referralFlatPayoutDefaults,
   refundedEligibleQty,
   refundedLineQuantities,
+  refundedOrderBreakdown,
   computeTransactionFeeCents,
   creatorPublicName,
   extractSubdomainFromHost,
@@ -433,5 +434,78 @@ describe("flat per-item creator payout", () => {
       flatPerItemCents: 500,
     });
     expect(referralFlatPayoutDefaults({ applyTrack: "shopify", hasShopifyStore: true })).toBeNull();
+  });
+});
+
+describe("refunded order breakdown", () => {
+  it("nets an older order-level refund out of Gross without assigning a line", () => {
+    const row = refundedOrderBreakdown({
+      grossCents: 8000,
+      refundCents: 4000,
+      netContributionCents: 1500,
+      creatorShareCents: 500,
+      payoutMode: "flat_per_item",
+      flatPerItemCents: 500,
+      lines: [
+        { quantity: 1, unitRevenueCents: 4000, refundedQty: 0 },
+        { quantity: 1, unitRevenueCents: 4000, refundedQty: 0 },
+      ],
+    });
+    expect(row.perLine).toBe(false);
+    expect(row.grossCents).toBe(4000);
+    expect(row.netCents).toBe(1500);
+    expect(row.earningCents).toBe(500);
+    expect(row.lines.every((line) => line.refundedQty === 0)).toBe(true);
+  });
+
+  it("reduces the refunded line so order Gross, Net, and Earning are the sums", () => {
+    const row = refundedOrderBreakdown({
+      grossCents: 8000,
+      refundCents: 4000,
+      netContributionCents: 1800,
+      creatorShareCents: 500,
+      payoutMode: "flat_per_item",
+      flatPerItemCents: 500,
+      lines: [
+        { quantity: 1, unitRevenueCents: 4000, refundedQty: 0 },
+        { quantity: 1, unitRevenueCents: 4000, refundedQty: 1 },
+      ],
+    });
+    expect(row.perLine).toBe(true);
+    expect(row.lines[0]).toMatchObject({
+      grossCents: 4000,
+      netCents: 1800,
+      earningCents: 500,
+      refundedQty: 0,
+    });
+    expect(row.lines[1]).toMatchObject({
+      grossCents: 0,
+      netCents: 0,
+      earningCents: 0,
+      refundedQty: 1,
+    });
+    expect(row.grossCents).toBe(4000);
+    expect(row.netCents).toBe(1800);
+    expect(row.earningCents).toBe(500);
+    expect(row.grossCents).toBe(row.lines.reduce((sum, line) => sum + line.grossCents, 0));
+    expect(row.netCents).toBe(row.lines.reduce((sum, line) => sum + line.netCents, 0));
+    expect(row.earningCents).toBe(row.lines.reduce((sum, line) => sum + line.earningCents, 0));
+  });
+
+  it("keeps the unrefunded half of a two-quantity line", () => {
+    const row = refundedOrderBreakdown({
+      grossCents: 8000,
+      refundCents: 4000,
+      netContributionCents: 2000,
+      creatorShareCents: 500,
+      payoutMode: "flat_per_item",
+      flatPerItemCents: 500,
+      lines: [{ quantity: 2, unitRevenueCents: 4000, refundedQty: 1 }],
+    });
+    expect(row.lines[0].grossCents).toBe(4000);
+    expect(row.lines[0].earningCents).toBe(500);
+    expect(row.grossCents).toBe(row.lines[0].grossCents);
+    expect(row.netCents).toBe(row.lines[0].netCents);
+    expect(row.earningCents).toBe(row.lines[0].earningCents);
   });
 });

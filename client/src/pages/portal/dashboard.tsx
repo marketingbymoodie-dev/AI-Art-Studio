@@ -32,7 +32,7 @@ import { Switch } from "@/components/ui/switch";
 import { CreatorPortalProfileForm } from "@/components/creators/CreatorPortalProfileForm";
 import { SupportInbox } from "@/components/support/SupportInbox";
 import { HowToLibrary } from "@/components/support/HowToLibrary";
-import { creatorPublicName } from "@shared/creatorMarketplace";
+import { creatorPublicName, refundedOrderBreakdown } from "@shared/creatorMarketplace";
 import { StudioNewsletterSignup } from "@/components/studio-newsletter-signup";
 import { Loader2 } from "lucide-react";
 
@@ -78,10 +78,13 @@ type OrdersPayload = {
     creatorShareCents: number;
     refundCents: number;
     refundedItemQty?: number;
+    payoutMode?: string;
+    flatPerItemCents?: number;
     createdAt: string;
     lines: Array<{
       quantity: number;
       refundedQty?: number;
+      unitRevenueCents?: number;
       designTitle: string | null;
       mockupUrl: string | null;
     }>;
@@ -437,11 +440,25 @@ export default function CreatorPortalDashboardPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {ordersQuery.data!.orders.map((o) => (
+                      {ordersQuery.data!.orders.map((o) => {
+                        const money = refundedOrderBreakdown({
+                          grossCents: o.grossCents,
+                          refundCents: o.refundCents,
+                          netContributionCents: o.netContributionCents,
+                          creatorShareCents: o.creatorShareCents,
+                          payoutMode: o.payoutMode,
+                          flatPerItemCents: o.flatPerItemCents,
+                          lines: (o.lines || []).map((line) => ({
+                            quantity: line.quantity,
+                            refundedQty: line.refundedQty,
+                            unitRevenueCents: line.unitRevenueCents || 0,
+                          })),
+                        });
+                        return (
                         <tr key={o.id} className="border-b border-stone-50 last:border-0">
                           <td className="px-3 py-2">
                             <div>{o.shopifyOrderName || o.id.slice(0, 8)}</div>
-                            {(o.refundedItemQty || 0) > 0 ? (
+                            {!money.perLine && (o.refundedItemQty || 0) > 0 ? (
                               <div className="text-xs text-amber-700">Refunded {o.refundedItemQty}</div>
                             ) : null}
                           </td>
@@ -450,7 +467,9 @@ export default function CreatorPortalDashboardPage() {
                               <span className="text-stone-400">—</span>
                             ) : (
                               <div className="space-y-1">
-                                {o.lines.map((line, index) => (
+                                {o.lines.map((line, index) => {
+                                  const lineMoney = money.lines[index];
+                                  return (
                                   <div key={`${o.id}-${index}`} className="flex items-center gap-2">
                                     {line.mockupUrl ? (
                                       <img
@@ -462,20 +481,25 @@ export default function CreatorPortalDashboardPage() {
                                     <span>
                                       {line.designTitle || "Design not recorded"}
                                       {line.quantity > 1 ? ` × ${line.quantity}` : ""}
-                                      {(line.refundedQty || 0) > 0
-                                        ? ` · Refunded ${line.refundedQty}`
+                                      {lineMoney && lineMoney.refundedQty > 0
+                                        ? ` · Refunded ${lineMoney.refundedQty}${lineMoney.refundedQty < line.quantity ? ` of ${line.quantity}` : ""}`
+                                        : ""}
+                                      {money.perLine && lineMoney
+                                        ? ` · ${formatCents(lineMoney.grossCents)} gross`
                                         : ""}
                                     </span>
                                   </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             )}
                           </td>
                           <td className="px-3 py-2 capitalize text-stone-600">{o.status.replace(/_/g, " ")}</td>
-                          <td className="px-3 py-2 tabular-nums">{formatCents(o.grossCents)}</td>
-                          <td className="px-3 py-2 tabular-nums">{formatCents(o.netContributionCents)}</td>
+                          <td className="px-3 py-2 tabular-nums">{formatCents(money.grossCents)}</td>
+                          <td className="px-3 py-2 tabular-nums">{formatCents(money.netCents)}</td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

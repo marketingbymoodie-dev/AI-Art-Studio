@@ -379,13 +379,14 @@ export function registerCreatorPortalRoutes(app: Express): void {
           myPetRenderId: line.myPetRenderId || null,
         }));
       });
-      const byOrder = new Map<string, Array<{ quantity: number; refundedQty: number; designTitle: string | null; mockupUrl: string | null }>>();
+      const byOrder = new Map<string, Array<{ quantity: number; refundedQty: number; unitRevenueCents: number; designTitle: string | null; mockupUrl: string | null }>>();
       visibleLines.forEach((line, index) => {
         const design = designs[index];
         const list = byOrder.get(line.creatorOrderId) || [];
         list.push({
           quantity: line.quantity,
           refundedQty: line.refundedQty || 0,
+          unitRevenueCents: line.unitRevenueCents || 0,
           designTitle: design?.designTitle || line.designTitle || null,
           mockupUrl: design?.mockupUrl || null,
         });
@@ -407,6 +408,8 @@ export function registerCreatorPortalRoutes(app: Express): void {
           refundCents: o.refundCents,
           refundedItemQty: o.refundedItemQty,
           eligibleItemQty: o.eligibleItemQty,
+          payoutMode: o.payoutMode,
+          flatPerItemCents: o.flatPerItemCents,
           createdAt: o.createdAt,
           lines: byOrder.get(o.id) || [],
         })),
