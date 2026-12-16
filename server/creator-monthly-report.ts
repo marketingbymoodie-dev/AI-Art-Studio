@@ -4,8 +4,9 @@
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { db } from "./db";
 import {
-  creatorDailyStats,
+  creatorEvents,
   creatorOrders,
+  creatorSessions,
   creators,
   platformConfig,
 } from "@shared/schema";
@@ -14,7 +15,6 @@ import {
   creatorPublicName,
 } from "@shared/creatorMarketplace";
 import { isCreatorMarketplaceEnabled, setPlatformConfig } from "./creator-config";
-import { rollupCreatorDailyStats, utcDayKey } from "./creator-analytics";
 
 const TAG = "[creator-monthly-report]";
 
@@ -32,12 +32,13 @@ export type CreatorMonthRow = {
   netProfitCents: number;
   payoutCents: number;
   genCostCents: number;
+  payoutMode?: string;
 };
 
 export type CreatorMonthReport = {
   month: string;
   rows: CreatorMonthRow[];
-  totals: Omit<CreatorMonthRow, "rank" | "creatorId" | "username" | "displayName">;
+  totals: Omit<CreatorMonthRow, "rank" | "creatorId" | "username" | "displayName" | "payoutMode">;
 };
 
 export function previousUtcMonthKey(d = new Date()): string {
@@ -70,36 +71,52 @@ function money(cents: number): string {
   return `${sign}$${Math.abs(n).toFixed(2)}`;
 }
 
-export async function buildCreatorMonthReport(month: string): Promise<CreatorMonthReport> {
-  const { startDay, endDayExclusive, start, end } = monthBounds(month);
-  const lastDay = utcDayKey(new Date(end.getTime() - 86400000));
-  const creatorRows = await db.select().from(creators).limit(500);
-  await Promise.all(
-    creatorRows.map((c) =>
-      rollupCreatorDailyStats({ day: lastDay, creatorId: c.id }).catch(() => {}),
-    ),
-  );
+function payoutText(cents: number, payoutMode?: string): string {
+  if (payoutMode === "flat_per_item") {
+    const n = Math.abs((Number(cents) || 0) / 100);
+    return `US$${n.toFixed(2)}`;
+  }
+  return money(cents);
+}
 
-  const daily = await db
+export async function buildCreatorMonthReport(month: string): Promise<CreatorMonthReport> {
+  const { start, end } = monthBounds(month);
+  const creatorRows = await db.select().from(creators).limit(500);
+
+  // Money and orders come from the ledger for the whole month, same source as Payout
+  // and the Financials tab. Catalogue orders are included. Activity is the referral
+  // and mini-store events in that month, not the daily cache.
+  const money = await db
     .select({
-      creatorId: creatorDailyStats.creatorId,
-      visitors: sql<number>`coalesce(sum(${creatorDailyStats.visitors}), 0)::int`,
-      generations: sql<number>`coalesce(sum(${creatorDailyStats.generations}), 0)::int`,
-      atcCount: sql<number>`coalesce(sum(${creatorDailyStats.atcCount}), 0)::int`,
-      orders: sql<number>`coalesce(sum(${creatorDailyStats.orders}), 0)::int`,
-      salesCents: sql<number>`coalesce(sum(${creatorDailyStats.grossCents}), 0)::int`,
-      productProfitCents: sql<number>`coalesce(sum(${creatorDailyStats.productProfitCents}), 0)::int`,
-      netProfitCents: sql<number>`coalesce(sum(${creatorDailyStats.netContributionCents}), 0)::int`,
-      genCostCents: sql<number>`coalesce(sum(${creatorDailyStats.genCostCents}), 0)::int`,
+      creatorId: creatorOrders.creatorId,
+      orders: sql<number>`count(*)::int`,
+      salesCents: sql<number>`coalesce(sum(${creatorOrders.grossCents}), 0)::int`,
+      productProfitCents: sql<number>`coalesce(sum(${creatorOrders.productProfitCents}), 0)::int`,
+      netProfitCents: sql<number>`coalesce(sum(${creatorOrders.netContributionCents}), 0)::int`,
+      genCostCents: sql<number>`coalesce(sum(${creatorOrders.aiGenCostCents}), 0)::int`,
     })
-    .from(creatorDailyStats)
-    .where(
-      and(
-        gte(creatorDailyStats.day, startDay),
-        lt(creatorDailyStats.day, endDayExclusive),
-      ),
-    )
-    .groupBy(creatorDailyStats.creatorId);
+    .from(creatorOrders)
+    .where(and(gte(creatorOrders.createdAt, start), lt(creatorOrders.createdAt, end)))
+    .groupBy(creatorOrders.creatorId);
+
+  const sessions = await db
+    .select({
+      creatorId: creatorSessions.creatorId,
+      visitors: sql<number>`count(*)::int`,
+    })
+    .from(creatorSessions)
+    .where(and(gte(creatorSessions.firstSeenAt, start), lt(creatorSessions.firstSeenAt, end)))
+    .groupBy(creatorSessions.creatorId);
+
+  const events = await db
+    .select({
+      creatorId: creatorEvents.creatorId,
+      eventType: creatorEvents.eventType,
+      n: sql<number>`count(*)::int`,
+    })
+    .from(creatorEvents)
+    .where(and(gte(creatorEvents.createdAt, start), lt(creatorEvents.createdAt, end)))
+    .groupBy(creatorEvents.creatorId, creatorEvents.eventType);
 
   const payouts = await db
     .select({
@@ -110,24 +127,35 @@ export async function buildCreatorMonthReport(month: string): Promise<CreatorMon
     .where(and(gte(creatorOrders.createdAt, start), lt(creatorOrders.createdAt, end)))
     .groupBy(creatorOrders.creatorId);
 
-  const dailyMap = new Map(daily.map((r) => [r.creatorId, r]));
+  const moneyMap = new Map(money.map((r) => [r.creatorId, r]));
+  const sessionMap = new Map(sessions.map((r) => [r.creatorId, Number(r.visitors) || 0]));
+  const eventMap = new Map<string, { generations: number; atcCount: number }>();
+  for (const row of events) {
+    const cur = eventMap.get(row.creatorId) || { generations: 0, atcCount: 0 };
+    const n = Number(row.n) || 0;
+    if (row.eventType === "generation") cur.generations += n;
+    if (row.eventType === "atc") cur.atcCount += n;
+    eventMap.set(row.creatorId, cur);
+  }
   const payoutMap = new Map(payouts.map((r) => [r.creatorId, Number(r.payoutCents) || 0]));
 
   const unsorted = creatorRows.map((c) => {
-    const d = dailyMap.get(c.id);
+    const d = moneyMap.get(c.id);
+    const ev = eventMap.get(c.id);
     return {
       creatorId: c.id,
       username: c.username,
       displayName: creatorPublicName({ username: c.username, branding: c.branding }),
-      visitors: Number(d?.visitors) || 0,
-      generations: Number(d?.generations) || 0,
-      atcCount: Number(d?.atcCount) || 0,
+      visitors: sessionMap.get(c.id) || 0,
+      generations: ev?.generations || 0,
+      atcCount: ev?.atcCount || 0,
       orders: Number(d?.orders) || 0,
       salesCents: Number(d?.salesCents) || 0,
       productProfitCents: Number(d?.productProfitCents) || 0,
       netProfitCents: Number(d?.netProfitCents) || 0,
       payoutCents: payoutMap.get(c.id) || 0,
       genCostCents: Number(d?.genCostCents) || 0,
+      payoutMode: c.payoutMode,
     };
   });
 
@@ -173,7 +201,7 @@ export function formatCreatorMonthReportText(report: CreatorMonthReport): string
   ];
   for (const r of report.rows) {
     lines.push(
-      `#${r.rank} ${r.displayName} (@${r.username}) — Sales ${money(r.salesCents)} · Profit ${money(r.productProfitCents)} · Net profit ${money(r.netProfitCents)} · Payout ${money(r.payoutCents)} · ${r.visitors} vis · ${r.generations} gens · ${r.atcCount} ATC · ${r.orders} orders`,
+      `#${r.rank} ${r.displayName} (@${r.username}) — Sales ${money(r.salesCents)} · Profit ${money(r.productProfitCents)} · Net profit ${money(r.netProfitCents)} · Payout ${payoutText(r.payoutCents, r.payoutMode)} · ${r.visitors} vis · ${r.generations} gens · ${r.atcCount} ATC · ${r.orders} orders`,
     );
   }
   return lines.join("\n");
