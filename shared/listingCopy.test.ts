@@ -5,6 +5,7 @@ import {
   catalogueBrandVendor,
   listingHandle,
   listingTitle,
+  listingTitleGarmentWord,
   listingTitleCase,
   normaliseDesignName,
   normaliseHandleSuffix,
@@ -51,6 +52,10 @@ describe("listing copy", () => {
   it("shares the tee title and keeps the handles distinct", () => {
     expect(listingTitle("Husky -Collector's Card", "T-Shirt")).toBe("Husky — Collector's Card T-Shirt");
     expect(listingTitle("Husky -Collector's Card", "Softstyle Tee")).toBe("Husky — Collector's Card Softstyle Tee");
+    expect(listingTitleGarmentWord(706, "T-Shirt")).toBe("Heavyweight Tee");
+    expect(listingTitleGarmentWord(145, "Softstyle Tee")).toBe("Softstyle Tee");
+    expect(listingTitle("Husky -Collector's Card", listingTitleGarmentWord(706, "T-Shirt"))).toBe("Husky — Collector's Card Heavyweight Tee");
+    expect(listingHandle(listingTitle("Husky -Collector's Card", "T-Shirt"), "")).toBe("husky-collector-s-card-t-shirt");
     expect(listingTitle("Husky -Collector's Card T-Shirt", "T-Shirt")).toBe("Husky — Collector's Card T-Shirt");
     expect(listingTitle("Husky — Collector's Card Softstyle Tee", "Softstyle Tee")).toBe("Husky — Collector's Card Softstyle Tee");
     for (const raw of [

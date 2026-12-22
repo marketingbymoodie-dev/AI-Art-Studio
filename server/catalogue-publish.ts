@@ -6,7 +6,7 @@
 import { and, eq } from "drizzle-orm";
 import { catalogueTruthIsSentence, catalogueListingIsFresh, rememberCatalogueListingSpend, writeCatalogueListing } from "./catalogue-listing";
 import { publishPreflightMessages, shopifyAdminProductUrl, type PublishWorkPhase } from "@shared/cataloguePublish";
-import { comparePublishTiming, listingBody, listingHandle, listingTitle, normaliseDesignName } from "@shared/listingCopy";
+import { comparePublishTiming, listingBody, listingHandle, listingTitle, listingTitleGarmentWord, normaliseDesignName } from "@shared/listingCopy";
 import {
   cataloguePublishAllowedForShop,
   cataloguePublishBlockMessage,
@@ -213,6 +213,7 @@ export async function publishCatalogueCandidate(args: {
       placeholderPositions: productTypes.placeholderPositions,
       listingGarmentWord: productTypes.listingGarmentWord,
       listingHandleSuffix: productTypes.listingHandleSuffix,
+      printifyBlueprintId: productTypes.printifyBlueprintId,
     })
     .from(productTypes)
     .where(eq(productTypes.id, garment.id))
@@ -458,8 +459,9 @@ export async function publishCatalogueCandidate(args: {
   }
   title = normaliseDesignName(title);
   // Shopify title only. The print file was already written from the artwork PNG.
-  const composedTitle = listingTitle(title, garmentWord);
-  const composedHandle = listingHandle(composedTitle, typeRow.listingHandleSuffix);
+  const composedTitle = listingTitle(title, listingTitleGarmentWord(typeRow.printifyBlueprintId, garmentWord));
+  // Handles stay on the stored garment word so Comfort Colors URLs keep the current slug.
+  const composedHandle = listingHandle(listingTitle(title, garmentWord), typeRow.listingHandleSuffix);
   const composedBody = listingBody({
     designDescription: description,
   });

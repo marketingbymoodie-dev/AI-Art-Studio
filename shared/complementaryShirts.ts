@@ -37,7 +37,7 @@ export function complementaryShirtKind(productType: string, title: string): Shir
   return soft ? "softstyle" : "comfort";
 }
 
-/** Design name shared by "Achoo! Softstyle Tee" and "Achoo! T-Shirt". */
+/** Design name shared by "Achoo! Softstyle Tee" and "Achoo! Heavyweight Tee". */
 export function complementaryDesignKey(title: string): string {
   let name = norm(title);
   const suffixes = [
@@ -46,6 +46,7 @@ export function complementaryDesignKey(title: string): string {
     "softstyle t shirt",
     "garment dyed t shirt",
     "garment dyed tee",
+    "heavyweight tee",
     "t shirt",
     "tee",
   ];
