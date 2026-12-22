@@ -8,7 +8,7 @@ const soft = {
   status: "active",
 };
 const comfort = {
-  title: "Achoo! T-Shirt",
+  title: "Achoo! Heavyweight Tee",
   productType: "Unisex Garment-Dyed T-shirt",
   shopifyProductId: "2",
   status: "active",
@@ -26,7 +26,7 @@ describe("complementary shirt pairs", () => {
 
   it("waits while only one version is published", () => {
     expect(complementaryPartner(
-      { title: "The Unmovable One T-Shirt", productType: comfort.productType, shopifyProductId: "9", status: "active" },
+      { title: "The Unmovable One Heavyweight Tee", productType: comfort.productType, shopifyProductId: "9", status: "active" },
       [],
     )).toBeNull();
   });
@@ -36,6 +36,7 @@ describe("complementary shirt pairs", () => {
     expect(complementaryShirtExcluded("Custom Unisex Garment-Dyed T-shirt")).toBe(true);
     expect(complementaryShirtExcluded("Custom Design — S / White")).toBe(true);
     expect(complementaryPartner({ ...soft, status: "draft" }, [comfort])).toBeNull();
-    expect(complementaryPartner(soft, [comfort, { ...comfort, shopifyProductId: "3", title: "Achoo! T-Shirt" }])).toBeNull();
+    expect(complementaryPartner(soft, [comfort, { ...comfort, shopifyProductId: "3", title: "Achoo! Heavyweight Tee" }])).toBeNull();
+    expect(complementaryDesignKey("Achoo! T-Shirt")).toBe("achoo");
   });
 });

@@ -1,3 +1,5 @@
+import { COMFORT_COLORS_BLUEPRINT_ID } from "./printPlacement";
+
 /**
  * Per-type listing copy. The design name and description are shared.
  * Garment word, handle suffix, and style label belong to the product type.
@@ -8,6 +10,9 @@ export type ListingCopy = {
   handleSuffix: string;
   styleLabel: string;
 };
+
+/** Comfort Colors 1717 (blueprint 706) titles end with this word. */
+export const COMFORT_COLORS_TITLE_WORD = "Heavyweight Tee";
 
 function slug(value: string): string {
   return value.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -85,6 +90,15 @@ export function catalogueBrandVendor(
   const stored = String(storedName || "").replace(/\s+/g, " ").trim();
   if (stored && !MYSHOPIFY_DOMAIN.test(stored)) return stored;
   return "";
+}
+
+/**
+ * Title suffix for a published listing. Comfort Colors uses Heavyweight Tee.
+ * The stored garment word still drives handles, size copy, and other types.
+ */
+export function listingTitleGarmentWord(blueprintId: unknown, garmentWord: string): string {
+  if (Number(blueprintId) === COMFORT_COLORS_BLUEPRINT_ID) return COMFORT_COLORS_TITLE_WORD;
+  return garmentWord;
 }
 
 export function listingTitle(designName: string, garmentWord: string): string {
