@@ -2,7 +2,9 @@ import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { renderArtworkOnPanel } from "./mockup-library";
 import {
+  compositeInkPixel,
   compositePlacedInk,
+  INK_SHADING_STRENGTH,
   inkRegionPercentile92,
   shadingModulateFactor,
 } from "./mockup-compositor";
@@ -270,5 +272,19 @@ describe("mockup compositor ink", () => {
     const brighter = shadingModulateFactor(240, 219);
     expect(brighter).toBeGreaterThan(1);
     expect(brighter).toBeLessThan(1.2);
+  });
+
+  it("keeps opaque ink from brightening on a cream highlight", () => {
+    expect(INK_SHADING_STRENGTH).toBe(0.25);
+    const ink = { r: 42, g: 36, b: 30, a: 255 };
+    const cream = { r: 232, g: 220, b: 196 };
+    const highlight = compositeInkPixel(cream, ink, 245, 220);
+    expect(highlight).toEqual({ r: 42, g: 36, b: 30 });
+    const fold = compositeInkPixel(cream, ink, 200, 220);
+    expect(fold.r).toBeLessThan(ink.r);
+    expect(fold.g).toBeLessThan(ink.g);
+    expect(fold.b).toBeLessThan(ink.b);
+    const bare = shadingModulateFactor(245, 220);
+    expect(bare).toBeGreaterThan(1);
   });
 });

@@ -2,19 +2,30 @@
  * Ink over a garment mockup.
  *
  * Normal alpha first, so opaque ink owes nothing to the garment colour.
- * Then multiply by the shading factor 1 + 0.85 * (L - median L) / median L.
- * L is the shading buffer's luminance. The median is the median of that same
- * buffer (mask pixels when a mask is passed, otherwise every pixel). A white
- * master and a finished colourway use the same call. The recoloured pixels in
- * `garment` are not read for the factor.
+ * Bare garment keeps the full fold factor 1 + 0.85 * (L - median L) / median L.
+ * Over ink the fold strength is INK_SHADING_STRENGTH scaled by ink alpha, and
+ * the factor may darken but never brighten. L is the shading buffer's
+ * luminance. The median is the median of that same buffer (mask pixels when a
+ * mask is passed, otherwise every pixel). A white master and a finished
+ * colourway use the same call. The recoloured pixels in `garment` are not
+ * read for the factor.
  */
 
 export type Rgb = { r: number; g: number; b: number };
 export type Rgba = Rgb & { a: number };
 
-export function shadingModulateFactor(shadingL: number, shadingMedianL: number): number {
+/** Full fold shading. Used on bare garment pixels. */
+export const GARMENT_SHADING_STRENGTH = 0.85;
+/** Fold shading on fully opaque ink. Partial alpha scales this down. Tune here. */
+export const INK_SHADING_STRENGTH = 0.25;
+
+export function shadingModulateFactor(
+  shadingL: number,
+  shadingMedianL: number,
+  strength = GARMENT_SHADING_STRENGTH,
+): number {
   if (!(shadingMedianL > 1)) return 1;
-  return 1 + 0.85 * ((shadingL - shadingMedianL) / shadingMedianL);
+  return 1 + strength * ((shadingL - shadingMedianL) / shadingMedianL);
 }
 
 export function compositeInkPixel(
@@ -27,7 +38,9 @@ export function compositeInkPixel(
   const blendedR = ink.r * a + garment.r * (1 - a);
   const blendedG = ink.g * a + garment.g * (1 - a);
   const blendedB = ink.b * a + garment.b * (1 - a);
-  const factor = shadingModulateFactor(shadingL, shadingMedianL);
+  const strength = a > 0 ? INK_SHADING_STRENGTH * a : GARMENT_SHADING_STRENGTH;
+  let factor = shadingModulateFactor(shadingL, shadingMedianL, strength);
+  if (a > 0 && factor > 1) factor = 1;
   const clamp = (v: number) => Math.min(255, Math.max(0, Math.round(v)));
   return {
     r: clamp(blendedR * factor),
