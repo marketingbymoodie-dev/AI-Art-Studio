@@ -1122,6 +1122,57 @@ export async function storeCandidateColourMockup(args: {
   return { name: args.colorName, hex: args.colorHex.replace(/^#/, ""), path };
 }
 
+/** Store a photograph blank. Used when a colourway is corrected without a new upload. */
+export async function storeOperatorConfirmedPhotograph(args: {
+  productTypeId: number;
+  panelId: string;
+  label: string;
+  garmentColor: string;
+  garmentHex: string;
+  photo: Buffer;
+  mask: Uint8Array;
+  width: number;
+  height: number;
+  printWidthOfH?: number;
+  printHeightOfH?: number;
+  printTopOfH?: number;
+  uploadedBy: string | null;
+}): Promise<string> {
+  return insertPanel({
+    productTypeId: args.productTypeId,
+    panelId: args.panelId,
+    label: args.label,
+    garmentColor: args.garmentColor,
+    garmentHex: args.garmentHex,
+    kind: "produced",
+    photo: args.photo,
+    mask: args.mask,
+    width: args.width,
+    height: args.height,
+    maskSource: "operator-confirmed",
+    isDefault: false,
+    uploadedBy: args.uploadedBy,
+    printWidthOfH: args.printWidthOfH,
+    printHeightOfH: args.printHeightOfH,
+    printTopOfH: args.printTopOfH,
+  });
+}
+
+/** Replace one stored mockup path for a published colour. Other colours stay. */
+export async function replaceCandidateColourMockup(candidateId: string, image: StoredMockupImage): Promise<void> {
+  const choice = await readChoice(candidateId);
+  const next = (choice.mockupImages || []).filter((row) => {
+    if (row.name.trim().toLowerCase() !== image.name.trim().toLowerCase()) return true;
+    if (row.productTypeId == null) return false;
+    return row.productTypeId !== image.productTypeId;
+  });
+  next.push(image);
+  await db
+    .update(catalogueCandidateChoices)
+    .set({ mockupImages: next, updatedAt: new Date() })
+    .where(eq(catalogueCandidateChoices.candidateId, candidateId));
+}
+
 export async function panelsForType(productTypeId: number) {
   return db
     .select()

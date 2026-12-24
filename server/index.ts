@@ -485,5 +485,8 @@ app.use((req, res, next) => {
     void import("./shopify-startup-backfills")
       .then(({ startShopifyStartupBackfills }) => startShopifyStartupBackfills())
       .catch((e: any) => console.error("[startup-backfill] failed to start:", e?.message || e));
+    void import("./dark-heather-blank")
+      .then(({ correctSoftstyleDarkHeatherBlanksOnStaging }) => correctSoftstyleDarkHeatherBlanksOnStaging())
+      .catch((e: any) => console.warn("[dark-heather] startup correction failed:", e?.message || e));
   });
 })();

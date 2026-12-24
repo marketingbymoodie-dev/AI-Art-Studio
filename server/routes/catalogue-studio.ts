@@ -50,6 +50,7 @@ import { requirePlatformAdmin } from "../platformAdmin";
 import { parseMockupImport } from "@shared/mockupBundle";
 import { PENDING_CANDIDATE } from "../catalogue-studio-preview";
 import { registerColourBlankRoutes } from "./colour-blanks";
+import { registerCatalogueMockupRefreshRoutes } from "./catalogue-mockup-refresh";
 import { mountDesignColourRoutes } from "./design-colours";
 import { findPublishedDesign } from "../design-colour-edit";
 import { getProductRestCompat } from "../shopify-product-graphql";
@@ -492,6 +493,7 @@ async function studioScenes(productTypeId: number) {
 export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthenticated: RequestHandler }) {
   const { isAuthenticated } = deps;
   registerColourBlankRoutes(app, deps);
+  registerCatalogueMockupRefreshRoutes(app, deps);
 
   app.get("/api/platform/catalogue-studio/panels", isAuthenticated, async (req: any, res: Response) => {
     if (!requirePlatformAdmin(req, res)) return;

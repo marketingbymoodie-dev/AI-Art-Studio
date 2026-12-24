@@ -185,6 +185,10 @@ describe("mockup library", () => {
     expect(photoExposedWarmTint(94, 116, 97, 232)).toBeNull();
     expect(photoExposedWarmTint(213, 0, 50, 232)).toBeNull();
     expect(photoExposedWarmTint(38, 49, 71, 232)).toBeNull();
+    expect(photoExposedWarmTint(69, 69, 69, 232)).toBeNull();
+    const charcoal = recolorGarment(new Uint8Array([68, 82, 92, 255]), 1, 1, mask, "454545", 80);
+    expect(charcoal[0]).toBe(charcoal[1]);
+    expect(charcoal[1]).toBe(charcoal[2]);
     const natural = photoExposedWarmTint(231, 206, 181, 232);
     expect(natural).not.toBeNull();
     const [r, g, b] = natural!;

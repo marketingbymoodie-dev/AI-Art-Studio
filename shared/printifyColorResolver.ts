@@ -40,7 +40,7 @@ const COLOR_HEX_LIBRARY: Record<string, string> = {
   "solid green": "#22C55E",
   "heather grey": "#9CA3AF",
   "heather gray": "#9CA3AF",
-  "dark heather": "#4B5563",
+  "dark heather": "#454545",
   "heather navy": "#374151",
   "heather blue": "#60A5FA",
   "heather red": "#F87171",

@@ -17523,7 +17523,7 @@ ${orientationExtra}
             "solid black": "#1a1a1a", "solid white": "#f5f5f5", "solid red": "#C41E3A",
             "solid blue": "#2563EB", "solid navy": "#1B2838", "solid green": "#22C55E",
             // Heather variants
-            "heather grey": "#9CA3AF", "heather gray": "#9CA3AF", "dark heather": "#4B5563",
+            "heather grey": "#9CA3AF", "heather gray": "#9CA3AF", "dark heather": "#454545",
             "heather navy": "#374151", "heather blue": "#60A5FA", "heather red": "#F87171",
             "heather forest": "#166534", "heather purple": "#A855F7", "heather orange": "#FB923C",
             "heather green": "#6B8E6B", "heather yellow gold": "#D9A441",
@@ -18472,7 +18472,7 @@ ${orientationExtra}
               "walnut": "#5D4037", "natural": "#D7CCC8", "gold": "#FFD700", "silver": "#C0C0C0",
               "oak": "#C4A35A", "cherry": "#9B2335", "mahogany": "#4E2728", "espresso": "#3C2415",
               // Heather variants
-              "heather grey": "#9CA3AF", "heather gray": "#9CA3AF", "dark heather": "#4B5563",
+              "heather grey": "#9CA3AF", "heather gray": "#9CA3AF", "dark heather": "#454545",
               "heather navy": "#374151", "heather blue": "#60A5FA", "heather red": "#F87171",
               "heather forest": "#166534", "heather purple": "#A855F7", "heather orange": "#FB923C",
               "heather green": "#6B8E6B", "heather yellow gold": "#D9A441",
@@ -19925,7 +19925,7 @@ ${orientationExtra}
         "walnut": "#5D4037", "natural": "#D7CCC8", "gold": "#FFD700", "silver": "#C0C0C0",
         "oak": "#C4A35A", "cherry": "#9B2335", "mahogany": "#4E2728", "espresso": "#3C2415",
         // Heather variants
-        "heather grey": "#9CA3AF", "heather gray": "#9CA3AF", "dark heather": "#4B5563",
+        "heather grey": "#9CA3AF", "heather gray": "#9CA3AF", "dark heather": "#454545",
         "heather navy": "#374151", "heather blue": "#60A5FA", "heather red": "#F87171",
         "heather forest": "#166534", "heather purple": "#A855F7", "heather orange": "#FB923C",
         // Common apparel colors

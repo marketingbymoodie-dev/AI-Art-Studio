@@ -819,6 +819,8 @@ export default function ColourBlanksPage() {
             <p className="text-sm text-muted-foreground">
               <Link href="/admin/catalogue-studio" className="underline">Mockup library</Link>
               {" · "}
+              <Link href="/admin/catalogue-studio/mockup-refresh" className="underline">Mockup refresh</Link>
+              {" · "}
               {data ? `${data.productType.name} (${data.productType.id})` : "Loading…"}
               . A painted preview is not stored until you approve it.
             </p>

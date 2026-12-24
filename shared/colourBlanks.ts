@@ -17,6 +17,9 @@ export type ColourBlankSeed = {
  * Printify Choice chips for blueprint 145 / provider 99.
  * Sport Grey is the existing option 358. The photograph is stored as "Light grey".
  */
+/** Printify Softstyle Dark Heather mockup charcoal. Neutral, not the slate chip 425563. */
+export const SOFTSTYLE_DARK_HEATHER_HEX = "454545";
+
 export const SOFTSTYLE_COLOUR_SEED: ColourBlankSeed[] = [
   { name: "White", printifyOptionId: 521, printifyTitle: "White", hex: "FFFFFF", finish: "solid", linkStoredName: null, sortOrder: 0 },
   { name: "Black", printifyOptionId: 418, printifyTitle: "Black", hex: "000000", finish: "solid", linkStoredName: null, sortOrder: 1 },
@@ -27,7 +30,7 @@ export const SOFTSTYLE_COLOUR_SEED: ColourBlankSeed[] = [
   { name: "Navy", printifyOptionId: 511, printifyTitle: "Navy", hex: "1A2237", finish: "solid", linkStoredName: null, sortOrder: 6 },
   { name: "Red", printifyOptionId: 423, printifyTitle: "Red", hex: "C62A32", finish: "solid", linkStoredName: null, sortOrder: 7 },
   { name: "Royal", printifyOptionId: 425, printifyTitle: "Royal", hex: "084F97", finish: "solid", linkStoredName: null, sortOrder: 8 },
-  { name: "Dark Heather", printifyOptionId: 367, printifyTitle: "Dark Heather", hex: "454545", finish: "heather", linkStoredName: null, sortOrder: 9 },
+  { name: "Dark Heather", printifyOptionId: 367, printifyTitle: "Dark Heather", hex: SOFTSTYLE_DARK_HEATHER_HEX, finish: "heather", linkStoredName: null, sortOrder: 9 },
 ];
 
 export function normaliseBlankHex(hex: string): string {

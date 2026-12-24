@@ -26,7 +26,10 @@ describe("softstyle colour seed", () => {
       finish: "heather",
       linkStoredName: "Light grey",
     });
-    expect(SOFTSTYLE_COLOUR_SEED.find((row) => row.name === "Dark Heather")?.finish).toBe("heather");
+    expect(SOFTSTYLE_COLOUR_SEED.find((row) => row.name === "Dark Heather")).toMatchObject({
+      finish: "heather",
+      hex: "454545",
+    });
     expect(SOFTSTYLE_COLOUR_SEED.filter((row) => row.finish === "solid")).toHaveLength(8);
   });
 
