@@ -17,12 +17,17 @@ type RefreshProduct = {
     variantIds: string[];
     storedPath: string | null;
   };
+  firstImageAlt: string;
+  firstColour: string;
+  isFirstColour: boolean;
+  heroAction: string;
   error: string | null;
   changed: boolean;
 };
 
 type RefreshResult = {
   dryRun: boolean;
+  mode: "refresh" | "fix-hero";
   total: number;
   offset: number;
   limit: number;
@@ -40,7 +45,7 @@ export default function MockupRefreshPage() {
   const [error, setError] = useState("");
   const [result, setResult] = useState<RefreshResult | null>(null);
 
-  async function run() {
+  async function run(mode: "refresh" | "fix-hero") {
     setBusy(true);
     setError("");
     try {
@@ -54,6 +59,7 @@ export default function MockupRefreshPage() {
           dryRun,
           limit: Number(limit),
           offset: Number(offset),
+          mode,
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -69,6 +75,8 @@ export default function MockupRefreshPage() {
     }
   }
 
+  const heroMode = result?.mode === "fix-hero";
+
   return (
     <AdminLayout>
       <div className="space-y-4" data-testid="mockup-refresh-page">
@@ -78,6 +86,7 @@ export default function MockupRefreshPage() {
             <Link href="/admin/catalogue-studio" className="underline">Design Studio</Link>
             {" · "}
             Re-renders one colour on published products. Titles, prices, variants, and Printify stay as they are.
+            Fix hero image moves that colour’s mockup to position 1 only when it is the product’s first colour.
           </p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -101,14 +110,19 @@ export default function MockupRefreshPage() {
             Dry run
           </label>
         </div>
-        <Button type="button" onClick={() => void run()} disabled={busy} data-testid="mockup-refresh-run">
-          {busy ? "Working…" : dryRun ? "List changes" : "Refresh mockups"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" onClick={() => void run("refresh")} disabled={busy} data-testid="mockup-refresh-run">
+            {busy ? "Working…" : dryRun ? "List changes" : "Refresh mockups"}
+          </Button>
+          <Button type="button" variant="outline" onClick={() => void run("fix-hero")} disabled={busy} data-testid="mockup-refresh-fix-hero">
+            {busy ? "Working…" : dryRun ? "List hero fixes" : "Fix hero image"}
+          </Button>
+        </div>
         {error ? <p className="text-sm text-destructive" data-testid="mockup-refresh-error">{error}</p> : null}
         {result ? (
           <div className="space-y-2" data-testid="mockup-refresh-result">
             <p className="text-sm text-muted-foreground">
-              {result.dryRun ? "Dry run" : "Refresh"} · {result.products.length} of {result.total} matching products
+              {result.dryRun ? "Dry run" : heroMode ? "Hero fix" : "Refresh"} · {result.products.length} of {result.total} matching products
               {result.total > result.limit ? ` · offset ${result.offset}` : ""}
             </p>
             <div className="overflow-x-auto rounded-md border">
@@ -117,9 +131,19 @@ export default function MockupRefreshPage() {
                   <tr className="border-b text-left">
                     <th className="p-2">Product</th>
                     <th className="p-2">Shopify id</th>
-                    <th className="p-2">Images</th>
-                    <th className="p-2">Variants</th>
-                    <th className="p-2">Status</th>
+                    {heroMode ? (
+                      <>
+                        <th className="p-2">Current first image</th>
+                        <th className="p-2">First colour</th>
+                        <th className="p-2">Action</th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="p-2">Images</th>
+                        <th className="p-2">Variants</th>
+                        <th className="p-2">Status</th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -127,9 +151,19 @@ export default function MockupRefreshPage() {
                     <tr key={product.designProductId} className="border-b align-top">
                       <td className="p-2">{product.title}<div className="text-xs text-muted-foreground">{product.handle}</div></td>
                       <td className="p-2">{product.shopifyProductId}</td>
-                      <td className="p-2">{product.image.currentAlts.join(", ") || "none"}</td>
-                      <td className="p-2">{product.image.variantIds.length}</td>
-                      <td className="p-2">{product.error || (product.changed ? "replaced" : result.dryRun ? "would replace" : "unchanged")}</td>
+                      {heroMode ? (
+                        <>
+                          <td className="p-2">{product.firstImageAlt || "none"}</td>
+                          <td className="p-2">{product.isFirstColour ? `yes · ${product.firstColour}` : `no · ${product.firstColour || "unknown"}`}</td>
+                          <td className="p-2">{product.error || product.heroAction || (result.dryRun ? "skip" : "skipped")}</td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="p-2">{product.image.currentAlts.join(", ") || "none"}</td>
+                          <td className="p-2">{product.image.variantIds.length}</td>
+                          <td className="p-2">{product.error || (product.changed ? "replaced" : result.dryRun ? "would replace" : "unchanged")}</td>
+                        </>
+                      )}
                     </tr>
                   ))}
                 </tbody>

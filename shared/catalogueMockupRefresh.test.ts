@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  colourIsProductHero,
+  firstProductColour,
+  heroFixDecision,
+  mediaReplacementIndex,
   mockupRefreshAllowed,
   mockupRefreshShopAllowed,
   parseMockupRefreshRequest,
@@ -15,7 +19,13 @@ describe("catalogue mockup refresh request", () => {
       dryRun: true,
       limit: 5,
       offset: 0,
+      mode: "refresh",
     });
+    expect(parseMockupRefreshRequest({
+      blueprintId: 145,
+      colour: "Dark Heather",
+      mode: "fix-hero",
+    })).toMatchObject({ mode: "fix-hero", dryRun: true });
     expect(parseMockupRefreshRequest({
       blueprintId: 145,
       colour: "Dark Heather",
@@ -39,5 +49,38 @@ describe("catalogue mockup refresh request", () => {
     expect(mockupRefreshShopAllowed("h7epay-gh.myshopify.com")).toBe(true);
     expect(mockupRefreshShopAllowed("petstage.myshopify.com")).toBe(false);
     expect(mockupRefreshShopAllowed("ai-art-studio-staging.myshopify.com")).toBe(false);
+  });
+
+  it("moves the hero only when the colour is first and its image is not already first", () => {
+    expect(firstProductColour(["Dark Heather", "White"], "White")).toBe("Dark Heather");
+    expect(colourIsProductHero("Dark Heather", "Dark Heather", "Dark Heather")).toBe(true);
+    expect(colourIsProductHero("Dark Heather", "White", "White")).toBe(false);
+    expect(heroFixDecision({
+      colour: "Dark Heather",
+      firstColour: "Dark Heather",
+      defaultVariantColour: "Dark Heather",
+      firstMediaId: "ivory",
+      colourMediaId: "heather",
+    })).toEqual({ firstColour: true, action: "would move", reason: "" });
+    expect(heroFixDecision({
+      colour: "Dark Heather",
+      firstColour: "Dark Heather",
+      defaultVariantColour: "Dark Heather",
+      firstMediaId: "heather",
+      colourMediaId: "heather",
+    })).toEqual({ firstColour: true, action: "skip", reason: "already first" });
+    expect(heroFixDecision({
+      colour: "Dark Heather",
+      firstColour: "White",
+      defaultVariantColour: "White",
+      firstMediaId: "white",
+      colourMediaId: "heather",
+    })).toEqual({ firstColour: false, action: "skip", reason: "not first colour" });
+  });
+
+  it("puts a replacement mockup back in the slot of the image it replaces", () => {
+    expect(mediaReplacementIndex(["white", "heather-old", "navy"], ["heather-old"])).toBe(1);
+    expect(mediaReplacementIndex(["heather-old", "white"], ["heather-old"])).toBe(0);
+    expect(mediaReplacementIndex(["white", "navy"], ["missing"])).toBeNull();
   });
 });
