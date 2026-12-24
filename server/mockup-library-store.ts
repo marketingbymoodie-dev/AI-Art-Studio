@@ -10,7 +10,7 @@ import { placementForCatalogueType } from "@shared/printPlacement";
 import { compareBlankScenes, newestUploadedBlank, noPhotographMessage } from "@shared/colourBlanks";
 import { catalogueCandidateChoices, designCandidates, designProducts, mockupLibraryColours, mockupPanels, productTypes } from "@shared/schema";
 import { db, pool } from "./db";
-import { measureGarmentAlignment } from "./blank-alignment";
+import { applyGarmentTransform, findGarmentTransform, measureGarmentAlignment } from "./blank-alignment";
 import { medianShadingLuminance } from "./mockup-compositor";
 import "./load-env";
 import {
@@ -1271,48 +1271,100 @@ async function signedPreviewJpeg(productTypeId: number, jpeg: Buffer): Promise<s
   return signedLibraryUrl(path, 60 * 30);
 }
 
-/** Scales to the white master and scores the shirt. Does not store a blank row. */
-export async function previewUploadedBlank(args: { productTypeId: number; panelId: string; imageBase64: string }) {
-  const loaded = await loadWhiteMasterPhoto(args.productTypeId, args.panelId);
-  const fitted = await resampleToMaster(decodeImage(args.imageBase64), loaded.whiteDecoded.width, loaded.whiteDecoded.height);
-  const decoded = await decodeRgba(fitted.buffer);
+async function previewDecodedUpload(
+  productTypeId: number,
+  loaded: Awaited<ReturnType<typeof loadWhiteMasterPhoto>>,
+  photo: Buffer,
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  fitted: { resized: boolean; fromWidth: number; fromHeight: number },
+) {
   const alignment = measureGarmentAlignment(
     loaded.whiteDecoded.rgba,
-    decoded.rgba,
+    rgba,
     loaded.whiteMask,
-    decoded.width,
-    decoded.height,
+    width,
+    height,
   );
-  const mixed = Buffer.alloc(decoded.rgba.length);
+  const mixed = Buffer.alloc(rgba.length);
   const base = loaded.whiteDecoded.rgba;
   for (let i = 0; i < mixed.length; i += 4) {
-    mixed[i] = Math.round(base[i] * 0.5 + decoded.rgba[i] * 0.5);
-    mixed[i + 1] = Math.round(base[i + 1] * 0.5 + decoded.rgba[i + 1] * 0.5);
-    mixed[i + 2] = Math.round(base[i + 2] * 0.5 + decoded.rgba[i + 2] * 0.5);
+    mixed[i] = Math.round(base[i] * 0.5 + rgba[i] * 0.5);
+    mixed[i + 1] = Math.round(base[i + 1] * 0.5 + rgba[i + 1] * 0.5);
+    mixed[i + 2] = Math.round(base[i + 2] * 0.5 + rgba[i + 2] * 0.5);
     mixed[i + 3] = 255;
   }
   const [jpeg, overlay, master] = await Promise.all([
-    displayJpeg(fitted.buffer),
-    displayJpeg({ data: mixed, width: decoded.width, height: decoded.height }),
+    displayJpeg(photo),
+    displayJpeg({ data: mixed, width, height }),
     displayJpeg(loaded.whitePhoto),
   ]);
   const [jpegUrl, overlayUrl, masterUrl] = await Promise.all([
-    signedPreviewJpeg(args.productTypeId, jpeg.jpeg),
-    signedPreviewJpeg(args.productTypeId, overlay.jpeg),
-    signedPreviewJpeg(args.productTypeId, master.jpeg),
+    signedPreviewJpeg(productTypeId, jpeg.jpeg),
+    signedPreviewJpeg(productTypeId, overlay.jpeg),
+    signedPreviewJpeg(productTypeId, master.jpeg),
   ]);
   return {
     jpegUrl,
     overlayUrl,
     masterUrl,
-    width: decoded.width,
-    height: decoded.height,
+    width,
+    height,
     displayWidth: overlay.width,
     displayHeight: overlay.height,
     resized: fitted.resized,
     fromWidth: fitted.fromWidth,
     fromHeight: fitted.fromHeight,
     alignment,
+  };
+}
+
+/** Scales to the white master and scores the shirt. Does not store a blank row. */
+export async function previewUploadedBlank(args: { productTypeId: number; panelId: string; imageBase64: string }) {
+  const loaded = await loadWhiteMasterPhoto(args.productTypeId, args.panelId);
+  const fitted = await resampleToMaster(decodeImage(args.imageBase64), loaded.whiteDecoded.width, loaded.whiteDecoded.height);
+  const decoded = await decodeRgba(fitted.buffer);
+  return previewDecodedUpload(
+    args.productTypeId,
+    loaded,
+    fitted.buffer,
+    decoded.rgba,
+    decoded.width,
+    decoded.height,
+    fitted,
+  );
+}
+
+/** Aligns a preview to the white master. Does not store a blank row or change the original upload. */
+export async function previewAlignedUploadedBlank(args: { productTypeId: number; panelId: string; imageBase64: string }) {
+  const loaded = await loadWhiteMasterPhoto(args.productTypeId, args.panelId);
+  const fitted = await resampleToMaster(decodeImage(args.imageBase64), loaded.whiteDecoded.width, loaded.whiteDecoded.height);
+  const decoded = await decodeRgba(fitted.buffer);
+  const transform = findGarmentTransform(
+    loaded.whiteDecoded.rgba,
+    decoded.rgba,
+    loaded.whiteMask,
+    decoded.width,
+    decoded.height,
+  );
+  const aligned = applyGarmentTransform(decoded.rgba, decoded.width, decoded.height, transform, loaded.whiteMask);
+  const photo = await sharp(Buffer.from(aligned), {
+    raw: { width: decoded.width, height: decoded.height, channels: 4 },
+  }).png().toBuffer();
+  const preview = await previewDecodedUpload(
+    args.productTypeId,
+    loaded,
+    photo,
+    aligned,
+    decoded.width,
+    decoded.height,
+    fitted,
+  );
+  return {
+    ...preview,
+    alignedImageBase64: `data:image/png;base64,${photo.toString("base64")}`,
+    transform,
   };
 }
 

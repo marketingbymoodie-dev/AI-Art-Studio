@@ -104,6 +104,8 @@ type Preview = {
   fromHeight?: number;
   width?: number;
   height?: number;
+  aligned?: boolean;
+  transform?: { shiftX: number; shiftY: number; scale: number };
 };
 
 function px(value: number): string {
@@ -299,6 +301,7 @@ export default function ColourBlanksPage() {
   const uploads = useRef(new Set<string>());
   // File bytes stay here until Approve. A tab crash is not a React error, so they must not live in state or in an error-boundary key.
   const uploadFiles = useRef(new Map<string, string>());
+  const alignedFiles = useRef(new Map<string, string>());
 
   function noteSession(res: Response, message: string): string {
     if (res.status === 401 || isSessionAuthError(message)) {
@@ -536,6 +539,7 @@ export default function ColourBlanksPage() {
         alignment: Alignment;
       };
       uploadFiles.current.set(key, raw);
+      alignedFiles.current.delete(key);
       setPreviews((current) => ({
         ...current,
         [key]: {
@@ -567,10 +571,64 @@ export default function ColourBlanksPage() {
     }
   }
 
-  async function approveUpload(panelId: string, colour: Colour, confirmMask = false) {
+  async function autoAlignUpload(panelId: string, colour: Colour) {
     const key = cellKey(panelId, colour.id);
     const preview = previews[key];
     const raw = uploadFiles.current.get(key);
+    if (!preview || preview.kind !== "upload" || !raw) return;
+    setBusy(key);
+    setStatus(`Aligning ${colour.name} on ${panelId} to the white master…`);
+    try {
+      const res = await apiFetch("/api/platform/catalogue-studio/colour-blanks/upload-align", {
+        method: "POST",
+        body: JSON.stringify({ colourId: colour.id, panelId, imageBase64: raw, productTypeId: typeId }),
+      });
+      await readOk(res);
+      const body = await res.json() as {
+        jpegUrl: string;
+        overlayUrl: string;
+        masterUrl: string;
+        resized: boolean;
+        fromWidth: number;
+        fromHeight: number;
+        width: number;
+        height: number;
+        alignment: Alignment;
+        alignedImageBase64: string;
+        transform: { shiftX: number; shiftY: number; scale: number };
+      };
+      alignedFiles.current.set(key, body.alignedImageBase64);
+      setPreviews((current) => ({
+        ...current,
+        [key]: {
+          ...preview,
+          src: body.jpegUrl,
+          overlay: body.overlayUrl,
+          master: body.masterUrl,
+          compare: preview.compare === "off" ? "overlay" : preview.compare,
+          alignment: body.alignment,
+          resized: body.resized,
+          fromWidth: body.fromWidth,
+          fromHeight: body.fromHeight,
+          width: body.width,
+          height: body.height,
+          aligned: true,
+          transform: body.transform,
+          confirm: undefined,
+        },
+      }));
+      setStatus(`${colour.name} on ${panelId} is aligned in the preview. The original upload is unchanged until you approve.`);
+    } catch (e: any) {
+      setStatus(String(e?.message || e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function approveUpload(panelId: string, colour: Colour, confirmMask = false) {
+    const key = cellKey(panelId, colour.id);
+    const preview = previews[key];
+    const raw = alignedFiles.current.get(key) || uploadFiles.current.get(key);
     if (!preview || !raw) return;
     setBusy(key);
     try {
@@ -586,6 +644,7 @@ export default function ColourBlanksPage() {
         return;
       }
       uploadFiles.current.delete(key);
+      alignedFiles.current.delete(key);
       setPreviews((current) => {
         const copy = { ...current };
         delete copy[key];
@@ -1067,6 +1126,24 @@ export default function ColourBlanksPage() {
                                   <button type="button" className="underline" onClick={() => setPreviews((current) => ({ ...current, [key]: { ...preview, compare: "flicker" } }))}>Flicker</button>
                                   <button type="button" className="underline" onClick={() => setPreviews((current) => ({ ...current, [key]: { ...preview, compare: "off" } }))}>Upload only</button>
                                 </span>
+                                {preview.kind === "upload" ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    data-testid={`colour-auto-align-${id}`}
+                                    disabled={busy !== ""}
+                                    onClick={() => void autoAlignUpload(scene.panelId, colour)}
+                                  >
+                                    Auto-align
+                                  </Button>
+                                ) : null}
+                                {preview.aligned && preview.transform ? (
+                                  <p className="text-muted-foreground" data-testid={`colour-align-applied-${id}`}>
+                                    Aligned by {preview.transform.shiftX}, {preview.transform.shiftY}
+                                    {preview.transform.scale !== 1 ? ` · scale ${preview.transform.scale}` : ""}. Approve upload saves this aligned image.
+                                  </p>
+                                ) : null}
                               </div>
                             ) : null}
                             {preview.confirm ? <p>{preview.confirm}</p> : null}
@@ -1081,6 +1158,7 @@ export default function ColourBlanksPage() {
                             )}
                             <Button type="button" size="sm" variant="ghost" onClick={() => {
                               uploadFiles.current.delete(key);
+                              alignedFiles.current.delete(key);
                               setPreviews((current) => {
                                 const copy = { ...current };
                                 delete copy[key];

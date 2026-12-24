@@ -26,6 +26,7 @@ import {
   approvePaintedBlank,
   approveUploadedBlank,
   panelsForType,
+  previewAlignedUploadedBlank,
   previewUploadedBlank,
   previewPaintedBlank,
   readLibraryObject,
@@ -857,6 +858,11 @@ export async function approveColourBlank(colourId: string, panelId: string, uplo
 export async function previewColourUpload(colourId: string, panelId: string, imageBase64: string) {
   const colour = await requireColour(colourId);
   return previewUploadedBlank({ productTypeId: colour.productTypeId, panelId, imageBase64 });
+}
+
+export async function previewAlignedColourUpload(colourId: string, panelId: string, imageBase64: string) {
+  const colour = await requireColour(colourId);
+  return previewAlignedUploadedBlank({ productTypeId: colour.productTypeId, panelId, imageBase64 });
 }
 
 export async function uploadColourBlank(args: {

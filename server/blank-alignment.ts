@@ -123,3 +123,159 @@ export function measureGarmentAlignment(
     : null;
   return { overlap, edgeOffsetPx, shiftX, shiftY, warning };
 }
+
+const ALIGN_SEARCH = 48;
+const SCALE_MIN = 0.97;
+const SCALE_MAX = 1.03;
+const SCALE_STEP = 0.005;
+
+export type GarmentTransform = {
+  shiftX: number;
+  shiftY: number;
+  scale: number;
+};
+
+function maskCentroid(mask: Uint8Array, w: number, h: number): { x: number; y: number } {
+  let sx = 0;
+  let sy = 0;
+  let n = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!mask[y * w + x]) continue;
+      sx += x;
+      sy += y;
+      n++;
+    }
+  }
+  if (!n) return { x: (w - 1) / 2, y: (h - 1) / 2 };
+  return { x: sx / n, y: sy / n };
+}
+
+function sampleRgba(rgba: Uint8Array, w: number, h: number, x: number, y: number): [number, number, number, number] {
+  const x0 = Math.max(0, Math.min(w - 1, Math.floor(x)));
+  const y0 = Math.max(0, Math.min(h - 1, Math.floor(y)));
+  const x1 = Math.max(0, Math.min(w - 1, x0 + 1));
+  const y1 = Math.max(0, Math.min(h - 1, y0 + 1));
+  const tx = Math.max(0, Math.min(1, x - x0));
+  const ty = Math.max(0, Math.min(1, y - y0));
+  const at = (px: number, py: number, c: number) => rgba[(py * w + px) * 4 + c];
+  const mix = (c: number) => {
+    const top = at(x0, y0, c) * (1 - tx) + at(x1, y0, c) * tx;
+    const bot = at(x0, y1, c) * (1 - tx) + at(x1, y1, c) * tx;
+    return Math.round(top * (1 - ty) + bot * ty);
+  };
+  return [mix(0), mix(1), mix(2), mix(3)];
+}
+
+function sourcePoint(
+  x: number,
+  y: number,
+  transform: GarmentTransform,
+  centre: { x: number; y: number },
+): { x: number; y: number } {
+  return {
+    x: centre.x + (x + transform.shiftX - centre.x) / transform.scale,
+    y: centre.y + (y + transform.shiftY - centre.y) / transform.scale,
+  };
+}
+
+function translationSad(
+  master: Uint8Array,
+  upload: Uint8Array,
+  samples: number[],
+  w: number,
+  h: number,
+  transform: GarmentTransform,
+  centre: { x: number; y: number },
+): number {
+  let sad = 0;
+  let n = 0;
+  for (const i of samples) {
+    const x = i % w;
+    const y = (i - x) / w;
+    const src = sourcePoint(x, y, transform, centre);
+    if (src.x < 0 || src.y < 0 || src.x >= w || src.y >= h) continue;
+    const sampled = sampleRgba(upload, w, h, src.x, src.y);
+    const o = i * 4;
+    sad += Math.abs(master[o] - sampled[0]) + Math.abs(master[o + 1] - sampled[1]) + Math.abs(master[o + 2] - sampled[2]);
+    n++;
+  }
+  if (n < samples.length * 0.5) return Infinity;
+  return sad / n;
+}
+
+function maskSamples(mask: Uint8Array, w: number, h: number): number[] {
+  const samples: number[] = [];
+  const stride = Math.max(1, Math.floor(Math.sqrt((w * h) / 2500)));
+  for (let y = 0; y < h; y += stride) {
+    for (let x = 0; x < w; x += stride) {
+      if (mask[y * w + x]) samples.push(y * w + x);
+    }
+  }
+  return samples;
+}
+
+/** Best shirt translation, plus a uniform scale within ±3% when that lowers the mismatch. */
+export function findGarmentTransform(
+  master: Uint8Array,
+  upload: Uint8Array,
+  mask: Uint8Array,
+  w: number,
+  h: number,
+): GarmentTransform {
+  const samples = maskSamples(mask, w, h);
+  const centre = maskCentroid(mask, w, h);
+  let best: GarmentTransform = { shiftX: 0, shiftY: 0, scale: 1 };
+  if (samples.length < 4) return best;
+  let bestSad = Infinity;
+  const consider = (candidate: GarmentTransform) => {
+    const sad = translationSad(master, upload, samples, w, h, candidate, centre);
+    if (sad < bestSad) {
+      bestSad = sad;
+      best = candidate;
+    }
+  };
+  for (let dy = -ALIGN_SEARCH; dy <= ALIGN_SEARCH; dy++) {
+    for (let dx = -ALIGN_SEARCH; dx <= ALIGN_SEARCH; dx++) {
+      consider({ shiftX: dx, shiftY: dy, scale: 1 });
+    }
+  }
+  const origin = best;
+  for (let scale = SCALE_MIN; scale <= SCALE_MAX + 1e-9; scale += SCALE_STEP) {
+    const rounded = Math.round(scale * 1000) / 1000;
+    if (rounded === 1) continue;
+    consider({ shiftX: origin.shiftX, shiftY: origin.shiftY, scale: rounded });
+  }
+  const scaled = best;
+  for (let dy = scaled.shiftY - 2; dy <= scaled.shiftY + 2; dy++) {
+    for (let dx = scaled.shiftX - 2; dx <= scaled.shiftX + 2; dx++) {
+      if (dx === scaled.shiftX && dy === scaled.shiftY) continue;
+      consider({ shiftX: dx, shiftY: dy, scale: scaled.scale });
+    }
+  }
+  return best;
+}
+
+/** Move the upload onto the master. Pixels past the original edge repeat the edge pixel. */
+export function applyGarmentTransform(
+  upload: Uint8Array,
+  w: number,
+  h: number,
+  transform: GarmentTransform,
+  mask: Uint8Array,
+): Uint8Array {
+  const centre = maskCentroid(mask, w, h);
+  const out = new Uint8Array(upload.length);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const src = sourcePoint(x, y, transform, centre);
+      const sampled = sampleRgba(upload, w, h, src.x, src.y);
+      const o = (y * w + x) * 4;
+      out[o] = sampled[0];
+      out[o + 1] = sampled[1];
+      out[o + 2] = sampled[2];
+      out[o + 3] = sampled[3];
+    }
+  }
+  return out;
+}

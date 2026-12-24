@@ -13,6 +13,7 @@ import {
   createColourBlank,
   linkColourBlank,
   paintColourBlank,
+  previewAlignedColourUpload,
   previewColourUpload,
   restoreBlankRevision,
   saveColourBlank,
@@ -153,6 +154,16 @@ export function registerColourBlankRoutes(app: Express, deps: { isAuthenticated:
     try {
       if (await rejectBlankWrite(req, req.body?.productTypeId, res)) return;
       res.json(await previewColourUpload(String(req.body?.colourId || ""), String(req.body?.panelId || ""), String(req.body?.imageBase64 || "")));
+    } catch (e: any) {
+      res.status(400).json({ error: String(e?.message || e) });
+    }
+  });
+
+  app.post("/api/platform/catalogue-studio/colour-blanks/upload-align", isAuthenticated, async (req: any, res: Response) => {
+    if (!requirePlatformAdmin(req, res)) return;
+    try {
+      if (await rejectBlankWrite(req, req.body?.productTypeId, res)) return;
+      res.json(await previewAlignedColourUpload(String(req.body?.colourId || ""), String(req.body?.panelId || ""), String(req.body?.imageBase64 || "")));
     } catch (e: any) {
       res.status(400).json({ error: String(e?.message || e) });
     }
