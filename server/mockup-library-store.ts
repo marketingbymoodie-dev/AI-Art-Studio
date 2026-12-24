@@ -1122,6 +1122,21 @@ export async function storeCandidateColourMockup(args: {
   return { name: args.colorName, hex: args.colorHex.replace(/^#/, ""), path };
 }
 
+/** Replace one stored mockup path for a published colour. Other colours stay. */
+export async function replaceCandidateColourMockup(candidateId: string, image: StoredMockupImage): Promise<void> {
+  const choice = await readChoice(candidateId);
+  const next = (choice.mockupImages || []).filter((row) => {
+    if (row.name.trim().toLowerCase() !== image.name.trim().toLowerCase()) return true;
+    if (row.productTypeId == null) return false;
+    return row.productTypeId !== image.productTypeId;
+  });
+  next.push(image);
+  await db
+    .update(catalogueCandidateChoices)
+    .set({ mockupImages: next, updatedAt: new Date() })
+    .where(eq(catalogueCandidateChoices.candidateId, candidateId));
+}
+
 export async function panelsForType(productTypeId: number) {
   return db
     .select()

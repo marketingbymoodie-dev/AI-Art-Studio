@@ -85,6 +85,7 @@ const platformMenuItems = [
   { title: "Design Studio", url: "/admin/catalogue-studio", icon: Shirt },
   { title: "Concept Board", url: "/admin/concept-board", icon: Lightbulb },
   { title: "Colour blanks", url: "/admin/catalogue-studio/colour-blanks", icon: Palette },
+  { title: "Mockup refresh", url: "/admin/catalogue-studio/mockup-refresh", icon: Shirt },
   { title: "Catalogue import", url: "/admin/catalogue-import", icon: Upload },
   // Operator-only today (gated server-side by isMyPetSettingsShop, independently
   // of platform-admin access, so it can open to a merchant later on its own).
@@ -111,6 +112,7 @@ const WIDE_CONTENT_PREFIXES = [
   "/admin/create-product",
   "/admin/design-studio",
   "/admin/catalogue-studio/colour-blanks",
+  "/admin/catalogue-studio/mockup-refresh",
   "/admin/concept-board",
   "/designs",
   "/my-designs",

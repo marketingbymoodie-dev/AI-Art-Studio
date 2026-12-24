@@ -24,6 +24,7 @@ import PlatformProductIntelligencePage from "@/pages/platform-product-intelligen
 import PlatformShippingPage from "@/pages/platform-shipping";
 import CatalogueStudioPage from "@/pages/admin/catalogue-studio";
 import ColourBlanksPage from "@/pages/admin/colour-blanks";
+import MockupRefreshPage from "@/pages/admin/mockup-refresh";
 import ConceptBoardPage from "@/pages/admin/concept-board";
 import CatalogueBulkImportPage from "@/pages/admin/CatalogueBulkImport";
 import PlatformPricingModellerPage from "@/pages/admin/platform-pricing-modeller";
@@ -106,6 +107,7 @@ function AppRouter() {
       <Route path="/admin/platform/product-intelligence" component={PlatformProductIntelligencePage} />
       <Route path="/admin/platform/shipping" component={PlatformShippingPage} />
       <Route path="/admin/catalogue-studio/colour-blanks" component={ColourBlanksPage} />
+      <Route path="/admin/catalogue-studio/mockup-refresh" component={MockupRefreshPage} />
       <Route path="/admin/catalogue-studio" component={CatalogueStudioPage} />
       <Route path="/admin/concept-board" component={ConceptBoardPage} />
       <Route path="/admin/catalogue-import" component={CatalogueBulkImportPage} />
