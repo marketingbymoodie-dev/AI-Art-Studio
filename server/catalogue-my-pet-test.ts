@@ -139,6 +139,7 @@ async function runOne(args: {
     petDescription,
     poseNote: row.poseNote || "",
     keepElements: row.keepElements || "",
+    designNotes: row.myPetDesignNotes || "",
   });
   const started = Date.now();
   let edited = "";

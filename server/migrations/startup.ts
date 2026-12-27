@@ -233,6 +233,7 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "design_candidates", column: "printify_product_id", type: "TEXT" },
   { table: "design_candidates", column: "pose_note", type: "TEXT NOT NULL DEFAULT ''" },
   { table: "design_candidates", column: "keep_elements", type: "TEXT NOT NULL DEFAULT ''" },
+  { table: "design_candidates", column: "my_pet_design_notes", type: "TEXT" },
   { table: "design_candidates", column: "pet_mask", type: "JSONB" },
   { table: "catalogue_candidate_choices", column: "mockup_images", type: "JSONB" },
   { table: "catalogue_candidate_choices", column: "printify_product_id", type: "TEXT" },

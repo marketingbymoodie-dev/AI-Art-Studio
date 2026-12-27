@@ -202,6 +202,14 @@ export type CandidateDetailsForPrompt = {
  * the locked print rules last. Image 1 is the finished design, Image 2 is
  * the shopper's pet photo. The locked blocks are not part of the saved base.
  */
+export const MY_PET_DESIGN_NOTES_MAX = 500;
+
+/** Trim and cap per-design My Pet notes. Blank becomes null so the prompt stays unchanged. */
+export function sanitizeMyPetDesignNotes(raw: unknown): string | null {
+  const text = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, MY_PET_DESIGN_NOTES_MAX);
+  return text || null;
+}
+
 export type MyPetPromptNotes = {
   /** Cheap vision read of the shopper's photo. Empty when that pass did not run. */
   petDescription?: string;
@@ -209,6 +217,8 @@ export type MyPetPromptNotes = {
   poseNote?: string;
   /** Frames, borders, badges, and other graphics this design must keep. */
   keepElements?: string;
+  /** Extra instructions for this design only. Blank leaves the prompt unchanged. */
+  designNotes?: string;
 };
 
 export function buildMyPetPrompt(
@@ -228,6 +238,8 @@ export function buildMyPetPrompt(
   }
   const tweak = isMyPetArtStyle(candidate.artStyle) ? settings.styleTweaks?.[candidate.artStyle] : undefined;
   if (tweak && tweak.trim()) lines.push(tweak.trim());
+  const designNotes = notes?.designNotes?.trim() || "";
+  if (designNotes) lines.push(`Design-specific instructions: ${designNotes}`);
   const details: string[] = [];
   details.push("Draw the shopper's pet from Image 2. Do not keep the breed or species shown in Image 1.");
   if (candidate.artStyle?.trim()) details.push(`Style: ${candidate.artStyle.trim()}.`);
