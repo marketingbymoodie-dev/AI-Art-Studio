@@ -1,4 +1,4 @@
-/** Admin Products list: page size, page number, and My Pet filter live in the URL. */
+/** My Pet Settings product list: page size, page number, and My Pet filter live in the URL. */
 
 export const ADMIN_PRODUCTS_PAGE_SIZES = [25, 50, 100] as const;
 export type AdminProductsPageSize = (typeof ADMIN_PRODUCTS_PAGE_SIZES)[number];

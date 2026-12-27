@@ -1,6 +1,5 @@
 import AdminLayout from "@/components/admin-layout";
 import CatalogActivateSection from "@/components/admin/CatalogActivateSection";
-import DesignProductListings from "@/components/admin/DesignProductListings";
 
 export default function AdminProducts() {
   return (
@@ -15,8 +14,6 @@ export default function AdminProducts() {
             pricing, variants, and Art Styles are set on the Customizer Page.
           </p>
         </div>
-
-        <DesignProductListings />
 
         <CatalogActivateSection
           mode="catalogue"

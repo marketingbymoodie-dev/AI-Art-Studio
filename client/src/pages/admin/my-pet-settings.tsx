@@ -1,6 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { useLocation, useSearch } from "wouter";
 import { apiRequest, parseApiErrorMessage, queryClient } from "@/lib/queryClient";
+import {
+  ADMIN_PRODUCTS_PAGE_SIZES,
+  filterAdminProductListings,
+  paginateAdminProductListings,
+  parseAdminProductsQuery,
+  type AdminProductsMyPetFilter,
+  type AdminProductsPageSize,
+} from "@shared/adminProductsList";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -36,16 +45,41 @@ type MyPetProductRow = {
   shopifyProductId: string | null;
   myPetEnabled: boolean;
   status: string;
+  myPetDesignNotes?: string;
+  jobId?: string;
 };
 
 function MyPetPerProduct() {
   const { toast } = useToast();
+  const search = useSearch();
+  const [, setLocation] = useLocation();
+  const query = parseAdminProductsQuery(search);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const products = useQuery<{ products: MyPetProductRow[] }>({
     queryKey: ["/api/admin/my-pet-settings/products"],
   });
   const rows = products.data?.products || [];
   const key = ["/api/admin/my-pet-settings/products"];
+  const filtered = useMemo(
+    () => filterAdminProductListings(rows, query.myPet),
+    [rows, query.myPet],
+  );
+  const page = paginateAdminProductListings(filtered, query.page, query.size);
+
+  function writeQuery(next: { page?: number; size?: AdminProductsPageSize; myPet?: AdminProductsMyPetFilter }) {
+    const merged = {
+      page: next.page ?? query.page,
+      size: next.size ?? query.size,
+      myPet: next.myPet ?? query.myPet,
+    };
+    const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+    params.set("page", String(merged.page));
+    params.set("size", String(merged.size));
+    if (merged.myPet === "all") params.delete("myPet");
+    else params.set("myPet", merged.myPet);
+    setLocation(`/admin/my-pet-settings?${params.toString()}`);
+  }
 
   async function setEnabled(row: MyPetProductRow, enabled: boolean) {
     const previous = queryClient.getQueryData<{ products: MyPetProductRow[] }>(key);
@@ -68,6 +102,38 @@ function MyPetPerProduct() {
     }
   }
 
+  async function saveNotes(row: MyPetProductRow) {
+    const next = (noteDrafts[row.id] ?? row.myPetDesignNotes ?? "").slice(0, 500);
+    if (next === (row.myPetDesignNotes || "")) return;
+    setBusyId(row.id);
+    try {
+      const res = await apiRequest("PATCH", `/api/admin/my-pet-settings/products/${row.id}`, { myPetDesignNotes: next });
+      const body = await res.json();
+      const saved = String(body?.product?.myPetDesignNotes || "");
+      const previous = queryClient.getQueryData<{ products: MyPetProductRow[] }>(key);
+      queryClient.setQueryData(key, {
+        products: (previous?.products || rows).map((item) =>
+          item.id === row.id || (row.jobId && item.jobId === row.jobId)
+            ? { ...item, myPetDesignNotes: saved }
+            : item,
+        ),
+      });
+      setNoteDrafts((current) => {
+        const copy = { ...current };
+        delete copy[row.id];
+        return copy;
+      });
+    } catch (err) {
+      toast({
+        title: "Could not save extra instructions",
+        description: parseApiErrorMessage(err),
+        variant: "destructive",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return (
     <Card data-testid="my-pet-per-product">
       <CardHeader>
@@ -76,32 +142,116 @@ function MyPetPerProduct() {
           On or off for each design on this store. The switch writes the product record and the Shopify metafield.
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-sm">
+            My Pet
+            <Select
+              value={query.myPet}
+              onValueChange={(value) => writeQuery({ myPet: value as AdminProductsMyPetFilter, page: 1 })}
+            >
+              <SelectTrigger className="mt-1 w-44" data-testid="my-pet-product-filter">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All</SelectItem>
+                <SelectItem value="enabled">My Pet enabled</SelectItem>
+                <SelectItem value="disabled">My Pet disabled</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
+          <label className="text-sm">
+            Show
+            <Select
+              value={String(query.size)}
+              onValueChange={(value) => writeQuery({ size: Number(value) as AdminProductsPageSize, page: 1 })}
+            >
+              <SelectTrigger className="mt-1 w-28" data-testid="my-pet-product-page-size">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ADMIN_PRODUCTS_PAGE_SIZES.map((size) => (
+                  <SelectItem key={size} value={String(size)}>{size}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </label>
+        </div>
         {products.isLoading ? <p className="text-sm text-muted-foreground">Loading products…</p> : null}
         {products.isError ? <p className="text-sm">Could not load design products.</p> : null}
         {!products.isLoading && !products.isError && rows.length === 0 ? (
           <p className="text-sm text-muted-foreground">No design products on this store.</p>
         ) : null}
-        {rows.length ? (
-          <ul className="divide-y">
-            {rows.map((row) => (
-              <li key={row.id} className="flex items-center justify-between gap-4 py-3">
-                <div className="min-w-0">
-                  <p className="truncate font-medium">{row.title}</p>
-                  {!row.shopifyProductId ? (
-                    <p className="text-xs text-muted-foreground">Not on Shopify yet</p>
-                  ) : null}
-                </div>
-                <Switch
-                  checked={row.myPetEnabled !== false}
-                  disabled={busyId === row.id || !row.shopifyProductId}
-                  aria-label={`My Pet for ${row.title}`}
-                  data-testid={`my-pet-product-${row.id}`}
-                  onCheckedChange={(enabled) => { void setEnabled(row, enabled); }}
-                />
-              </li>
-            ))}
-          </ul>
+        {!products.isLoading && !products.isError && rows.length > 0 ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-muted-foreground" data-testid="my-pet-product-page-indicator">
+                Page {page.page} of {page.pages} • {page.total} total products
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={page.page <= 1}
+                  onClick={() => writeQuery({ page: page.page - 1 })}
+                  data-testid="my-pet-product-page-prev"
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={page.page >= page.pages}
+                  onClick={() => writeQuery({ page: page.page + 1 })}
+                  data-testid="my-pet-product-page-next"
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+            {page.rows.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No products match this filter.</p>
+            ) : (
+              <ul className="divide-y">
+                {page.rows.map((row) => (
+                  <li key={row.id} className="space-y-2 py-3">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{row.title}</p>
+                        {!row.shopifyProductId ? (
+                          <p className="text-xs text-muted-foreground">Not on Shopify yet</p>
+                        ) : null}
+                      </div>
+                      <Switch
+                        checked={row.myPetEnabled !== false}
+                        disabled={busyId === row.id || !row.shopifyProductId}
+                        aria-label={`My Pet for ${row.title}`}
+                        data-testid={`my-pet-product-${row.id}`}
+                        onCheckedChange={(enabled) => { void setEnabled(row, enabled); }}
+                      />
+                    </div>
+                    <label className="block space-y-1 text-sm">
+                      <span>My Pet extra instructions (optional)</span>
+                      <Textarea
+                        value={noteDrafts[row.id] ?? row.myPetDesignNotes ?? ""}
+                        maxLength={500}
+                        disabled={busyId === row.id}
+                        data-testid={`my-pet-design-notes-${row.id}`}
+                        placeholder="Leave blank to use the base prompt"
+                        onChange={(event) => setNoteDrafts((current) => ({ ...current, [row.id]: event.target.value }))}
+                        onBlur={() => { void saveNotes(row); }}
+                      />
+                      <span className="block text-xs text-muted-foreground">
+                        Added to the My Pet prompt for this design only. Leave blank to use the base prompt.
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
         ) : null}
       </CardContent>
     </Card>
