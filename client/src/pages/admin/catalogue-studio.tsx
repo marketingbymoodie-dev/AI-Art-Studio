@@ -93,7 +93,6 @@ type PendingCandidate = {
     punchline: string;
     poseNote?: string;
     keepElements?: string;
-    myPetDesignNotes?: string;
     petMask?: {
       x: number;
       y: number;
@@ -356,7 +355,6 @@ export default function CatalogueStudioPage() {
   const [wordingNote, setWordingNote] = useState("");
   const [poseNote, setPoseNote] = useState("");
   const [keepElements, setKeepElements] = useState("");
-  const [myPetDesignNotes, setMyPetDesignNotes] = useState("");
   const [poseStatus, setPoseStatus] = useState("");
   const [nudgeX, setNudgeX] = useState("0");
   const [nudgeY, setNudgeY] = useState("0");
@@ -461,7 +459,6 @@ export default function CatalogueStudioPage() {
       poseCandidate.current = candidate.data.id;
       setPoseNote(recipe.poseNote || "");
       setKeepElements(recipe.keepElements || "");
-      setMyPetDesignNotes(recipe.myPetDesignNotes || "");
       setPoseStatus("");
       const mask = recipe.petMask;
       setNudgeX(String(mask?.nudgeX ?? 0));
@@ -898,7 +895,6 @@ export default function CatalogueStudioPage() {
         candidateId: id,
         poseNote,
         keepElements,
-        myPetDesignNotes,
         nudgeX: Number(nudgeX),
         nudgeY: Number(nudgeY),
         nudgeW: Number(nudgeW),
@@ -1503,19 +1499,6 @@ export default function CatalogueStudioPage() {
                   onBlur={() => void savePose()}
                   placeholder="Frames, borders, badges, or other graphics to keep"
                 />
-              </Field>
-              <Field label="My Pet extra instructions (optional)">
-                <Textarea
-                  value={myPetDesignNotes}
-                  data-testid="catalogue-studio-my-pet-design-notes"
-                  maxLength={500}
-                  onChange={(e) => setMyPetDesignNotes(e.target.value)}
-                  onBlur={() => void savePose()}
-                  placeholder="Leave blank to use the base prompt"
-                />
-                <p className="text-xs text-muted-foreground">
-                  Added to the My Pet prompt for this design only. Leave blank to use the base prompt.
-                </p>
               </Field>
               <Field label="Pet area nudge">
                 <div className="grid grid-cols-4 gap-2">

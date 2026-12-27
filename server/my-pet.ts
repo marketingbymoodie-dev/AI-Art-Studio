@@ -638,6 +638,10 @@ export async function generateMyPetRender(args: {
   console.log(`[my-pet] prompt basePromptHead=${JSON.stringify(settings.basePrompt.slice(0, 160))}`);
   console.log(`[my-pet] prompt fullPromptHead=${JSON.stringify(prompt.slice(0, 240))}`);
   console.log(`[my-pet] prompt fullPromptTail=${JSON.stringify(prompt.slice(-240))}`);
+  const designNotesLine = (args.candidate.myPetDesignNotes || "").trim();
+  console.log(
+    `[my-pet] prompt designNotes=${JSON.stringify(designNotesLine ? `Design-specific instructions: ${designNotesLine}` : "")}`,
+  );
 
   // Signed HTTPS URLs for both references — keeps Replicate's POST body small
   // vs. inlining multi-MB base64 data URLs, and matches the catalogue flow.
