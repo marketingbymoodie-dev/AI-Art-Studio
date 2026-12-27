@@ -276,6 +276,7 @@ export type MyPetEligibleCandidate = {
   artworkPath: string;
   poseNote: string;
   keepElements: string;
+  myPetDesignNotes: string;
   petMask: PetMask | null;
   panelId: string;
   selectedColors: Array<{ name: string; hex: string }>;
@@ -334,6 +335,7 @@ export async function getEligibleCandidateForMyPet(shop: string, candidateId: st
     artworkPath: row.artworkPath,
     poseNote: row.poseNote || "",
     keepElements: row.keepElements || "",
+    myPetDesignNotes: row.myPetDesignNotes || "",
     petMask: parsePetMask(row.petMask),
     panelId: row.panelId,
     selectedColors: colors,
@@ -603,6 +605,7 @@ export async function generateMyPetRender(args: {
     petDescription,
     poseNote: args.candidate.poseNote,
     keepElements: args.candidate.keepElements,
+    designNotes: args.candidate.myPetDesignNotes,
   });
   // Issue 5 (post-staging-93) — prompt diagnostic. getMyPetSettings has no
   // in-memory cache (fresh DB SELECT every call via rowToSettings), so a
@@ -630,7 +633,7 @@ export async function generateMyPetRender(args: {
       `candidate=${args.candidate.id?.slice(0, 8) || "?"} ` +
       `artStyle=${args.candidate.artStyle || "?"} ` +
       `basePromptSource=${basePromptSource} basePromptLen=${settings.basePrompt.length} ` +
-      `tweakLen=${tweak.length} fullPromptLen=${prompt.length}`,
+      `tweakLen=${tweak.length} designNotesLen=${(args.candidate.myPetDesignNotes || "").length} fullPromptLen=${prompt.length}`,
   );
   console.log(`[my-pet] prompt basePromptHead=${JSON.stringify(settings.basePrompt.slice(0, 160))}`);
   console.log(`[my-pet] prompt fullPromptHead=${JSON.stringify(prompt.slice(0, 240))}`);

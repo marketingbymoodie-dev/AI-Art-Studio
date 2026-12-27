@@ -1467,6 +1467,8 @@ export const designCandidates = pgTable("design_candidates", {
   poseNote: text("pose_note").notNull().default(""),
   /** Frames, borders, badges, and other non-pet graphics this design must keep. Empty until set. */
   keepElements: text("keep_elements").notNull().default(""),
+  /** Extra My Pet prompt text for this design only. Null or blank leaves the prompt unchanged. */
+  myPetDesignNotes: text("my_pet_design_notes"),
   /** Animal box in artwork space, plus the operator nudge. Null until detected. */
   petMask: jsonb("pet_mask").$type<{
     x: number;

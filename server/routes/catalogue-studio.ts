@@ -673,6 +673,7 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
           punchline: stored.punchline || "",
           poseNote: stored.poseNote || "",
           keepElements: stored.keepElements || "",
+          myPetDesignNotes: stored.myPetDesignNotes || "",
           petMask: stored.petMask || null,
           behaviour: stored.behaviour,
           deviceStructure: stored.deviceStructure,
@@ -1254,6 +1255,10 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
       }
       const poseNote = String(req.body?.poseNote ?? row.poseNote ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
       const keepElements = String(req.body?.keepElements ?? row.keepElements ?? "").replace(/\s+/g, " ").trim().slice(0, 800);
+      const { sanitizeMyPetDesignNotes } = await import("@shared/myPetSettings");
+      const myPetDesignNotes = req.body?.myPetDesignNotes === undefined
+        ? (row.myPetDesignNotes || null)
+        : sanitizeMyPetDesignNotes(req.body.myPetDesignNotes);
       const { parsePetMask, withPetMaskNudge } = await import("@shared/myPetQuality");
       const current = parsePetMask(row.petMask);
       const petMask = current
@@ -1265,8 +1270,8 @@ export function registerCatalogueStudioRoutes(app: Express, deps: { isAuthentica
           })
         : null;
       const { db } = await import("../db");
-      await db.update(designCandidates).set({ poseNote, keepElements, petMask, updatedAt: new Date() }).where(eq(designCandidates.id, id));
-      res.json({ ok: true, poseNote, keepElements, petMask });
+      await db.update(designCandidates).set({ poseNote, keepElements, myPetDesignNotes, petMask, updatedAt: new Date() }).where(eq(designCandidates.id, id));
+      res.json({ ok: true, poseNote, keepElements, myPetDesignNotes, petMask });
     } catch (e: any) {
       res.status(400).json({ error: String(e?.message || e) });
     }

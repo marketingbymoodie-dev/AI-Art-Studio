@@ -12,6 +12,7 @@ import {
   evaluateMyPetCap,
   isMyPetSettingsShop,
   sanitizeMyPetCaps,
+  sanitizeMyPetDesignNotes,
   sanitizeMyPetRenderParams,
   sanitizeMyPetStyleTweaks,
 } from "./myPetSettings";
@@ -103,6 +104,24 @@ describe("buildMyPetPrompt", () => {
     expect(without).not.toContain("KEEP ELEMENTS:");
   });
 
+  it("appends design-specific instructions after the style tweak and leaves a blank note out", () => {
+    const settings = defaultMyPetSettings("shop.myshopify.com");
+    settings.styleTweaks = { woodcut: "Keep the carved-line texture heavy." };
+    const candidate = { species: "dog", artStyle: "woodcut", punchline: "Bruh" };
+    const blank = buildMyPetPrompt(settings, candidate);
+    const empty = buildMyPetPrompt(settings, candidate, { designNotes: "   " });
+    expect(empty).toBe(blank);
+    const noted = buildMyPetPrompt(settings, candidate, {
+      designNotes: "Body turned away, head looking back over the shoulder.",
+    });
+    expect(noted).toContain("Design-specific instructions: Body turned away, head looking back over the shoulder.");
+    expect(noted.indexOf("Keep the carved-line texture heavy.")).toBeLessThan(noted.indexOf("Design-specific instructions:"));
+    expect(noted.indexOf("Design-specific instructions:")).toBeLessThan(noted.indexOf(MY_PET_LOCKED_EXPRESSION_RULE));
+    expect(noted.indexOf("Design-specific instructions:")).toBeLessThan(noted.lastIndexOf(MY_PET_LOCKED_PRINT_RULES));
+    expect(noted.endsWith(MY_PET_LOCKED_PRINT_RULES)).toBe(true);
+    expect(blank).not.toContain("Design-specific instructions:");
+  });
+
   it("falls back to the default base prompt when the stored one is blank", () => {
     const settings = defaultMyPetSettings("shop.myshopify.com");
     settings.basePrompt = "   ";
@@ -126,6 +145,15 @@ describe("sanitizeMyPetCaps", () => {
       emailBonus: 0,
     });
     expect(sanitizeMyPetCaps(null, fallback)).toEqual(fallback);
+  });
+});
+
+describe("sanitizeMyPetDesignNotes", () => {
+  it("trims, caps at 500, and treats blank as null", () => {
+    expect(sanitizeMyPetDesignNotes("  look back  ")).toBe("look back");
+    expect(sanitizeMyPetDesignNotes("   ")).toBeNull();
+    expect(sanitizeMyPetDesignNotes(null)).toBeNull();
+    expect(sanitizeMyPetDesignNotes("x".repeat(520))?.length).toBe(500);
   });
 });
 
