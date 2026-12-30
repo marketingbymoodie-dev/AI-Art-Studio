@@ -4,6 +4,7 @@ import {
   filterAdminProductListings,
   paginateAdminProductListings,
   parseAdminProductsQuery,
+  searchAdminProductListings,
 } from "./adminProductsList";
 
 describe("admin products list query", () => {
@@ -36,5 +37,20 @@ describe("admin products list query", () => {
     expect(filterAdminProductListings(rows, "disabled").map((row) => row.id)).toEqual(["b"]);
     const page = paginateAdminProductListings(filterAdminProductListings(rows, "enabled"), 1, 1);
     expect(page).toEqual({ page: 1, pages: 2, total: 2, rows: [{ id: "a", myPetEnabled: true }] });
+  });
+
+  it("searches title and handle, then pages the combined My Pet filter", () => {
+    const rows = [
+      { id: "a", title: "Nice Socks What Flavor Softstyle Tee", handle: "nice-socks-what-flavor-softstyle", myPetEnabled: true },
+      { id: "b", title: "I Just Work Here T-shirt", handle: "i-just-work-here", myPetEnabled: false },
+      { id: "c", title: "Letting Go Softstyle Tee", handle: "letting-go-softstyle-tee-softstyle", myPetEnabled: true },
+    ];
+    expect(searchAdminProductListings(rows, "SOCKS").map((row) => row.id)).toEqual(["a"]);
+    expect(searchAdminProductListings(rows, "i-just-work").map((row) => row.id)).toEqual(["b"]);
+    const combined = searchAdminProductListings(filterAdminProductListings(rows, "enabled"), "softstyle");
+    expect(combined.map((row) => row.id)).toEqual(["a", "c"]);
+    const page = paginateAdminProductListings(combined, 1, 1);
+    expect(page.total).toBe(2);
+    expect(page.pages).toBe(2);
   });
 });

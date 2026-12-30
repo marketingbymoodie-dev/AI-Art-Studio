@@ -6,6 +6,7 @@ import {
   MY_PET_LOCKED_IDENTITY_RULE,
   MY_PET_LOCKED_PRINT_RULES,
   MY_PET_SUNBURST_ESTIMATED_COST_USD,
+  MY_PET_INK_ONLY_INSTRUCTION,
   buildMyPetPrompt,
   collectMyPetSettingsShopDomains,
   defaultMyPetSettings,
@@ -127,6 +128,48 @@ describe("buildMyPetPrompt", () => {
     settings.basePrompt = "   ";
     const prompt = buildMyPetPrompt(settings, { species: "dog", artStyle: "woodcut", punchline: "" });
     expect(prompt).toContain("Replace the animal in this design with the pet in the photo");
+  });
+
+  it("leaves the four coat-colour lines unchanged when Ink only is off", () => {
+    const settings = defaultMyPetSettings("shop.myshopify.com");
+    settings.basePrompt =
+      "Replace the animal in this design with the pet in the photo, matching its breed shape, markings, features and real coat colours. Keep those colours even if the design is black and white or single-ink, shown as a natural tint inside the same art style and shading. Do not wash the fur to greyscale or to the design's ink colour.";
+    const notes = {
+      poseNote: "Head turned left.",
+      petDescription: "Beagle, tan and white.",
+    };
+    const off = buildMyPetPrompt(settings, { species: "dog", artStyle: "vintage-engraving", punchline: "" }, notes);
+    const omitted = buildMyPetPrompt(settings, { species: "dog", artStyle: "vintage-engraving", punchline: "" }, { ...notes, inkOnly: false });
+    expect(omitted).toBe(off);
+    expect(off).toContain("real coat colours");
+    expect(off).toContain("Do not wash the fur to greyscale or to the design's ink colour.");
+    expect(off).toContain("breed shape, colours, markings, ears and fur");
+    expect(off).toContain("breed shape, coat colour, fur and markings");
+    expect(off).toContain("in the shopper's pet's colouring");
+    expect(off).not.toContain(MY_PET_INK_ONLY_INSTRUCTION);
+  });
+
+  it("swaps the four coat-colour lines for the ink-only instruction when Ink only is on", () => {
+    const settings = defaultMyPetSettings("shop.myshopify.com");
+    settings.basePrompt =
+      "Replace the animal in this design with the pet in the photo, matching its breed shape, markings, features and real coat colours. Keep those colours even if the design is black and white or single-ink, shown as a natural tint inside the same art style and shading. Do not wash the fur to greyscale or to the design's ink colour.";
+    const prompt = buildMyPetPrompt(
+      settings,
+      { species: "dog", artStyle: "vintage-engraving", punchline: "I JUST WORK HERE" },
+      {
+        inkOnly: true,
+        poseNote: "Head turned left.",
+        petDescription: "Beagle, tan and white.",
+      },
+    );
+    expect(prompt).toContain(MY_PET_INK_ONLY_INSTRUCTION);
+    expect(prompt).not.toContain("real coat colours");
+    expect(prompt).not.toContain("Do not wash the fur to greyscale or to the design's ink colour.");
+    expect(prompt).not.toContain("breed shape, colours, markings, ears and fur");
+    expect(prompt).not.toContain("breed shape, coat colour, fur and markings");
+    expect(prompt).not.toContain("in the shopper's pet's colouring");
+    expect(prompt).toContain("in the original artwork's ink colour(s)");
+    expect(prompt.indexOf(settings.basePrompt.slice(0, 40))).toBeLessThan(prompt.indexOf(MY_PET_INK_ONLY_INSTRUCTION));
   });
 });
 

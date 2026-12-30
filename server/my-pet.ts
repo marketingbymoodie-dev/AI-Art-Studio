@@ -277,6 +277,7 @@ export type MyPetEligibleCandidate = {
   poseNote: string;
   keepElements: string;
   myPetDesignNotes: string;
+  inkOnly: boolean;
   petMask: PetMask | null;
   panelId: string;
   selectedColors: Array<{ name: string; hex: string }>;
@@ -336,6 +337,7 @@ export async function getEligibleCandidateForMyPet(shop: string, candidateId: st
     poseNote: row.poseNote || "",
     keepElements: row.keepElements || "",
     myPetDesignNotes: row.myPetDesignNotes || "",
+    inkOnly: row.inkOnly === true,
     petMask: parsePetMask(row.petMask),
     panelId: row.panelId,
     selectedColors: colors,
@@ -606,6 +608,7 @@ export async function generateMyPetRender(args: {
     poseNote: args.candidate.poseNote,
     keepElements: args.candidate.keepElements,
     designNotes: args.candidate.myPetDesignNotes,
+    inkOnly: args.candidate.inkOnly === true,
   });
   // Issue 5 (post-staging-93) — prompt diagnostic. getMyPetSettings has no
   // in-memory cache (fresh DB SELECT every call via rowToSettings), so a
