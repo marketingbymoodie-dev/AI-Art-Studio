@@ -48,6 +48,20 @@ export function filterAdminProductListings<T extends { myPetEnabled?: boolean | 
   return rows;
 }
 
+/** Case-insensitive match on design title or handle. Blank query leaves the list unchanged. */
+export function searchAdminProductListings<T extends { title?: string | null; handle?: string | null }>(
+  rows: T[],
+  query: string,
+): T[] {
+  const needle = String(query || "").trim().toLowerCase();
+  if (!needle) return rows;
+  return rows.filter((row) => {
+    const title = String(row.title || "").toLowerCase();
+    const handle = String(row.handle || "").toLowerCase();
+    return title.includes(needle) || handle.includes(needle);
+  });
+}
+
 export function paginateAdminProductListings<T>(
   rows: T[],
   page: number,

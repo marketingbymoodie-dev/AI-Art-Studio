@@ -279,6 +279,7 @@ export type MyPetEligibleCandidate = {
   poseNote: string;
   keepElements: string;
   myPetDesignNotes: string;
+  inkOnly: boolean;
   petMask: PetMask | null;
   panelId: string;
   selectedColors: Array<{ name: string; hex: string }>;
@@ -338,6 +339,7 @@ export async function getEligibleCandidateForMyPet(shop: string, candidateId: st
     poseNote: row.poseNote || "",
     keepElements: row.keepElements || "",
     myPetDesignNotes: row.myPetDesignNotes || "",
+    inkOnly: row.inkOnly === true,
     petMask: parsePetMask(row.petMask),
     panelId: row.panelId,
     selectedColors: colors,
@@ -638,6 +640,7 @@ export async function generateMyPetRender(args: {
     keepElements: args.candidate.keepElements,
     designNotes: args.candidate.myPetDesignNotes,
     sourceDesignHandle: sourceDesign?.handle,
+    inkOnly: args.candidate.inkOnly === true,
   });
   const prompt = assembled.prompt;
   if (args.runId) {
@@ -1243,6 +1246,7 @@ export async function startMyPetGeneration(args: {
       keepElements: candidate.keepElements,
       designNotes: candidate.myPetDesignNotes,
       sourceDesignHandle: sourceDesign?.handle,
+      inkOnly: candidate.inkOnly === true,
     });
     await persistMyPetRunPrompt({
       runId,

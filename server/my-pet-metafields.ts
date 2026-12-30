@@ -173,6 +173,69 @@ export async function backfillUnsetMyPetEnabled(): Promise<{ set: number; skippe
   return { set, skipped, failed };
 }
 
+/** Writes custom.ink_only on the source design product. Does not change the database row. */
+export async function setProductInkOnly(
+  shop: string,
+  token: string,
+  shopifyProductId: string,
+  inkOnly: boolean,
+): Promise<void> {
+  await ensureInkOnlyMetafieldDefinition(shop, token);
+  const data = await adminGql(shop, token, `
+    mutation($metafields: [MetafieldsSetInput!]!) {
+      metafieldsSet(metafields: $metafields) {
+        userErrors { message }
+      }
+    }
+  `, {
+    metafields: [{
+      ownerId: productGid(shopifyProductId),
+      namespace: "custom",
+      key: "ink_only",
+      type: "boolean",
+      value: inkOnly ? "true" : "false",
+    }],
+  });
+  const errors = data?.metafieldsSet?.userErrors || [];
+  if (errors.length) {
+    throw new Error(errors.map((err: { message?: string }) => err.message).filter(Boolean).join("; "));
+  }
+}
+
+/** Idempotent — safe to call whenever Ink only is saved. Never throws on "already exists". */
+export async function ensureInkOnlyMetafieldDefinition(shop: string, token: string): Promise<void> {
+  try {
+    const data = await adminGql(
+      shop,
+      token,
+      `mutation CreateInkOnlyMetafieldDefinition($definition: MetafieldDefinitionInput!) {
+        metafieldDefinitionCreate(definition: $definition) {
+          createdDefinition { id }
+          userErrors { field message code }
+        }
+      }`,
+      {
+        definition: {
+          name: "Ink only",
+          namespace: "custom",
+          key: "ink_only",
+          type: "boolean",
+          ownerType: "PRODUCT",
+          pin: true,
+          description: "When on, My Pet renders the pet in this design's ink colours instead of the photo coat. Off by default.",
+        },
+      },
+    );
+    const userErrors = data?.metafieldDefinitionCreate?.userErrors || [];
+    const hardErrors = userErrors.filter((e: { code?: string }) => e.code !== "TAKEN");
+    if (hardErrors.length) {
+      console.warn(`[my-pet-metafields] ink_only definition userErrors for ${shop}:`, JSON.stringify(hardErrors));
+    }
+  } catch (err) {
+    console.warn(`[my-pet-metafields] ensureInkOnlyMetafieldDefinition failed for ${shop}:`, (err as Error)?.message);
+  }
+}
+
 /** Idempotent — safe to call on every product publish. Never throws on "already exists". */
 export async function ensureMyPetMetafieldDefinition(shop: string, token: string): Promise<void> {
   try {

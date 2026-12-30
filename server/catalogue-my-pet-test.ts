@@ -140,6 +140,7 @@ async function runOne(args: {
     poseNote: row.poseNote || "",
     keepElements: row.keepElements || "",
     designNotes: row.myPetDesignNotes || "",
+    inkOnly: row.inkOnly === true,
   });
   const started = Date.now();
   let edited = "";

@@ -40,7 +40,7 @@ import { storage } from "../storage";
 import { ensureValidOfflineAccessToken } from "../shopify-offline-token";
 import { readVariantShopCents } from "../my-pet-shop-prices";
 import { quoteMyPetFee, type MyPetFeeQuote } from "../my-pet-fee";
-import { setProductMyPetEnabled } from "../my-pet-metafields";
+import { setProductInkOnly, setProductMyPetEnabled } from "../my-pet-metafields";
 import { fulfillableCatalogueVariantIds } from "../catalogue-variant-fulfillment";
 import { trackKlaviyoEvent } from "../klaviyo";
 import {
@@ -126,6 +126,7 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       .select({
         id: designProducts.id,
         title: designProducts.title,
+        handle: designProducts.handle,
         shopifyProductId: designProducts.shopifyProductId,
         myPetEnabled: designProducts.myPetEnabled,
         status: designProducts.status,
@@ -136,17 +137,26 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       .orderBy(asc(designProducts.title));
     const candidateIds = [...new Set(products.map((row) => row.jobId).filter(Boolean))];
     const notesByCandidate = new Map<string, string>();
+    const inkOnlyByCandidate = new Map<string, boolean>();
     if (candidateIds.length) {
       const notes = await db
-        .select({ id: designCandidates.id, myPetDesignNotes: designCandidates.myPetDesignNotes })
+        .select({
+          id: designCandidates.id,
+          myPetDesignNotes: designCandidates.myPetDesignNotes,
+          inkOnly: designCandidates.inkOnly,
+        })
         .from(designCandidates)
         .where(inArray(designCandidates.id, candidateIds));
-      for (const row of notes) notesByCandidate.set(row.id, row.myPetDesignNotes || "");
+      for (const row of notes) {
+        notesByCandidate.set(row.id, row.myPetDesignNotes || "");
+        inkOnlyByCandidate.set(row.id, row.inkOnly === true);
+      }
     }
     res.json({
       products: products.map((row) => ({
         ...row,
         myPetDesignNotes: notesByCandidate.get(row.jobId) || "",
+        inkOnly: inkOnlyByCandidate.get(row.jobId) === true,
       })),
     });
   });
@@ -159,8 +169,10 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
     const enabled = req.body?.enabled;
     const hasEnabled = typeof enabled === "boolean";
     const hasNotes = Object.prototype.hasOwnProperty.call(req.body || {}, "myPetDesignNotes");
-    if (!hasEnabled && !hasNotes) {
-      return res.status(400).json({ error: "enabled must be true or false" });
+    const inkOnly = req.body?.inkOnly;
+    const hasInkOnly = typeof inkOnly === "boolean";
+    if (!hasEnabled && !hasNotes && !hasInkOnly) {
+      return res.status(400).json({ error: "enabled, myPetDesignNotes, or inkOnly is required" });
     }
     const [row] = await db
       .select()
@@ -169,33 +181,76 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       .limit(1);
     if (!row) return res.status(404).json({ error: "Design product not found" });
     let myPetDesignNotes = "";
-    if (hasNotes) {
+    let inkOnlyValue = false;
+    if (hasNotes || hasInkOnly) {
       const [candidate] = await db
-        .select({ id: designCandidates.id, myPetDesignNotes: designCandidates.myPetDesignNotes })
+        .select({
+          id: designCandidates.id,
+          myPetDesignNotes: designCandidates.myPetDesignNotes,
+          inkOnly: designCandidates.inkOnly,
+        })
         .from(designCandidates)
         .where(and(eq(designCandidates.id, row.jobId), eq(designCandidates.shopDomain, shop)))
         .limit(1);
       if (!candidate) return res.status(404).json({ error: "Design not found for this product" });
-      myPetDesignNotes = sanitizeMyPetDesignNotes(req.body.myPetDesignNotes) || "";
-      await db
-        .update(designCandidates)
-        .set({ myPetDesignNotes: myPetDesignNotes || null, updatedAt: new Date() })
-        .where(eq(designCandidates.id, candidate.id));
+      myPetDesignNotes = candidate.myPetDesignNotes || "";
+      inkOnlyValue = candidate.inkOnly === true;
+      if (hasNotes) {
+        myPetDesignNotes = sanitizeMyPetDesignNotes(req.body.myPetDesignNotes) || "";
+        await db
+          .update(designCandidates)
+          .set({ myPetDesignNotes: myPetDesignNotes || null, updatedAt: new Date() })
+          .where(eq(designCandidates.id, candidate.id));
+      }
+      if (hasInkOnly) {
+        const siblings = await db
+          .select({ shopifyProductId: designProducts.shopifyProductId })
+          .from(designProducts)
+          .where(and(eq(designProducts.shop, shop), eq(designProducts.jobId, row.jobId)));
+        const productIds = Array.from(new Set(siblings.map((item) => item.shopifyProductId).filter((id): id is string => Boolean(id))));
+        if (productIds.length) {
+          const installation = await storage.getShopifyInstallationByShop(shop);
+          if (!installation?.accessToken) {
+            return res.status(409).json({ error: "Shopify token is not stored for this store." });
+          }
+          const tokenReady = await ensureValidOfflineAccessToken(installation);
+          const token = tokenReady.ok ? tokenReady.accessToken : installation.accessToken;
+          try {
+            for (const productId of productIds) {
+              await setProductInkOnly(shop, token, productId, inkOnly);
+            }
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            return res.status(502).json({ error: message });
+          }
+        }
+        inkOnlyValue = inkOnly;
+        await db
+          .update(designCandidates)
+          .set({ inkOnly: inkOnlyValue, updatedAt: new Date() })
+          .where(eq(designCandidates.id, candidate.id));
+      }
     } else {
       const [candidate] = await db
-        .select({ myPetDesignNotes: designCandidates.myPetDesignNotes })
+        .select({
+          myPetDesignNotes: designCandidates.myPetDesignNotes,
+          inkOnly: designCandidates.inkOnly,
+        })
         .from(designCandidates)
         .where(eq(designCandidates.id, row.jobId))
         .limit(1);
       myPetDesignNotes = candidate?.myPetDesignNotes || "";
+      inkOnlyValue = candidate?.inkOnly === true;
     }
     let updated = {
       id: row.id,
       title: row.title,
+      handle: row.handle,
       shopifyProductId: row.shopifyProductId,
       myPetEnabled: row.myPetEnabled,
       status: row.status,
       myPetDesignNotes,
+      inkOnly: inkOnlyValue,
     };
     if (hasEnabled) {
       if (!row.shopifyProductId) {
@@ -220,11 +275,12 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
         .returning({
           id: designProducts.id,
           title: designProducts.title,
+          handle: designProducts.handle,
           shopifyProductId: designProducts.shopifyProductId,
           myPetEnabled: designProducts.myPetEnabled,
           status: designProducts.status,
         });
-      updated = { ...saved, myPetDesignNotes };
+      updated = { ...saved, myPetDesignNotes, inkOnly: inkOnlyValue };
     }
     res.json({ product: updated });
   });

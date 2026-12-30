@@ -1469,6 +1469,8 @@ export const designCandidates = pgTable("design_candidates", {
   keepElements: text("keep_elements").notNull().default(""),
   /** Extra My Pet prompt text for this design only. Null or blank leaves the prompt unchanged. */
   myPetDesignNotes: text("my_pet_design_notes"),
+  /** When true, My Pet renders the pet in the design's ink colours instead of the photo coat. */
+  inkOnly: boolean("ink_only").notNull().default(false),
   /** Animal box in artwork space, plus the operator nudge. Null until detected. */
   petMask: jsonb("pet_mask").$type<{
     x: number;

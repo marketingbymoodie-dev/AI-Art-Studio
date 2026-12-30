@@ -7,6 +7,7 @@ import {
   filterAdminProductListings,
   paginateAdminProductListings,
   parseAdminProductsQuery,
+  searchAdminProductListings,
   type AdminProductsMyPetFilter,
   type AdminProductsPageSize,
 } from "@shared/adminProductsList";
@@ -17,8 +18,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Save, Loader2, Search, ExternalLink } from "lucide-react";
+import { Save, Loader2, Search, ExternalLink, X } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import AdminLayout from "@/components/admin-layout";
 import {
   MY_PET_ART_STYLES,
@@ -42,10 +44,12 @@ import {
 type MyPetProductRow = {
   id: string;
   title: string;
+  handle?: string | null;
   shopifyProductId: string | null;
   myPetEnabled: boolean;
   status: string;
   myPetDesignNotes?: string;
+  inkOnly?: boolean;
   jobId?: string;
 };
 
@@ -66,14 +70,20 @@ function MyPetPerProduct() {
   const query = parseAdminProductsQuery(search);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const products = useQuery<{ products: MyPetProductRow[] }>({
     queryKey: ["/api/admin/my-pet-settings/products"],
   });
   const rows = products.data?.products || [];
   const key = ["/api/admin/my-pet-settings/products"];
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchQuery(searchInput), 200);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
   const filtered = useMemo(
-    () => filterAdminProductListings(rows, query.myPet),
-    [rows, query.myPet],
+    () => searchAdminProductListings(filterAdminProductListings(rows, query.myPet), searchQuery),
+    [rows, query.myPet, searchQuery],
   );
   const page = paginateAdminProductListings(filtered, query.page, query.size);
 
@@ -104,6 +114,39 @@ function MyPetPerProduct() {
       if (previous) queryClient.setQueryData(key, previous);
       toast({
         title: "Could not update My Pet",
+        description: parseApiErrorMessage(err),
+        variant: "destructive",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function setInkOnly(row: MyPetProductRow, inkOnly: boolean) {
+    const previous = queryClient.getQueryData<{ products: MyPetProductRow[] }>(key);
+    queryClient.setQueryData(key, {
+      products: (previous?.products || rows).map((item) =>
+        item.id === row.id || (row.jobId && item.jobId === row.jobId)
+          ? { ...item, inkOnly }
+          : item,
+      ),
+    });
+    setBusyId(row.id);
+    try {
+      const res = await apiRequest("PATCH", `/api/admin/my-pet-settings/products/${row.id}`, { inkOnly });
+      const body = await res.json();
+      const saved = body?.product?.inkOnly === true;
+      queryClient.setQueryData(key, {
+        products: ((queryClient.getQueryData<{ products: MyPetProductRow[] }>(key)?.products) || rows).map((item) =>
+          item.id === row.id || (row.jobId && item.jobId === row.jobId)
+            ? { ...item, inkOnly: saved }
+            : item,
+        ),
+      });
+    } catch (err) {
+      if (previous) queryClient.setQueryData(key, previous);
+      toast({
+        title: "Could not update Ink only",
         description: parseApiErrorMessage(err),
         variant: "destructive",
       });
@@ -153,6 +196,35 @@ function MyPetPerProduct() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={searchInput}
+            onChange={(event) => {
+              setSearchInput(event.target.value);
+              if (query.page !== 1) writeQuery({ page: 1 });
+            }}
+            placeholder="Search designs by name…"
+            className="pl-8 pr-8"
+            data-testid="my-pet-product-search"
+            aria-label="Search designs by name"
+          />
+          {searchInput ? (
+            <button
+              type="button"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              aria-label="Clear search"
+              data-testid="my-pet-product-search-clear"
+              onClick={() => {
+                setSearchInput("");
+                setSearchQuery("");
+                if (query.page !== 1) writeQuery({ page: 1 });
+              }}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          ) : null}
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-sm">
             My Pet
@@ -242,6 +314,22 @@ function MyPetPerProduct() {
                         onCheckedChange={(enabled) => { void setEnabled(row, enabled); }}
                       />
                     </div>
+                    <label className="flex items-start gap-2 text-sm">
+                      <Checkbox
+                        checked={row.inkOnly === true}
+                        disabled={busyId === row.id}
+                        data-testid={`my-pet-ink-only-${row.id}`}
+                        aria-label={`Ink only for ${row.title}`}
+                        onCheckedChange={(checked) => { void setInkOnly(row, checked === true); }}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <span className="font-medium">Ink only — use the design's ink colour(s) instead of the pet's real coat colours</span>
+                        <span className="mt-1 block text-xs text-muted-foreground">
+                          For single-ink, lithograph, engraved, or limited-palette designs where the pet should render in the design's own colour palette rather than its real fur colour.
+                        </span>
+                      </span>
+                    </label>
                     <label className="block space-y-1 text-sm">
                       <span>My Pet extra instructions (optional)</span>
                       <Textarea
@@ -255,6 +343,9 @@ function MyPetPerProduct() {
                       />
                       <span className="block text-xs text-muted-foreground">
                         Added to the My Pet prompt for this design only. Leave blank to use the base prompt.
+                      </span>
+                      <span className="block text-xs text-muted-foreground">
+                        If this design needs the pet rendered in the design's own ink colour(s), tick 'Ink only' above instead of writing it as an extra instruction — the extra instructions can't override the base colour rules.
                       </span>
                     </label>
                   </li>

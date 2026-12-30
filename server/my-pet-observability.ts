@@ -139,6 +139,7 @@ async function reconstructWouldHaveSent(shop: string, row: typeof myPetGeneratio
       keepElements: candidate.keepElements,
       designNotes: candidate.myPetDesignNotes,
       sourceDesignHandle: source?.handle || row.sourceDesignHandle || undefined,
+      inkOnly: candidate.inkOnly === true,
     });
     return {
       prompt: assembled.prompt,

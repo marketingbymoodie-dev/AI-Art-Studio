@@ -51,6 +51,42 @@ export const MY_PET_LOCKED_PRINT_RULES =
   "Transparent background. No outline or stroke around text. No added text or watermarks. " +
   "Artwork centred with nothing cropped.";
 
+/**
+ * Inserted once when a source design has Ink only on. Replaces the four
+ * coat-colour preservation lines identified in the prompt diagnostic:
+ * the saved base-prompt coat rule, the locked expression colour take,
+ * the locked identity coat-colour swap, and the pose colouring line.
+ */
+export const MY_PET_INK_ONLY_INSTRUCTION =
+  "Render the pet's coat and markings using ONLY the original artwork's ink colour(s), as light and dark tones of those colour(s). Use the same line, hatching and engraved style as the original. Do NOT use the pet's real coat colour.";
+
+const BASE_PROMPT_REAL_COAT_RULE =
+  /(?:matching its breed shape, markings, features and real coat colours\.\s*)?Keep those colours even if the design is black and white or single-ink, shown as a natural tint inside the same art style and shading\.\s*Do not wash the fur to greyscale or to the design's ink colour\./i;
+
+/** Drop the saved base-prompt coat-colour rule. Leaves every other base sentence. */
+export function stripMyPetBasePromptCoatColourRule(basePrompt: string): string {
+  const stripped = String(basePrompt || "")
+    .replace(BASE_PROMPT_REAL_COAT_RULE, "matching its breed shape, markings and features.")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return stripped || MY_PET_DEFAULT_BASE_PROMPT;
+}
+
+function inkOnlyExpressionRule(): string {
+  return MY_PET_LOCKED_EXPRESSION_RULE.replace(
+    "breed shape, colours, markings, ears and fur",
+    "breed shape, markings, ears and fur",
+  );
+}
+
+function inkOnlyIdentityRule(): string {
+  return MY_PET_LOCKED_IDENTITY_RULE.replace(
+    "breed shape, coat colour, fur and markings",
+    "breed shape, fur and markings",
+  );
+}
+
 export type MyPetCaps = {
   /** Generations per shopper on one product listing (first go plus retries). */
   perListing: number;
@@ -221,6 +257,8 @@ export type MyPetPromptNotes = {
   designNotes?: string;
   /** Source listing handle, used only in the admin prompt breakdown. */
   sourceDesignHandle?: string;
+  /** When true, swap the four coat-colour lines for the ink-only instruction. Default off. */
+  inkOnly?: boolean;
 };
 
 export type MyPetPromptPart = {
@@ -262,8 +300,13 @@ export function assembleMyPetPrompt(
     "App wrapper",
     "Image 1 is the finished design. Image 2 is the shopper's pet.",
   );
-  const base = (settings.basePrompt || "").trim() || MY_PET_DEFAULT_BASE_PROMPT;
+  const inkOnly = notes?.inkOnly === true;
+  const storedBase = (settings.basePrompt || "").trim() || MY_PET_DEFAULT_BASE_PROMPT;
+  const base = inkOnly ? stripMyPetBasePromptCoatColourRule(storedBase) : storedBase;
   push("base-prompt", "Base prompt", "My Pet settings page", base);
+  if (inkOnly) {
+    push("ink-only", "Ink only", "Source design Ink only switch", MY_PET_INK_ONLY_INSTRUCTION);
+  }
   const kept = notes?.keepElements?.trim() || "";
   if (kept) {
     push(
@@ -296,24 +339,40 @@ export function assembleMyPetPrompt(
   if (details.length) {
     push("design-details", "Design details", "App wrapper · style and exact wording", details.join(" "));
   }
-  push("locked-expression", "Locked expression rule", "App locked rule", MY_PET_LOCKED_EXPRESSION_RULE);
-  push("locked-identity", "Locked identity rule", "App locked rule", MY_PET_LOCKED_IDENTITY_RULE);
+  push(
+    "locked-expression",
+    "Locked expression rule",
+    "App locked rule",
+    inkOnly ? inkOnlyExpressionRule() : MY_PET_LOCKED_EXPRESSION_RULE,
+  );
+  push(
+    "locked-identity",
+    "Locked identity rule",
+    "App locked rule",
+    inkOnly ? inkOnlyIdentityRule() : MY_PET_LOCKED_IDENTITY_RULE,
+  );
   const pose = notes?.poseNote?.trim() || "";
   if (pose) {
+    const colouring = inkOnly
+      ? "in the original artwork's ink colour(s)"
+      : "in the shopper's pet's colouring";
     push(
       "design-pose",
       "Design pose",
       "Source design pose note",
-      `DESIGN POSE: ${pose} Draw only those visible parts, in the shopper's pet's colouring. Do not invent a head, leg, paw, ear, or tail that this pose says is hidden.`,
+      `DESIGN POSE: ${pose} Draw only those visible parts, ${colouring}. Do not invent a head, leg, paw, ear, or tail that this pose says is hidden.`,
     );
   }
   const pet = notes?.petDescription?.trim() || "";
   if (pet) {
+    const coatFollow = inkOnly
+      ? "follow this breed. Coat colour follows the ink-only rule"
+      : "follow this breed and coat";
     push(
       "shopper-pet",
       "Shopper's pet",
       "Vision read of the shopper photo",
-      `SHOPPER'S PET: ${pet} Unseen parts, when the design pose shows them, follow this breed and coat. Do not copy the photo's expression.`,
+      `SHOPPER'S PET: ${pet} Unseen parts, when the design pose shows them, ${coatFollow}. Do not copy the photo's expression.`,
     );
   }
   push("locked-print", "Locked print rules", "App locked rule", MY_PET_LOCKED_PRINT_RULES);
