@@ -6,6 +6,7 @@ import {
   MY_PET_LOCKED_IDENTITY_RULE,
   MY_PET_LOCKED_PRINT_RULES,
   MY_PET_SUNBURST_ESTIMATED_COST_USD,
+  assembleMyPetPrompt,
   buildMyPetPrompt,
   collectMyPetSettingsShopDomains,
   defaultMyPetSettings,
@@ -38,6 +39,23 @@ describe("buildMyPetPrompt", () => {
     expect(prompt.indexOf(MY_PET_LOCKED_EXPRESSION_RULE)).toBeLessThan(prompt.indexOf(MY_PET_LOCKED_IDENTITY_RULE));
     expect(prompt.indexOf(MY_PET_LOCKED_IDENTITY_RULE)).toBeLessThan(prompt.lastIndexOf(MY_PET_LOCKED_PRINT_RULES));
     expect(prompt.endsWith(MY_PET_LOCKED_PRINT_RULES)).toBe(true);
+  });
+
+  it("keeps the labelled breakdown joined with the same bytes as buildMyPetPrompt", () => {
+    const settings = defaultMyPetSettings("shop.myshopify.com");
+    const candidate = { species: "dog", artStyle: "woodcut", punchline: "Guilty. Unbothered." };
+    const notes = {
+      designNotes: "Use only the original artwork's ink colours.",
+      sourceDesignHandle: "nice-socks-what-flavor",
+      keepElements: "gold frame",
+      poseNote: "Head only.",
+      petDescription: "Beagle, tan and white.",
+    };
+    const assembled = assembleMyPetPrompt(settings, candidate, notes);
+    expect(assembled.prompt).toBe(buildMyPetPrompt(settings, candidate, notes));
+    expect(assembled.parts.map((part) => part.text).join(" ")).toBe(assembled.prompt);
+    expect(assembled.parts.some((part) => part.key === "design-notes" && part.source.includes("nice-socks-what-flavor"))).toBe(true);
+    expect(assembled.parts.map((part) => part.order)).toEqual(assembled.parts.map((_, index) => index + 1));
   });
 
   it("keeps the identity block and the wording line when the saved base prompt is replaced", () => {

@@ -60,6 +60,8 @@ import PlatformSupportPage from "@/pages/admin/platform-support";
 import PlatformHowToPage from "@/pages/admin/platform-how-to";
 import PlatformNewsletterPage from "@/pages/admin/platform-newsletter";
 import MyPetSettingsPage from "@/pages/admin/my-pet-settings";
+import MyPetRunsPage from "@/pages/admin/my-pet-runs";
+import MyPetSourceDesignsPage from "@/pages/admin/my-pet-source-designs";
 
 // DEV-ONLY: Storefront preview launcher — tree-shaken out of production builds
 import DevStorefrontPreview from "@/pages/dev-storefront-preview";
@@ -121,6 +123,8 @@ function AppRouter() {
       <Route path="/admin/platform/newsletter" component={PlatformNewsletterPage} />
       <Route path="/admin/platform/flat-calibrator/:blueprintId" component={FlatCalibrationMapperPage} />
       <Route path="/admin/my-pet-settings" component={MyPetSettingsPage} />
+      <Route path="/admin/my-pet-runs" component={MyPetRunsPage} />
+      <Route path="/admin/my-pet-source-designs" component={MyPetSourceDesignsPage} />
 
       {/* Creator Marketplace marketing (public) */}
       <Route path="/beta" component={LuxeLandingPage} />

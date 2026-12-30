@@ -1940,8 +1940,19 @@ export const myPetGenerationRuns = pgTable("my_pet_generation_runs", {
   errorMessage: text("error_message"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   finishedAt: timestamp("finished_at"),
+  /** Source catalogue candidate. Null on runs that predate prompt logging. */
+  candidateId: text("candidate_id"),
+  /** Exact prompt string sent to the image model, or the prompt that would have been sent. */
+  finalPrompt: text("final_prompt"),
+  /** Labelled parts in concatenation order. */
+  promptBreakdown: jsonb("prompt_breakdown").$type<Array<{ order: number; key: string; label: string; source: string; text: string }> | null>(),
+  renderModel: text("render_model"),
+  renderQuality: text("render_quality"),
+  sourceDesignHandle: text("source_design_handle"),
+  sourceDesignProductId: text("source_design_product_id"),
 }, (table) => [
   index("my_pet_generation_runs_device_idx").on(table.shopDomain, table.deviceKey, table.shopifyProductId, table.status),
+  index("my_pet_generation_runs_shop_created_idx").on(table.shopDomain, table.createdAt),
 ]);
 export type MyPetGenerationRun = typeof myPetGenerationRuns.$inferSelect;
 

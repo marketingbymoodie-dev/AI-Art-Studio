@@ -12246,6 +12246,16 @@ ${orientationExtra}
           // rare case where that upload has not finished.
           void refreshReusedShadow();
         }
+        if (source === "my-pet" && existing.shopifyProductId) {
+          void import("./my-pet-source-design").then(({ stampMyPetShadowBestEffort }) =>
+            stampMyPetShadowBestEffort({
+              shop,
+              token,
+              shadowProductId: existing.shopifyProductId,
+              designId: persistDesignId,
+            }),
+          );
+        }
         return res.json({
           success: true,
           variantId: existing.shopifyVariantId,
@@ -12316,6 +12326,16 @@ ${orientationExtra}
           }
           if (!joinedDead) {
             if (source === "my-pet") logReusedShadowImage(after.shopifyVariantId);
+            if (source === "my-pet" && after.shopifyProductId) {
+              void import("./my-pet-source-design").then(({ stampMyPetShadowBestEffort }) =>
+                stampMyPetShadowBestEffort({
+                  shop,
+                  token,
+                  shadowProductId: after.shopifyProductId,
+                  designId: persistDesignId,
+                }),
+              );
+            }
             return res.json({
               success: true,
               variantId: after.shopifyVariantId,
@@ -12596,6 +12616,15 @@ ${orientationExtra}
         const bgMark = (name: string, ms: number) => {
           console.log(`${resolveTag} background ${name}=${ms}ms`);
         };
+        void import("./my-pet-source-design").then(({ stampMyPetShadowBestEffort }) =>
+          stampMyPetShadowBestEffort({
+            shop,
+            token,
+            shadowProductId,
+            sourceShopifyProductId: productId,
+            designId: persistDesignId,
+          }),
+        );
         void (async () => {
           const bgStarted = Date.now();
           // The mockup upload used to wait out publish and shipping, so a new

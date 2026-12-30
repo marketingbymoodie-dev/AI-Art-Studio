@@ -35,7 +35,7 @@ import {
   MY_PET_DEFAULT_CAPS,
   MY_PET_DEFAULT_RENDER_PARAMS,
   MY_PET_SUNBURST_ESTIMATED_COST_USD,
-  buildMyPetPrompt,
+  assembleMyPetPrompt,
   evaluateMyPetCap,
   sanitizeMyPetCaps,
   sanitizeMyPetRenderParams,
@@ -61,6 +61,8 @@ import { decodeDataUrlOrBase64Image, getMyPetObject, listMyPetObjectNames, myPet
 import { renderReplicateImageEdit } from "./replit_integrations/image/client";
 import { checkMyPetEdit, describeShopperPet } from "./my-pet-quality";
 import { storage } from "./storage";
+import { lookupSourceDesignForListing } from "./my-pet-source-design";
+import type { MyPetPromptPart } from "@shared/myPetSettings";
 
 // My Pet uses the shared Replicate account (REPLICATE_API_TOKEN) to call Sunburst
 // — openai/gpt-image-2.5-sunburst, the premium tier of the gpt-image-2.5 family
@@ -563,6 +565,32 @@ export type MyPetGenerateResult = {
   colourNames: string[];
 };
 
+async function persistMyPetRunPrompt(args: {
+  runId: string;
+  shop: string;
+  shopifyProductId: string;
+  candidateId: string;
+  prompt: string;
+  parts: MyPetPromptPart[];
+  model: string;
+  quality: string;
+}): Promise<void> {
+  try {
+    const source = await lookupSourceDesignForListing(args.shop, args.shopifyProductId);
+    await db.update(myPetGenerationRuns).set({
+      candidateId: args.candidateId,
+      finalPrompt: args.prompt,
+      promptBreakdown: args.parts,
+      renderModel: args.model,
+      renderQuality: args.quality,
+      sourceDesignHandle: source?.handle || null,
+      sourceDesignProductId: source?.shopifyProductId || args.shopifyProductId,
+    }).where(and(eq(myPetGenerationRuns.id, args.runId), eq(myPetGenerationRuns.shopDomain, args.shop)));
+  } catch (err) {
+    console.warn(`[my-pet] could not store prompt log for ${args.runId.slice(0, 8)}:`, (err as Error)?.message);
+  }
+}
+
 export async function generateMyPetRender(args: {
   shop: string;
   shopifyProductId: string;
@@ -574,6 +602,8 @@ export async function generateMyPetRender(args: {
   sizeId: string | null;
   /** Referring creator, read by the storefront from its own cookie. */
   affiliate?: AffiliateReferralHint | null;
+  /** Generation-run id. Used only to persist the prompt log. */
+  runId?: string;
 }): Promise<MyPetGenerateResult> {
   const [photo] = await db.select().from(myPetPetPhotos).where(eq(myPetPetPhotos.id, args.photoId));
   if (!photo || photo.shopDomain !== args.shop || photo.deviceKey !== args.deviceKey) {
@@ -597,7 +627,8 @@ export async function generateMyPetRender(args: {
   } catch (err) {
     console.warn(`[my-pet] pet description skipped: ${(err as Error)?.message}`);
   }
-  const prompt = buildMyPetPrompt(settings, {
+  const sourceDesign = await lookupSourceDesignForListing(args.shop, args.shopifyProductId);
+  const assembled = assembleMyPetPrompt(settings, {
     species: args.candidate.species,
     artStyle: args.candidate.artStyle,
     punchline: args.candidate.punchline,
@@ -606,7 +637,21 @@ export async function generateMyPetRender(args: {
     poseNote: args.candidate.poseNote,
     keepElements: args.candidate.keepElements,
     designNotes: args.candidate.myPetDesignNotes,
+    sourceDesignHandle: sourceDesign?.handle,
   });
+  const prompt = assembled.prompt;
+  if (args.runId) {
+    await persistMyPetRunPrompt({
+      runId: args.runId,
+      shop: args.shop,
+      shopifyProductId: args.shopifyProductId,
+      candidateId: args.candidate.id,
+      prompt,
+      parts: assembled.parts,
+      model: MY_PET_REPLICATE_MODEL,
+      quality: settings.renderParams.quality,
+    });
+  }
   // Issue 5 (post-staging-93) — prompt diagnostic. getMyPetSettings has no
   // in-memory cache (fresh DB SELECT every call via rowToSettings), so a
   // save from /admin/my-pet-settings is live on the very next generate.
@@ -693,8 +738,30 @@ export async function generateMyPetRender(args: {
       console.warn(`[my-pet] quality check skipped: ${(err as Error)?.message}`);
     }
     if (qa && myPetQualityRetryAllowed(qa.checked && !qa.pass, false)) {
+      const retryPrompt = `${prompt} The previous attempt failed this check: ${qa.reason}. Correct only that.`;
+      if (args.runId) {
+        await persistMyPetRunPrompt({
+          runId: args.runId,
+          shop: args.shop,
+          shopifyProductId: args.shopifyProductId,
+          candidateId: args.candidate.id,
+          prompt: retryPrompt,
+          parts: [
+            ...assembled.parts,
+            {
+              order: assembled.parts.length + 1,
+              key: "quality-retry",
+              label: "Quality retry suffix",
+              source: "App wrapper · quality check",
+              text: `The previous attempt failed this check: ${qa.reason}. Correct only that.`,
+            },
+          ],
+          model: MY_PET_REPLICATE_MODEL,
+          quality: renderParams.quality,
+        });
+      }
       const retry = await runMyPetImageEdit({
-        prompt: `${prompt} The previous attempt failed this check: ${qa.reason}. Correct only that.`,
+        prompt: retryPrompt,
         designUrl,
         petUrl,
         renderParams,
@@ -1066,7 +1133,7 @@ async function completeGenerationRun(runId: string, args: {
   affiliate?: AffiliateReferralHint | null;
 }): Promise<void> {
   try {
-    const result = await generateMyPetRender(args);
+    const result = await generateMyPetRender({ ...args, runId });
     await db.update(myPetGenerationRuns).set({
       status: "complete",
       result,
@@ -1164,6 +1231,32 @@ export async function startMyPetGeneration(args: {
   }
 
   console.log(`[my-pet] generation run started id=${runId.slice(0, 8)}`);
+  try {
+    const settings = await getMyPetSettings(args.shop);
+    const sourceDesign = await lookupSourceDesignForListing(args.shop, args.shopifyProductId);
+    const wouldSend = assembleMyPetPrompt(settings, {
+      species: candidate.species,
+      artStyle: candidate.artStyle,
+      punchline: candidate.punchline,
+    }, {
+      poseNote: candidate.poseNote,
+      keepElements: candidate.keepElements,
+      designNotes: candidate.myPetDesignNotes,
+      sourceDesignHandle: sourceDesign?.handle,
+    });
+    await persistMyPetRunPrompt({
+      runId,
+      shop: args.shop,
+      shopifyProductId: args.shopifyProductId,
+      candidateId: candidate.id,
+      prompt: wouldSend.prompt,
+      parts: wouldSend.parts,
+      model: MY_PET_REPLICATE_MODEL,
+      quality: settings.renderParams.quality,
+    });
+  } catch (err) {
+    console.warn(`[my-pet] could not store would-send prompt for ${runId.slice(0, 8)}:`, (err as Error)?.message);
+  }
   void completeGenerationRun(runId, {
     shop: args.shop,
     shopifyProductId: args.shopifyProductId,

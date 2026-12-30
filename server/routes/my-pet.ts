@@ -640,6 +640,41 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
     res.json(result);
   });
 
+  app.get("/api/admin/my-pet-runs", isAuthenticated, async (req: any, res: Response) => {
+    if (!isMyPetSettingsShop(req.shopDomain)) {
+      return res.status(403).json({ error: "My Pet is not available for this store" });
+    }
+    const { listMyPetAdminRuns } = await import("../my-pet-observability");
+    const limit = Number(req.query.limit || 50);
+    res.json({ runs: await listMyPetAdminRuns(req.shopDomain, limit) });
+  });
+
+  app.get("/api/admin/my-pet-runs/:id", isAuthenticated, async (req: any, res: Response) => {
+    if (!isMyPetSettingsShop(req.shopDomain)) {
+      return res.status(403).json({ error: "My Pet is not available for this store" });
+    }
+    const { getMyPetAdminRun } = await import("../my-pet-observability");
+    const run = await getMyPetAdminRun(req.shopDomain, String(req.params.id || ""));
+    if (!run) return res.status(404).json({ error: "Run not found" });
+    res.json({ run });
+  });
+
+  app.get("/api/admin/my-pet-source-designs", isAuthenticated, async (req: any, res: Response) => {
+    if (!isMyPetSettingsShop(req.shopDomain)) {
+      return res.status(403).json({ error: "My Pet is not available for this store" });
+    }
+    const { listMyPetTriesPerSourceDesign } = await import("../my-pet-observability");
+    res.json({ designs: await listMyPetTriesPerSourceDesign(req.shopDomain) });
+  });
+
+  app.post("/api/admin/my-pet-source-designs/backfill", isAuthenticated, async (req: any, res: Response) => {
+    if (!isMyPetSettingsShop(req.shopDomain)) {
+      return res.status(403).json({ error: "My Pet is not available for this store" });
+    }
+    const { backfillMyPetSourceDesigns } = await import("../my-pet-source-design");
+    res.json(await backfillMyPetSourceDesigns(req.shopDomain));
+  });
+
   app.post("/api/admin/my-pet-orders/resubmit", isAuthenticated, async (req: any, res: Response) => {
     if (!isMyPetSettingsShop(req.shopDomain)) {
       return res.status(403).json({ error: "My Pet is not available for this store" });

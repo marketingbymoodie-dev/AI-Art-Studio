@@ -360,6 +360,11 @@ export default function MyPetSettingsPage() {
             Operator-only. One base prompt for every design, plus optional per-style tweaks. Changes take effect
             immediately — no redeploy.
           </p>
+          <p className="text-sm mt-2">
+            <a href="/admin/my-pet-runs" className="text-primary hover:underline">My Pet Runs</a>
+            {" · "}
+            <a href="/admin/my-pet-source-designs" className="text-primary hover:underline">My Pet tries per source design</a>
+          </p>
         </div>
 
         <MyPetPerProduct />

@@ -98,6 +98,13 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "my_pet_renders",       column: "replicate_prediction_url",    type: "TEXT" },
   { table: "my_pet_renders",       column: "shopify_order_id",            type: "TEXT" },
   { table: "my_pet_renders",       column: "shopify_order_name",          type: "TEXT" },
+  { table: "my_pet_generation_runs", column: "candidate_id",              type: "TEXT" },
+  { table: "my_pet_generation_runs", column: "final_prompt",              type: "TEXT" },
+  { table: "my_pet_generation_runs", column: "prompt_breakdown",          type: "JSONB" },
+  { table: "my_pet_generation_runs", column: "render_model",              type: "TEXT" },
+  { table: "my_pet_generation_runs", column: "render_quality",            type: "TEXT" },
+  { table: "my_pet_generation_runs", column: "source_design_handle",      type: "TEXT" },
+  { table: "my_pet_generation_runs", column: "source_design_product_id",  type: "TEXT" },
   { table: "generation_jobs",       column: "creator_id",                  type: "TEXT" },
   { table: "generation_jobs",       column: "creator_session_id",          type: "TEXT" },
   { table: "product_types",         column: "printify_costs",              type: "TEXT DEFAULT '{}'" },
@@ -2728,7 +2735,14 @@ const TABLE_MIGRATIONS: { name: string; sql: string }[] = [
         "error_code" text,
         "error_message" text,
         "created_at" timestamp DEFAULT NOW() NOT NULL,
-        "finished_at" timestamp
+        "finished_at" timestamp,
+        "candidate_id" text,
+        "final_prompt" text,
+        "prompt_breakdown" jsonb,
+        "render_model" text,
+        "render_quality" text,
+        "source_design_handle" text,
+        "source_design_product_id" text
       )
     `,
   },
@@ -2928,6 +2942,11 @@ const INDEX_MIGRATIONS: { name: string; sql: string }[] = [
     name: "my_pet_generation_runs_device_idx",
     sql: `CREATE INDEX IF NOT EXISTS "my_pet_generation_runs_device_idx"
       ON "my_pet_generation_runs" ("shop_domain", "device_key", "shopify_product_id", "status")`,
+  },
+  {
+    name: "my_pet_generation_runs_shop_created_idx",
+    sql: `CREATE INDEX IF NOT EXISTS "my_pet_generation_runs_shop_created_idx"
+      ON "my_pet_generation_runs" ("shop_domain", "created_at")`,
   },
   {
     name: "my_pet_email_captures_device_product_idx",
