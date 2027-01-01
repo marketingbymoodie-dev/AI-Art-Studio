@@ -108,7 +108,11 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
     if (!isMyPetSettingsShop(req.shopDomain)) {
       return res.status(403).json({ error: "Meta Pixel settings are not available for this store" });
     }
-    const result = await sendMyPetGeneratedTestEvent(req.shopDomain);
+    const result = await sendMyPetGeneratedTestEvent(req.shopDomain, {
+      eventSourceUrl: `https://${req.shopDomain}/`,
+      clientIp: clientIpFromReq(req),
+      clientUserAgent: String(req.headers["user-agent"] || ""),
+    });
     res.json(result);
   });
 

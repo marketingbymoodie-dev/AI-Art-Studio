@@ -8,7 +8,9 @@ import {
   hashMetaEmail,
   isMyPetGeneratedEventId,
   myPetGeneratedValueUsd,
+  metaCapiErrorMessage,
   normalizeFacebookPixelId,
+  shopStorefrontEventUrl,
 } from "./my-pet-meta-capi";
 import { decideShopCapiSkip } from "./my-pet-meta-pixel";
 
@@ -90,13 +92,33 @@ describe("MyPetGenerated CAPI helpers", () => {
       pixelId,
       accessToken: token,
       eventId: "9ada1bcf-0657-4a3f-9443-86a4988f0c1e",
+      eventSourceUrl: "https://petstage.myshopify.com/",
       userData: { client_user_agent: "test" },
       customData: { content_name: "Bruh Softstyle Tee", content_ids: ["1"], content_type: "product", value: 35.95, currency: "USD" },
     });
     expect(posted.ok).toBe(true);
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain(`/v21.0/${pixelId}/events`);
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain(encodeURIComponent(token));
+    const payload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}"));
+    expect(payload.data[0].action_source).toBe("website");
+    expect(payload.data[0].event_source_url).toBe("https://petstage.myshopify.com/");
     expect(decideShopCapiSkip({ enabled: true, pixelId, accessToken: token, configured: true })).toBeNull();
+  });
+
+  it("builds a shop storefront URL and surfaces Meta's Invalid parameter detail", () => {
+    expect(shopStorefrontEventUrl("petstage.myshopify.com")).toBe("https://petstage.myshopify.com/");
+    expect(metaCapiErrorMessage({
+      message: "Invalid parameter",
+      error_user_msg: "The event_source_url parameter is required for website events.",
+    })).toBe("Invalid parameter: The event_source_url parameter is required for website events.");
+  });
+
+  it("sends the admin test event as a website event with a storefront URL", () => {
+    const src = readFileSync(path.join(process.cwd(), "server/my-pet-meta-capi.ts"), "utf8");
+    const testFn = src.slice(src.indexOf("export async function sendMyPetGeneratedTestEvent"));
+    expect(testFn).toContain("eventSourceUrl");
+    expect(testFn).toContain("shopStorefrontEventUrl");
+    expect(testFn).toContain("client_user_agent");
   });
 
   it("does not read the retired global Facebook env vars", () => {
