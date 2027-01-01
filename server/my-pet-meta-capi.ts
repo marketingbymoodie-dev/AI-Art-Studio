@@ -104,9 +104,12 @@ export async function postMyPetGeneratedCapiEvent(args: {
         signal: AbortSignal.timeout(8000),
       },
     );
-    const body = (await res.json().catch(() => ({}))) as { events_received?: number; error?: { message?: string } };
+    const body = (await res.json().catch(() => ({}))) as {
+      events_received?: number;
+      error?: { message?: string; error_user_msg?: string };
+    };
     if (!res.ok) {
-      return { ok: false, status: res.status, error: body.error?.message || `Meta returned HTTP ${res.status}` };
+      return { ok: false, status: res.status, error: metaCapiErrorMessage(body.error) || `Meta returned HTTP ${res.status}` };
     }
     return { ok: true, status: res.status, eventsReceived: body.events_received };
   } catch (err) {
@@ -211,20 +214,44 @@ export async function sendMyPetGeneratedCapi(args: {
   return { ok: true, customData };
 }
 
-export async function sendMyPetGeneratedTestEvent(shop: string): Promise<{ ok: boolean; error?: string; eventsReceived?: number }> {
+export function metaCapiErrorMessage(error?: { message?: string; error_user_msg?: string }): string {
+  const detail = String(error?.error_user_msg || "").trim();
+  const message = String(error?.message || "").trim();
+  if (detail && message && detail !== message) return `${message}: ${detail}`;
+  return detail || message;
+}
+
+export function shopStorefrontEventUrl(shop: string): string {
+  const host = String(shop || "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  return host ? `https://${host}/` : "";
+}
+
+export async function sendMyPetGeneratedTestEvent(shop: string, reqInfo?: {
+  eventSourceUrl?: string;
+  clientIp?: string;
+  clientUserAgent?: string;
+}): Promise<{ ok: boolean; error?: string; eventsReceived?: number }> {
   const { decideShopCapiSkip, loadShopMetaPixelCapi } = await import("./my-pet-meta-pixel");
   const shopCapi = await loadShopMetaPixelCapi(shop);
   const skip = decideShopCapiSkip(shopCapi);
   if (skip) return { ok: false, error: skip };
   const eventId = randomUUID();
+  const eventSourceUrl = String(reqInfo?.eventSourceUrl || shopStorefrontEventUrl(shop)).slice(0, 1024);
+  if (!eventSourceUrl) return { ok: false, error: "Shop storefront URL is required for a website test event" };
+  const userData: Record<string, unknown> = {
+    client_user_agent: String(reqInfo?.clientUserAgent || "AppAI-MyPet-Admin-Test").slice(0, 512),
+  };
+  const clientIp = String(reqInfo?.clientIp || "").trim();
+  if (clientIp && clientIp !== "unknown") userData.client_ip_address = clientIp;
   const posted = await postMyPetGeneratedCapiEvent({
     pixelId: shopCapi.pixelId,
     accessToken: shopCapi.accessToken,
     eventId,
-    userData: { client_user_agent: "AppAI-MyPet-Admin-Test" },
+    eventSourceUrl,
+    userData,
     customData: {
       content_name: "MyPetGenerated test",
-      content_ids: ["test"],
+      content_ids: ["1"],
       content_type: "product",
       value: 1,
       currency: "USD",
