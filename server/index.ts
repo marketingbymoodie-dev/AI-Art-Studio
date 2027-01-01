@@ -292,6 +292,15 @@ app.use((req, res, next) => {
     console.error("[SERVER STARTUP] migration error message:", err?.message ?? String(migrationError));
   }
 
+  try {
+    const { appEncryptionConfigured } = await import("./credential-crypto");
+    if (!appEncryptionConfigured()) {
+      console.error("[SERVER STARTUP] APP_ENCRYPTION_KEY is not set (32-byte hex). Meta Pixel CAPI token reads and writes are blocked.");
+    }
+  } catch (encErr) {
+    console.error("[SERVER STARTUP] APP_ENCRYPTION_KEY check failed:", (encErr as Error)?.message || encErr);
+  }
+
   // ✅ 1) Register API + server routes FIRST
   await registerRoutes(httpServer, app);
 

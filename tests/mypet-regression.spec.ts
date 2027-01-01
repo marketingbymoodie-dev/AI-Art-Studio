@@ -1598,6 +1598,36 @@ test.describe("My Pet on Pet Stage", () => {
     expect(afterColour.preview, "a colour change reverted the design").toBe(false);
     expect(renderIdFromSrc(afterColour.src)).toBe("");
   });
+
+  test("MyPetGenerated POST skips CAPI when the shop has no pixel config", async ({ page }) => {
+    await openStore(page, SOCKS);
+    const saved = await waitForSavedDesign(page);
+    const renderId = renderIdFromSrc(saved.src);
+    expect(renderId).toMatch(/^[0-9a-f-]{36}$/i);
+    const productId = await page.locator(".appai-my-pet").getAttribute("data-product-id");
+    expect(productId).toBeTruthy();
+    const result = await page.evaluate(async ({ renderId, productId }) => {
+      const deviceKey = window.localStorage.getItem("appai_my_pet_device_v1") || "";
+      const eventId = crypto.randomUUID();
+      const res = await fetch("/apps/appai/my-pet/generated-event", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          renderId,
+          shopifyProductId: productId,
+          event_id: eventId,
+          eventSourceUrl: window.location.href,
+          deviceKey,
+        }),
+      });
+      return { status: res.status, body: await res.json() };
+    }, { renderId, productId });
+    expect(result.status).toBe(200);
+    expect(result.body.ok).toBe(true);
+    expect(result.body.skipped).toBe("shop_capi_missing_config");
+    expect(JSON.stringify(result.body)).not.toMatch(/access_token|EAA/);
+  });
 });
 
 /**

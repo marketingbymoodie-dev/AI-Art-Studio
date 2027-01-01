@@ -455,6 +455,8 @@ export default function MyPetSettingsPage() {
             <a href="/admin/my-pet-runs" className="text-primary hover:underline">My Pet Runs</a>
             {" · "}
             <a href="/admin/my-pet-source-designs" className="text-primary hover:underline">My Pet tries per source design</a>
+            {" · "}
+            <a href="/admin/meta-pixel" className="text-primary hover:underline">Meta Pixel</a>
           </p>
         </div>
 

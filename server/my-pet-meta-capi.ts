@@ -3,7 +3,7 @@
  * Client and server share event_id so Meta can dedup. Missing token or
  * pixel id skips the POST; generation itself is never blocked.
  */
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 
 export const MY_PET_GENERATED_EVENT = "MyPetGenerated";
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -76,6 +76,44 @@ async function shopAccessToken(shop: string): Promise<string> {
   return tokenReady.ok ? tokenReady.accessToken : installation.accessToken;
 }
 
+export async function postMyPetGeneratedCapiEvent(args: {
+  pixelId: string;
+  accessToken: string;
+  eventId: string;
+  eventSourceUrl?: string;
+  userData: Record<string, unknown>;
+  customData: MyPetGeneratedCustomData | Record<string, unknown>;
+}): Promise<{ ok: boolean; status: number; error?: string; eventsReceived?: number }> {
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/${args.pixelId}/events?access_token=${encodeURIComponent(args.accessToken)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          data: [{
+            event_name: MY_PET_GENERATED_EVENT,
+            event_time: Math.floor(Date.now() / 1000),
+            event_id: args.eventId,
+            action_source: "website",
+            event_source_url: String(args.eventSourceUrl || "").slice(0, 1024) || undefined,
+            user_data: args.userData,
+            custom_data: args.customData,
+          }],
+        }),
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    const body = (await res.json().catch(() => ({}))) as { events_received?: number; error?: { message?: string } };
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: body.error?.message || `Meta returned HTTP ${res.status}` };
+    }
+    return { ok: true, status: res.status, eventsReceived: body.events_received };
+  } catch (err) {
+    return { ok: false, status: 0, error: (err as Error)?.message || "Could not reach Meta" };
+  }
+}
+
 export async function sendMyPetGeneratedCapi(args: {
   shop: string;
   deviceKey: string;
@@ -139,16 +177,15 @@ export async function sendMyPetGeneratedCapi(args: {
     surchargeCents: settings.surchargeCents,
   });
 
-  const accessToken = String(process.env.FACEBOOK_CAPI_ACCESS_TOKEN || "").trim();
-  if (!accessToken) {
-    console.warn("[my-pet] MyPetGenerated CAPI skipped: FACEBOOK_CAPI_ACCESS_TOKEN is not set");
-    return { ok: true, skipped: "missing_token", customData };
+  const { decideShopCapiSkip, loadShopMetaPixelCapi } = await import("./my-pet-meta-pixel");
+  const shopCapi = await loadShopMetaPixelCapi(args.shop);
+  const skip = decideShopCapiSkip(shopCapi);
+  if (skip) {
+    console.warn(`[my-pet] MyPetGenerated CAPI skipped: ${skip} shop=${args.shop}`);
+    return { ok: true, skipped: skip, customData };
   }
-  const pixelId = normalizeFacebookPixelId(process.env.FACEBOOK_PIXEL_ID) || normalizeFacebookPixelId(args.pixelIdHint);
-  if (!pixelId) {
-    console.warn("[my-pet] MyPetGenerated CAPI skipped: Facebook pixel id is not available");
-    return { ok: true, skipped: "missing_pixel", customData };
-  }
+  const accessToken = shopCapi.accessToken;
+  const pixelId = shopCapi.pixelId;
 
   const userData: Record<string, unknown> = {};
   if (args.clientUserAgent) userData.client_user_agent = args.clientUserAgent.slice(0, 512);
@@ -158,32 +195,45 @@ export async function sendMyPetGeneratedCapi(args: {
     if (email) userData.em = [hashMetaEmail(email)];
   }
 
-  try {
-    const res = await fetch(
-      `https://graph.facebook.com/v21.0/${pixelId}/events?access_token=${encodeURIComponent(accessToken)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          data: [{
-            event_name: MY_PET_GENERATED_EVENT,
-            event_time: Math.floor(Date.now() / 1000),
-            event_id: args.eventId,
-            action_source: "website",
-            event_source_url: String(args.eventSourceUrl || "").slice(0, 1024) || undefined,
-            user_data: userData,
-            custom_data: customData,
-          }],
-        }),
-        signal: AbortSignal.timeout(8000),
-      },
-    );
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      console.warn(`[my-pet] MyPetGenerated CAPI HTTP ${res.status}: ${text.slice(0, 240)}`);
-    }
-  } catch (err) {
-    console.warn("[my-pet] MyPetGenerated CAPI failed:", (err as Error)?.message || err);
+  const posted = await postMyPetGeneratedCapiEvent({
+    pixelId,
+    accessToken,
+    eventId: args.eventId,
+    eventSourceUrl: args.eventSourceUrl,
+    userData,
+    customData,
+  });
+  if (!posted.ok) {
+    console.warn(`[my-pet] MyPetGenerated CAPI failed shop=${args.shop}: ${posted.error || posted.status}`);
+  } else {
+    console.log(`[my-pet] MyPetGenerated CAPI sent shop=${args.shop} pixel=${pixelId} event_id=${args.eventId}`);
   }
   return { ok: true, customData };
+}
+
+export async function sendMyPetGeneratedTestEvent(shop: string): Promise<{ ok: boolean; error?: string; eventsReceived?: number }> {
+  const { decideShopCapiSkip, loadShopMetaPixelCapi } = await import("./my-pet-meta-pixel");
+  const shopCapi = await loadShopMetaPixelCapi(shop);
+  const skip = decideShopCapiSkip(shopCapi);
+  if (skip) return { ok: false, error: skip };
+  const eventId = randomUUID();
+  const posted = await postMyPetGeneratedCapiEvent({
+    pixelId: shopCapi.pixelId,
+    accessToken: shopCapi.accessToken,
+    eventId,
+    userData: { client_user_agent: "AppAI-MyPet-Admin-Test" },
+    customData: {
+      content_name: "MyPetGenerated test",
+      content_ids: ["test"],
+      content_type: "product",
+      value: 1,
+      currency: "USD",
+    },
+  });
+  if (!posted.ok) {
+    console.warn(`[my-pet] MyPetGenerated test CAPI failed shop=${shop}: ${posted.error || posted.status}`);
+    return { ok: false, error: posted.error || "Test event failed" };
+  }
+  console.log(`[my-pet] MyPetGenerated test CAPI sent shop=${shop} pixel=${shopCapi.pixelId} event_id=${eventId}`);
+  return { ok: true, eventsReceived: posted.eventsReceived };
 }
