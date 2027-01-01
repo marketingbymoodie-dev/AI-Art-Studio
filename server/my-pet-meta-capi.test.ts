@@ -1,6 +1,8 @@
+import { randomBytes } from "crypto";
 import { readFileSync } from "fs";
 import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { decryptAppSecret, encryptAppSecret } from "./credential-crypto";
 import {
   buildMyPetGeneratedCustomData,
   hashMetaEmail,
@@ -8,10 +10,12 @@ import {
   myPetGeneratedValueUsd,
   normalizeFacebookPixelId,
 } from "./my-pet-meta-capi";
+import { decideShopCapiSkip } from "./my-pet-meta-pixel";
 
 describe("MyPetGenerated CAPI helpers", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   it("accepts a UUID event id and rejects other strings", () => {
@@ -58,5 +62,47 @@ describe("MyPetGenerated CAPI helpers", () => {
     expect(js).toContain("my-pet/generated-event");
     const liquid = readFileSync(path.join(process.cwd(), "extensions/theme-extension/blocks/my-pet.liquid"), "utf8");
     expect(liquid).toContain("data-product-title=");
+  });
+
+  it("round-trips a CAPI token through APP_ENCRYPTION_KEY and never stores plaintext", () => {
+    const env = { APP_ENCRYPTION_KEY: randomBytes(32).toString("hex") };
+    const token = "EAABsbCS1iHgBAKtestTokenValue9876";
+    const stored = encryptAppSecret(token, env);
+    expect(stored.startsWith("v1:")).toBe(true);
+    expect(stored).not.toContain(token);
+    expect(decryptAppSecret(stored, env)).toBe(token);
+  });
+
+  it("skips CAPI when the shop is unconfigured, disabled, or missing credentials", () => {
+    expect(decideShopCapiSkip({ enabled: false, pixelId: "", accessToken: "", configured: false })).toBe("shop_capi_missing_config");
+    expect(decideShopCapiSkip({ enabled: false, pixelId: "1234567890", accessToken: "token", configured: true })).toBe("shop_capi_disabled");
+    expect(decideShopCapiSkip({ enabled: true, pixelId: "1234567890", accessToken: "", configured: true })).toBe("shop_capi_missing_config");
+    expect(decideShopCapiSkip({ enabled: true, pixelId: "1234567890", accessToken: "token", configured: true })).toBeNull();
+  });
+
+  it("posts CAPI to the shop pixel id when config is complete", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ events_received: 1 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { postMyPetGeneratedCapiEvent } = await import("./my-pet-meta-capi");
+    const pixelId = "1234567890";
+    const token = "shop-token-value";
+    const posted = await postMyPetGeneratedCapiEvent({
+      pixelId,
+      accessToken: token,
+      eventId: "9ada1bcf-0657-4a3f-9443-86a4988f0c1e",
+      userData: { client_user_agent: "test" },
+      customData: { content_name: "Bruh Softstyle Tee", content_ids: ["1"], content_type: "product", value: 35.95, currency: "USD" },
+    });
+    expect(posted.ok).toBe(true);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(`/v21.0/${pixelId}/events`);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(encodeURIComponent(token));
+    expect(decideShopCapiSkip({ enabled: true, pixelId, accessToken: token, configured: true })).toBeNull();
+  });
+
+  it("does not read the retired global Facebook env vars", () => {
+    const src = readFileSync(path.join(process.cwd(), "server/my-pet-meta-capi.ts"), "utf8");
+    expect(src).not.toContain("FACEBOOK_CAPI_ACCESS_TOKEN");
+    expect(src).not.toContain("FACEBOOK_PIXEL_ID");
+    expect(src).toContain("loadShopMetaPixelCapi");
   });
 });

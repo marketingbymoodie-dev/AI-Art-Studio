@@ -38,7 +38,8 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { designCandidates, designProducts } from "@shared/schema";
 import { storage } from "../storage";
 import { ensureValidOfflineAccessToken } from "../shopify-offline-token";
-import { sendMyPetGeneratedCapi } from "../my-pet-meta-capi";
+import { sendMyPetGeneratedCapi, sendMyPetGeneratedTestEvent } from "../my-pet-meta-capi";
+import { getShopMetaPixelPublic, saveShopMetaPixelSettings } from "../my-pet-meta-pixel";
 import { setProductInkOnly, setProductMyPetEnabled } from "../my-pet-metafields";
 import { fulfillableCatalogueVariantIds } from "../catalogue-variant-fulfillment";
 
@@ -69,6 +70,37 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
   if (process.env.NODE_ENV !== "test") startMyPetSweepInterval();
 
   // ── Admin settings (Petposterous-only today; see isMyPetSettingsShop) ──────
+  app.get("/api/admin/meta-pixel", isAuthenticated, async (req: any, res: Response) => {
+    if (!isMyPetSettingsShop(req.shopDomain)) {
+      return res.status(403).json({ error: "Meta Pixel settings are not available for this store" });
+    }
+    res.json(await getShopMetaPixelPublic(req.shopDomain));
+  });
+
+  app.put("/api/admin/meta-pixel", isAuthenticated, async (req: any, res: Response) => {
+    if (!isMyPetSettingsShop(req.shopDomain)) {
+      return res.status(403).json({ error: "Meta Pixel settings are not available for this store" });
+    }
+    try {
+      const saved = await saveShopMetaPixelSettings(req.shopDomain, {
+        enabled: req.body?.enabled,
+        pixelId: req.body?.pixelId,
+        accessToken: req.body?.accessToken,
+      });
+      res.json(saved);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || "Could not save Meta Pixel settings" });
+    }
+  });
+
+  app.post("/api/admin/meta-pixel/test-event", isAuthenticated, async (req: any, res: Response) => {
+    if (!isMyPetSettingsShop(req.shopDomain)) {
+      return res.status(403).json({ error: "Meta Pixel settings are not available for this store" });
+    }
+    const result = await sendMyPetGeneratedTestEvent(req.shopDomain);
+    res.json(result);
+  });
+
   app.get("/api/admin/my-pet-settings", isAuthenticated, async (req: any, res: Response) => {
     if (!isMyPetSettingsShop(req.shopDomain)) {
       return res.status(403).json({ error: "My Pet settings are not available for this store" });
@@ -405,7 +437,6 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
         clientIp: clientIpFromReq(req),
         clientUserAgent: String(req.headers["user-agent"] || ""),
         loggedInCustomerId: String((req.query as Record<string, string>).logged_in_customer_id || ""),
-        pixelIdHint: String(req.body?.pixelId || ""),
       });
       res.json({ ok: true, skipped: result.skipped || null, deviceKey: signed });
     } catch (err: any) {

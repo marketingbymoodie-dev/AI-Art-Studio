@@ -375,6 +375,17 @@ export default function AdminSettings() {
       <div className="space-y-6">
         <Card>
           <CardHeader>
+            <CardTitle>Integrations → Meta Pixel</CardTitle>
+            <CardDescription>
+              Per-shop Conversions API settings for MyPetGenerated. The browser pixel stays with the Facebook & Instagram sales channel.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <a href="/admin/meta-pixel" className="text-primary hover:underline">Open Meta Pixel settings</a>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Store className="h-5 w-5" />
               Printify Integration

@@ -1862,6 +1862,12 @@ export const myPetSettings = pgTable("my_pet_settings", {
   myPetEmailFromName: text("my_pet_email_from_name"),
   myPetEmailFromAddress: text("my_pet_email_from_address"),
   myPetEmailReplyTo: text("my_pet_email_reply_to"),
+  /** Per-shop Meta CAPI. Default off until the merchant saves a pixel ID and token. */
+  metaPixelEnabled: boolean("meta_pixel_enabled").notNull().default(false),
+  metaPixelId: text("meta_pixel_id"),
+  /** AES-256-GCM ciphertext. Never returned to the admin UI or storefront. */
+  metaPixelCapiAccessToken: text("meta_pixel_capi_access_token"),
+  metaPixelConfiguredAt: timestamp("meta_pixel_configured_at"),
 });
 export type MyPetSettingsRow = typeof myPetSettings.$inferSelect;
 

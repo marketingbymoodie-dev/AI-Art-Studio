@@ -282,6 +282,10 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "my_pet_settings",           column: "my_pet_email_from_name",  type: "TEXT" },
   { table: "my_pet_settings",           column: "my_pet_email_from_address", type: "TEXT" },
   { table: "my_pet_settings",           column: "my_pet_email_reply_to",   type: "TEXT" },
+  { table: "my_pet_settings",           column: "meta_pixel_enabled",      type: "BOOLEAN NOT NULL DEFAULT FALSE" },
+  { table: "my_pet_settings",           column: "meta_pixel_id",           type: "TEXT" },
+  { table: "my_pet_settings",           column: "meta_pixel_capi_access_token", type: "TEXT" },
+  { table: "my_pet_settings",           column: "meta_pixel_configured_at", type: "TIMESTAMP" },
   { table: "published_products",        column: "price_surcharge_cents",   type: "INTEGER" },
   // Merchant own-key entitlement (unused until merchant own-key mode ships).
   { table: "merchants",                 column: "can_use_own_api_keys",    type: "BOOLEAN NOT NULL DEFAULT FALSE" },

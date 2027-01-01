@@ -90,6 +90,7 @@ const platformMenuItems = [
   // Operator-only today (gated server-side by isMyPetSettingsShop, independently
   // of platform-admin access, so it can open to a merchant later on its own).
   { title: "My Pet Settings", url: "/admin/my-pet-settings", icon: Camera },
+  { title: "Meta Pixel", url: "/admin/meta-pixel", icon: Activity },
   { title: "Pricing Modeller", url: "/admin/platform/pricing-modeller", icon: CreditCard },
   { title: "Creator Marketplace", url: "/admin/platform/creators", icon: Users },
   { title: "Landing page", url: "/admin/platform/landing", icon: Megaphone },

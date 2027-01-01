@@ -435,6 +435,9 @@ export default function MyPetSettingsPage() {
             Operator-only. One base prompt for every design, plus optional per-style tweaks. Changes take effect
             immediately — no redeploy.
           </p>
+          <p className="text-sm mt-2">
+            <a href="/admin/meta-pixel" className="text-primary hover:underline">Meta Pixel</a>
+          </p>
         </div>
 
         <MyPetPerProduct />
