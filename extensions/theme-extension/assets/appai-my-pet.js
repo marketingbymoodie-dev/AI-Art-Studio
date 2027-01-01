@@ -1504,6 +1504,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
 
     var candidateId = root.getAttribute('data-candidate-id');
     var shopifyProductId = root.getAttribute('data-product-id');
+    var productTitle = root.getAttribute('data-product-title') || '';
     var pageUrl = root.getAttribute('data-page-url') || window.location.href;
     // "inline" paints the design on the product hero and uses the page's
     // colour, size, and Add to cart. "modal" keeps the Your design popup.
@@ -10450,6 +10451,131 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
     var progressStartedAt = 0;
     var statusMisses = 0;
     var generationApplied = false;
+    var myPetGeneratedWatchToken = 0;
+    var myPetGeneratedFiredFor = '';
+
+    function newMyPetGeneratedEventId() {
+      try {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+          return window.crypto.randomUUID();
+        }
+      } catch (e) {}
+      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (ch) {
+        var n = Math.random() * 16 | 0;
+        var v = ch === 'x' ? n : (n & 0x3 | 0x8);
+        return v.toString(16);
+      });
+    }
+
+    function facebookPixelIdFromPage() {
+      try {
+        if (!window.fbq || typeof window.fbq.getState !== 'function') return '';
+        var pixels = window.fbq.getState() && window.fbq.getState().pixels;
+        if (!pixels || !pixels.length) return '';
+        var id = String((pixels[0] && (pixels[0].id || pixels[0].pixelId)) || '').replace(/\D/g, '');
+        return id;
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function myPetGeneratedCustomData() {
+      var info = currentVariantInfo(root);
+      var variantId = String((info && info.variantId) || '').replace(/\D/g, '');
+      var cents = 0;
+      if (state.variantShopCents && variantId && Number(state.variantShopCents[variantId]) > 0) {
+        cents = Math.round(Number(state.variantShopCents[variantId]));
+      }
+      if (!(cents > 0)) {
+        try {
+          var variants = JSON.parse(root.getAttribute('data-variants') || '[]');
+          for (var i = 0; i < variants.length; i++) {
+            if (String(variants[i].id) !== String(variantId) && String(variants[i].id) !== String(info.variantId)) continue;
+            var priceText = String(variants[i].price == null ? '' : variants[i].price);
+            var raw = Number(priceText);
+            if (raw > 0) cents = priceText.indexOf('.') !== -1 ? Math.round(raw * 100) : Math.round(raw);
+            break;
+          }
+        } catch (ePrice) {}
+      }
+      var fee = state.surchargeCents > 0 ? Math.round(Number(state.surchargeCents)) : 0;
+      return {
+        content_name: String(productTitle || '').trim() || document.title || 'My Pet design',
+        content_ids: [String(shopifyProductId || '').replace(/\D/g, '')].filter(Boolean),
+        content_type: 'product',
+        value: Math.round(cents + fee) / 100,
+        currency: 'USD',
+      };
+    }
+
+    function generatedDesignVisibleOnShirt() {
+      if (previewMode !== 'inline') {
+        var img = document.querySelector('.appai-my-pet-modal__body img.appai-preview-img');
+        return !!(img && img.complete && img.naturalWidth > 0);
+      }
+      if (designTransitionActive() || state.openingCover) return false;
+      return heroPaintedSaved(generatedHeroUrl());
+    }
+
+    function fireMyPetGenerated(genRes) {
+      if (!genRes || !genRes.renderId) return;
+      if (myPetGeneratedFiredFor === genRes.renderId) return;
+      myPetGeneratedFiredFor = genRes.renderId;
+      var eventId = newMyPetGeneratedEventId();
+      var customData = myPetGeneratedCustomData();
+      try {
+        if (typeof window.fbq === 'function') {
+          window.fbq('trackCustom', 'MyPetGenerated', customData, { eventID: eventId });
+        } else if (!window.__appaiMyPetPixelWarned) {
+          window.__appaiMyPetPixelWarned = true;
+          console.warn('[My Pet] Meta Pixel is not on this page; MyPetGenerated was not sent to the browser pixel.');
+        }
+      } catch (ePixel) {
+        console.warn('[My Pet] MyPetGenerated pixel fire failed');
+      }
+      postJson('my-pet/generated-event', {
+        renderId: genRes.renderId,
+        shopifyProductId: shopifyProductId,
+        variantId: (currentVariantInfo(root) || {}).variantId || '',
+        event_id: eventId,
+        eventSourceUrl: window.location.href,
+        pixelId: facebookPixelIdFromPage(),
+      }).catch(function () { return null; });
+    }
+
+    function armMyPetGeneratedEvent(genRes) {
+      var renderId = genRes && genRes.renderId;
+      if (!renderId) return;
+      var token = ++myPetGeneratedWatchToken;
+      var started = Date.now();
+      function afterPaint() {
+        if (token !== myPetGeneratedWatchToken) return;
+        if (state.renderId !== renderId || state.reverted) return;
+        if (!generatedDesignVisibleOnShirt()) {
+          tick();
+          return;
+        }
+        fireMyPetGenerated(genRes);
+      }
+      function tick() {
+        if (token !== myPetGeneratedWatchToken) return;
+        if (state.renderId !== renderId || state.reverted) return;
+        if (generatedDesignVisibleOnShirt()) {
+          if (window.requestAnimationFrame) {
+            window.requestAnimationFrame(function () {
+              window.requestAnimationFrame(afterPaint);
+            });
+          } else {
+            setTimeout(afterPaint, 0);
+          }
+          return;
+        }
+        if (Date.now() - started > 20000) return;
+        setTimeout(tick, 100);
+      }
+      if (window.requestAnimationFrame) window.requestAnimationFrame(function () { setTimeout(tick, 0); });
+      else setTimeout(tick, 0);
+    }
 
     function rememberPending(jobId) {
       writePending(shopifyProductId, {
@@ -10493,6 +10619,7 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       writeStoredRender(shopifyProductId, genRes.renderId, genRes.jobId, genRes.colorName || currentColourName(), currentSizeName());
       probeCartForRender(genRes.renderId);
       paintGeneratedDesign(genRes);
+      armMyPetGeneratedEvent(genRes);
       if (generationPicker && generationPicker.overlay) generationPicker.overlay.remove();
       refreshCapStatus().catch(function () { return null; });
     }
@@ -10657,6 +10784,8 @@ myPetLog('[My Pet] script build=debug-quiet loaded');
       uploadPhotoId = null;
       statusMisses = 0;
       generationApplied = false;
+      myPetGeneratedWatchToken += 1;
+      myPetGeneratedFiredFor = '';
       var token = ++generationToken;
       stopWatching();
       openGenerationProgress(Date.now());

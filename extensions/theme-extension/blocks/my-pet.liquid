@@ -35,6 +35,7 @@
     id="appai-my-pet-{{ block.id }}"
     data-candidate-id="{{ candidate_id | escape }}"
     data-product-id="{{ product.id }}"
+    data-product-title="{{ product.title | escape }}"
     data-shop-domain="{{ shop.permanent_domain }}"
     data-variants="{{ product.variants | json | escape }}"
     data-color-swatches="{{ color_swatches_json | escape }}"
