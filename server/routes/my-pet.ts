@@ -40,6 +40,7 @@ import { storage } from "../storage";
 import { ensureValidOfflineAccessToken } from "../shopify-offline-token";
 import { readVariantShopCents } from "../my-pet-shop-prices";
 import { quoteMyPetFee, type MyPetFeeQuote } from "../my-pet-fee";
+import { sendMyPetGeneratedCapi } from "../my-pet-meta-capi";
 import { setProductInkOnly, setProductMyPetEnabled } from "../my-pet-metafields";
 import { fulfillableCatalogueVariantIds } from "../catalogue-variant-fulfillment";
 import { trackKlaviyoEvent } from "../klaviyo";
@@ -451,6 +452,29 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       res.json({ ok: true, ...result, deviceKey: signed });
     } catch (err: any) {
       res.json({ ok: false, error: err?.message || "Could not save colour and size", deviceKey: signed });
+    }
+  });
+
+  app.post("/api/proxy/my-pet/generated-event", myPetProxyAuth, async (req: Request, res: Response) => {
+    const shop = (req as any).proxyShop as string;
+    const { deviceKey, signed } = ensureMyPetDeviceKeyFromProxy(req, res);
+    try {
+      const result = await sendMyPetGeneratedCapi({
+        shop,
+        deviceKey,
+        renderId: String(req.body?.renderId || ""),
+        shopifyProductId: String(req.body?.shopifyProductId || ""),
+        variantId: String(req.body?.variantId || ""),
+        eventId: String(req.body?.event_id || ""),
+        eventSourceUrl: String(req.body?.eventSourceUrl || ""),
+        clientIp: clientIpFromReq(req),
+        clientUserAgent: String(req.headers["user-agent"] || ""),
+        loggedInCustomerId: String((req.query as Record<string, string>).logged_in_customer_id || ""),
+        pixelIdHint: String(req.body?.pixelId || ""),
+      });
+      res.json({ ok: true, skipped: result.skipped || null, deviceKey: signed });
+    } catch (err: any) {
+      res.json({ ok: false, error: err?.message || "Could not record that design", deviceKey: signed });
     }
   });
 
