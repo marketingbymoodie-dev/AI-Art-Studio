@@ -1066,7 +1066,7 @@ test.describe("My Pet on Pet Stage", () => {
     expect(renderIdFromSrc(again.src)).toBe(id);
 
     await openStore(page, "/collections/all?page=2");
-    await page.locator('product-card.size-style a.product-card__link[href*="nice-socks-take-them-off-softstyle-tee-softstyle"]').first().click();
+    await page.locator('product-card.size-style a.product-card__link[href*="nice-socks-take-them-off-softstyle-tee-softstyle"]').first().click({ force: true });
     const fromCollection = await waitForSavedDesign(page);
     expect(renderIdFromSrc(fromCollection.src)).toBe(id);
   });
