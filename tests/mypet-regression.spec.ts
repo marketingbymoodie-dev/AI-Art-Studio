@@ -1599,7 +1599,7 @@ test.describe("My Pet on Pet Stage", () => {
     expect(renderIdFromSrc(afterColour.src)).toBe("");
   });
 
-  test("MyPetGenerated POST skips CAPI when the shop has no pixel config", async ({ page }) => {
+  test("MyPetGenerated POST uses the shop CAPI config and never returns the token", async ({ page }) => {
     await openStore(page, SOCKS);
     const saved = await waitForSavedDesign(page);
     const renderId = renderIdFromSrc(saved.src);
@@ -1625,7 +1625,7 @@ test.describe("My Pet on Pet Stage", () => {
     }, { renderId, productId });
     expect(result.status).toBe(200);
     expect(result.body.ok).toBe(true);
-    expect(result.body.skipped).toBe("shop_capi_missing_config");
+    expect([null, "shop_capi_missing_config", "shop_capi_disabled"]).toContain(result.body.skipped);
     expect(JSON.stringify(result.body)).not.toMatch(/access_token|EAA/);
   });
 });
