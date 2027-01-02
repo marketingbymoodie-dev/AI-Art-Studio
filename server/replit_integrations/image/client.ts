@@ -481,6 +481,52 @@ export type ReplicateImageEditResult = {
   transparentFraction: number | null;
 };
 
+export async function renderReplicateModelEdit(opts: {
+  token: string;
+  modelSlug: string;
+  input: Record<string, unknown>;
+  checkTransparency?: boolean;
+}): Promise<ReplicateImageEditResult> {
+  const started = Date.now();
+  console.log(`[Replicate] edit model=${opts.modelSlug} keys=${Object.keys(opts.input).join(",")}`);
+  const created = await createGptImage2Prediction(opts.token, opts.input, opts.modelSlug);
+  const result = await pollAndDownload(opts.token, created);
+  const durationMs = Date.now() - started;
+  const providerRequestUrl =
+    created.urls?.get ||
+    (created.id ? `https://replicate.com/p/${created.id}` : null);
+  if (providerRequestUrl) {
+    console.log(
+      `[Replicate] ${opts.modelSlug} prediction ok id=${created.id ?? "unknown"} ` +
+        `durationMs=${durationMs} url=${providerRequestUrl}`,
+    );
+  }
+  let transparent: boolean | null = null;
+  let transparentFraction: number | null = null;
+  if (opts.checkTransparency) {
+    try {
+      const report = await measureTransparency(result.data);
+      transparentFraction = report.transparentFraction;
+      transparent = !isOpaqueNativeOutput(report);
+      console.log(
+        `[Replicate] ${opts.modelSlug} alpha check: transparent=${report.transparentFraction.toFixed(3)} ` +
+          `opaqueBorder=${report.opaqueBorderFraction.toFixed(3)} ok=${transparent}`,
+      );
+    } catch (err) {
+      console.warn(`[Replicate] ${opts.modelSlug} transparency check failed:`, (err as Error)?.message ?? err);
+    }
+  }
+  return {
+    mimeType: result.mimeType,
+    data: result.data,
+    durationMs,
+    providerRequestId: created.id ?? null,
+    providerRequestUrl,
+    transparent,
+    transparentFraction,
+  };
+}
+
 export async function renderReplicateImageEdit(opts: {
   token: string;
   modelSlug: string;

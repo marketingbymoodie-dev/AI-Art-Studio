@@ -15,9 +15,9 @@ import { designCandidates } from "@shared/schema";
 import { catalogueConceptShopAllowed } from "./catalogue-concept";
 import { db } from "./db";
 import { recordGenerationEvent } from "./generation-events";
-import { CREDENTIALS } from "./generation-providers";
 import { readChoice, readLibraryObject, removeLibraryObject, signedLibraryUrl, writeLibraryObject } from "./mockup-library-store";
-import { getMyPetSettings, MY_PET_REPLICATE_MODEL, runMyPetImageEdit } from "./my-pet";
+import { getMyPetSettings, runMyPetImageEdit } from "./my-pet";
+import { logMyPetRenderChoice, myPetRouteCredential, resolveAndCapMyPetRender } from "./my-pet-render";
 import { checkMyPetEdit, describeShopperPet } from "./my-pet-quality";
 import { decodeDataUrlOrBase64Image } from "./my-pet-storage";
 
@@ -122,6 +122,22 @@ async function runOne(args: {
   const contentType = photoContentType(photo);
   const photoPath = `catalogue-my-pet-test/photos/${randomUUID()}.png`;
   const settings = await getMyPetSettings(PETPOSTEROUS_CATALOGUE_SHOP);
+  const resolvedRender = resolveAndCapMyPetRender({
+    shopDomain: PETPOSTEROUS_CATALOGUE_SHOP,
+    listingProvider: row.myPetRenderProvider,
+    listingModel: row.myPetRenderModel,
+    artStyle: row.artStyle,
+    productFamily: row.productFamily,
+    shopRoute: settings.renderRoute,
+    styleRoutes: settings.styleRenderRoutes,
+    renderParams: settings.renderParams,
+  });
+  logMyPetRenderChoice({
+    shop: PETPOSTEROUS_CATALOGUE_SHOP,
+    candidateId: row.id,
+    route: resolvedRender.route,
+    quality: resolvedRender.renderParams.quality,
+  });
   let petDescription = "";
   let visionCostUsd = 0;
   try {
@@ -157,7 +173,8 @@ async function runOne(args: {
       prompt,
       designUrl: referenceDesign,
       petUrl: referencePet,
-      renderParams: settings.renderParams,
+      renderParams: resolvedRender.renderParams,
+      route: resolvedRender.route,
     });
     let png = Buffer.from(result.data, "base64");
     let sunburstCalls = 1;
@@ -169,7 +186,8 @@ async function runOne(args: {
         prompt: `${prompt} The previous attempt failed this check: ${qa.reason}. Correct only that.`,
         designUrl: referenceDesign,
         petUrl: referencePet,
-        renderParams: settings.renderParams,
+        renderParams: resolvedRender.renderParams,
+        route: resolvedRender.route,
       });
       sunburstCalls = 2;
       png = Buffer.from(retry.data, "base64");
@@ -194,19 +212,19 @@ async function runOne(args: {
         jobId: args.candidateId,
         shopDomain: PETPOSTEROUS_CATALOGUE_SHOP,
         experienceProfile: "petposterous",
-        productFamily: "apparel",
-        legacyModel: MY_PET_REPLICATE_MODEL,
-        legacyQuality: settings.renderParams.quality,
+        productFamily: row.productFamily || "apparel",
+        legacyModel: resolvedRender.route.modelSlug,
+        legacyQuality: resolvedRender.renderParams.quality,
       },
       {
         success: true,
         durationMs: result.durationMs,
         meta: {
-          provider: "replicate",
-          credentialRefId: CREDENTIALS["replicate:shared"].id,
-          credentialScope: "shared",
-          model: MY_PET_REPLICATE_MODEL,
-          quality: settings.renderParams.quality,
+          provider: myPetRouteCredential(resolvedRender.route).provider,
+          credentialRefId: myPetRouteCredential(resolvedRender.route).ref,
+          credentialScope: myPetRouteCredential(resolvedRender.route).scope,
+          model: resolvedRender.route.modelSlug,
+          quality: resolvedRender.renderParams.quality,
           size: "estimated",
           attempts: sunburstCalls,
           durationMs: result.durationMs,
@@ -222,7 +240,7 @@ async function runOne(args: {
     return {
       artworkPath: edited,
       prompt,
-      model: MY_PET_REPLICATE_MODEL,
+      model: resolvedRender.route.modelSlug,
       estimatedCostUsd: sunburstCalls * MY_PET_SUNBURST_ESTIMATED_COST_USD + visionCostUsd,
       actualCostUsd: null,
     };
@@ -236,9 +254,9 @@ async function runOne(args: {
         jobId: args.candidateId,
         shopDomain: PETPOSTEROUS_CATALOGUE_SHOP,
         experienceProfile: "petposterous",
-        productFamily: "apparel",
-        legacyModel: MY_PET_REPLICATE_MODEL,
-        legacyQuality: settings.renderParams.quality,
+        productFamily: row.productFamily || "apparel",
+        legacyModel: resolvedRender.route.modelSlug,
+        legacyQuality: resolvedRender.renderParams.quality,
       },
       { success: false, durationMs: Date.now() - started, error: err },
     );

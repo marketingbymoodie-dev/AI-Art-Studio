@@ -11,6 +11,9 @@
  * from the client bundle without pulling in server-only (sharp/Replicate) code.
  */
 
+import type { MyPetRenderRoute, MyPetStyleRenderRoutes } from "./myPetRenderRoute";
+import { MY_PET_PLATFORM_RENDER_ROUTE } from "./myPetRenderRoute";
+
 export const MY_PET_ART_STYLES = [
   "woodcut",
   "folk-graphic",
@@ -147,6 +150,8 @@ export type MyPetSettings = {
   styleTweaks: MyPetStyleTweaks;
   caps: MyPetCaps;
   renderParams: MyPetRenderParams;
+  renderRoute: MyPetRenderRoute;
+  styleRenderRoutes: MyPetStyleRenderRoutes;
   /** Shop-currency minor units added to a newly minted My Pet shadow. */
   surchargeCents: number;
   /** Press / save-email From name. Null uses the shop default, then RESEND_FROM. */
@@ -164,6 +169,8 @@ export function defaultMyPetSettings(shopDomain: string): MyPetSettings {
     styleTweaks: {},
     caps: { ...MY_PET_DEFAULT_CAPS },
     renderParams: { ...MY_PET_DEFAULT_RENDER_PARAMS },
+    renderRoute: { ...MY_PET_PLATFORM_RENDER_ROUTE },
+    styleRenderRoutes: {},
     surchargeCents: 0,
     emailFromName: null,
     emailFromAddress: null,

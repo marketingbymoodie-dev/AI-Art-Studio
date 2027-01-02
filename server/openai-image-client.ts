@@ -144,14 +144,17 @@ export async function renderOpenAIImage(opts: {
   references?: string[];
   user?: string;
   fetchImpl?: typeof fetch;
+  quality?: ImageRenderer["quality"];
+  size?: string;
 }): Promise<OpenAIImageResult> {
   const client = clientFor(opts.credential, opts.apiKey);
-  const size = openAIImageSize(opts.aspectRatio);
+  const size = opts.size || openAIImageSize(opts.aspectRatio);
+  const quality = opts.quality || opts.renderer.quality;
   const refs = (opts.references ?? []).filter(Boolean);
   const started = Date.now();
   console.log(
     `[OpenAI] image provider=openai credential=${opts.credential.id} scope=${opts.credential.scope} ` +
-      `model=${opts.renderer.model} quality=${opts.renderer.quality} size=${size} background=${opts.background} ` +
+      `model=${opts.renderer.model} quality=${quality} size=${size} background=${opts.background} ` +
       `output_format=png endpoint=${refs.length ? "edits" : "generations"} refs=${refs.length}`,
   );
 
@@ -160,7 +163,7 @@ export async function renderOpenAIImage(opts: {
     prompt: opts.prompt,
     background: opts.background,
     output_format: "png" as const,
-    quality: opts.renderer.quality,
+    quality,
     size,
     n: 1,
     ...(opts.user ? { user: opts.user } : {}),

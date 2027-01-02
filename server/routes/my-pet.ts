@@ -4,7 +4,13 @@
  */
 import type { Express, Request, RequestHandler, Response } from "express";
 import { MY_PET_EMAIL_SEND_FAILED_MESSAGE, MyPetEmailSendError } from "@shared/myPetEmailSender";
-import { isMyPetSettingsShop, sanitizeMyPetDesignNotes } from "@shared/myPetSettings";
+import { isMyPetSettingsShop, MY_PET_ART_STYLES, sanitizeMyPetDesignNotes } from "@shared/myPetSettings";
+import {
+  MY_PET_NB2_APPAREL_REASON,
+  assertMyPetRouteAllowed,
+  isMyPetRenderRouteShop,
+  parseMyPetRenderRoute,
+} from "@shared/myPetRenderRoute";
 import { resubmitMyPetPrintify } from "../my-pet-printify-retry";
 import { affiliateReferralFromClient } from "../creator-affiliate";
 import { clientIpFromReq } from "../creator-rate-limit";
@@ -122,7 +128,20 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
     }
     const settings = await getMyPetSettings(req.shopDomain);
     const pressCode = (await getMyPetPressCode(req.shopDomain)) || "";
-    res.json({ settings, pressCode });
+    const styleRows = await db
+      .select({ artStyle: designCandidates.artStyle })
+      .from(designCandidates)
+      .where(eq(designCandidates.shopDomain, req.shopDomain));
+    const artStyles = Array.from(new Set([
+      ...MY_PET_ART_STYLES,
+      ...styleRows.map((row) => String(row.artStyle || "").trim()).filter(Boolean),
+    ]));
+    res.json({
+      settings,
+      pressCode,
+      artStyles,
+      canSelectRenderRoute: isMyPetRenderRouteShop(req.shopDomain),
+    });
   });
 
   app.put("/api/admin/my-pet-settings", isAuthenticated, async (req: any, res: Response) => {
@@ -136,6 +155,12 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
         const parsed = parsePressCodeForSave(body.pressCode);
         if (!parsed.ok) return res.status(400).json({ error: parsed.error });
         nextPressCode = parsed.code;
+      }
+      if (
+        (Object.prototype.hasOwnProperty.call(body, "renderRoute") || Object.prototype.hasOwnProperty.call(body, "styleRenderRoutes"))
+        && !isMyPetRenderRouteShop(req.shopDomain)
+      ) {
+        return res.status(403).json({ error: "My Pet render routes are not available for this store" });
       }
       const settings = await updateMyPetSettings(req.shopDomain, body);
       if (nextPressCode !== undefined) await setMyPetPressCode(req.shopDomain, nextPressCode);
@@ -175,18 +200,34 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
     const candidateIds = [...new Set(products.map((row) => row.jobId).filter(Boolean))];
     const notesByCandidate = new Map<string, string>();
     const inkOnlyByCandidate = new Map<string, boolean>();
+    const candidateMeta = new Map<string, {
+      artStyle: string;
+      productFamily: string;
+      myPetRenderProvider: string | null;
+      myPetRenderModel: string | null;
+    }>();
     if (candidateIds.length) {
       const notes = await db
         .select({
           id: designCandidates.id,
           myPetDesignNotes: designCandidates.myPetDesignNotes,
           inkOnly: designCandidates.inkOnly,
+          artStyle: designCandidates.artStyle,
+          productFamily: designCandidates.productFamily,
+          myPetRenderProvider: designCandidates.myPetRenderProvider,
+          myPetRenderModel: designCandidates.myPetRenderModel,
         })
         .from(designCandidates)
         .where(inArray(designCandidates.id, candidateIds));
       for (const row of notes) {
         notesByCandidate.set(row.id, row.myPetDesignNotes || "");
         inkOnlyByCandidate.set(row.id, row.inkOnly === true);
+        candidateMeta.set(row.id, {
+          artStyle: row.artStyle || "",
+          productFamily: row.productFamily || "apparel",
+          myPetRenderProvider: row.myPetRenderProvider || null,
+          myPetRenderModel: row.myPetRenderModel || null,
+        });
       }
     }
     res.json({
@@ -194,6 +235,10 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
         ...row,
         myPetDesignNotes: notesByCandidate.get(row.jobId) || "",
         inkOnly: inkOnlyByCandidate.get(row.jobId) === true,
+        artStyle: candidateMeta.get(row.jobId)?.artStyle || "",
+        productFamily: candidateMeta.get(row.jobId)?.productFamily || "apparel",
+        myPetRenderProvider: candidateMeta.get(row.jobId)?.myPetRenderProvider || null,
+        myPetRenderModel: candidateMeta.get(row.jobId)?.myPetRenderModel || null,
       })),
     });
   });
@@ -208,8 +253,12 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
     const hasNotes = Object.prototype.hasOwnProperty.call(req.body || {}, "myPetDesignNotes");
     const inkOnly = req.body?.inkOnly;
     const hasInkOnly = typeof inkOnly === "boolean";
-    if (!hasEnabled && !hasNotes && !hasInkOnly) {
-      return res.status(400).json({ error: "enabled, myPetDesignNotes, or inkOnly is required" });
+    const hasRoute = Object.prototype.hasOwnProperty.call(req.body || {}, "renderRoute");
+    if (!hasEnabled && !hasNotes && !hasInkOnly && !hasRoute) {
+      return res.status(400).json({ error: "enabled, myPetDesignNotes, inkOnly, or renderRoute is required" });
+    }
+    if (hasRoute && !isMyPetRenderRouteShop(shop)) {
+      return res.status(403).json({ error: "My Pet render routes are not available for this store" });
     }
     const [row] = await db
       .select()
@@ -219,12 +268,20 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
     if (!row) return res.status(404).json({ error: "Design product not found" });
     let myPetDesignNotes = "";
     let inkOnlyValue = false;
-    if (hasNotes || hasInkOnly) {
+    let myPetRenderProvider: string | null = null;
+    let myPetRenderModel: string | null = null;
+    let productFamily = "apparel";
+    let artStyle = "";
+    if (hasNotes || hasInkOnly || hasRoute) {
       const [candidate] = await db
         .select({
           id: designCandidates.id,
           myPetDesignNotes: designCandidates.myPetDesignNotes,
           inkOnly: designCandidates.inkOnly,
+          productFamily: designCandidates.productFamily,
+          artStyle: designCandidates.artStyle,
+          myPetRenderProvider: designCandidates.myPetRenderProvider,
+          myPetRenderModel: designCandidates.myPetRenderModel,
         })
         .from(designCandidates)
         .where(and(eq(designCandidates.id, row.jobId), eq(designCandidates.shopDomain, shop)))
@@ -232,6 +289,35 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       if (!candidate) return res.status(404).json({ error: "Design not found for this product" });
       myPetDesignNotes = candidate.myPetDesignNotes || "";
       inkOnlyValue = candidate.inkOnly === true;
+      myPetRenderProvider = candidate.myPetRenderProvider || null;
+      myPetRenderModel = candidate.myPetRenderModel || null;
+      productFamily = candidate.productFamily || "apparel";
+      artStyle = candidate.artStyle || "";
+      if (hasRoute) {
+        const raw = req.body.renderRoute;
+        if (raw == null || raw === "default" || raw?.provider === "default") {
+          myPetRenderProvider = null;
+          myPetRenderModel = null;
+        } else {
+          const parsed = parseMyPetRenderRoute(raw);
+          if (!parsed) return res.status(400).json({ error: "Choose a valid provider and model, or Use default." });
+          try {
+            assertMyPetRouteAllowed(parsed, productFamily);
+          } catch (err) {
+            return res.status(400).json({ error: err instanceof Error ? err.message : MY_PET_NB2_APPAREL_REASON });
+          }
+          myPetRenderProvider = parsed.provider;
+          myPetRenderModel = parsed.model;
+        }
+        await db
+          .update(designCandidates)
+          .set({
+            myPetRenderProvider,
+            myPetRenderModel,
+            updatedAt: new Date(),
+          })
+          .where(eq(designCandidates.id, candidate.id));
+      }
       if (hasNotes) {
         myPetDesignNotes = sanitizeMyPetDesignNotes(req.body.myPetDesignNotes) || "";
         await db
@@ -272,12 +358,20 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
         .select({
           myPetDesignNotes: designCandidates.myPetDesignNotes,
           inkOnly: designCandidates.inkOnly,
+          productFamily: designCandidates.productFamily,
+          artStyle: designCandidates.artStyle,
+          myPetRenderProvider: designCandidates.myPetRenderProvider,
+          myPetRenderModel: designCandidates.myPetRenderModel,
         })
         .from(designCandidates)
         .where(eq(designCandidates.id, row.jobId))
         .limit(1);
       myPetDesignNotes = candidate?.myPetDesignNotes || "";
       inkOnlyValue = candidate?.inkOnly === true;
+      myPetRenderProvider = candidate?.myPetRenderProvider || null;
+      myPetRenderModel = candidate?.myPetRenderModel || null;
+      productFamily = candidate?.productFamily || "apparel";
+      artStyle = candidate?.artStyle || "";
     }
     let updated = {
       id: row.id,
@@ -288,6 +382,10 @@ export function registerMyPetRoutes(app: Express, deps: { isAuthenticated: Reque
       status: row.status,
       myPetDesignNotes,
       inkOnly: inkOnlyValue,
+      artStyle,
+      productFamily,
+      myPetRenderProvider,
+      myPetRenderModel,
     };
     if (hasEnabled) {
       if (!row.shopifyProductId) {

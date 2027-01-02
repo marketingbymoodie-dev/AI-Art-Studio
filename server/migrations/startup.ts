@@ -242,6 +242,8 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "design_candidates", column: "keep_elements", type: "TEXT NOT NULL DEFAULT ''" },
   { table: "design_candidates", column: "my_pet_design_notes", type: "TEXT" },
   { table: "design_candidates", column: "ink_only", type: "BOOLEAN NOT NULL DEFAULT FALSE" },
+  { table: "design_candidates", column: "my_pet_render_provider", type: "TEXT" },
+  { table: "design_candidates", column: "my_pet_render_model", type: "TEXT" },
   { table: "design_candidates", column: "pet_mask", type: "JSONB" },
   { table: "catalogue_candidate_choices", column: "mockup_images", type: "JSONB" },
   { table: "catalogue_candidate_choices", column: "printify_product_id", type: "TEXT" },
@@ -296,6 +298,9 @@ const COLUMN_MIGRATIONS: { table: string; column: string; type: string }[] = [
   { table: "my_pet_settings",           column: "meta_pixel_id",           type: "TEXT" },
   { table: "my_pet_settings",           column: "meta_pixel_capi_access_token", type: "TEXT" },
   { table: "my_pet_settings",           column: "meta_pixel_configured_at", type: "TIMESTAMP" },
+  { table: "my_pet_settings",           column: "render_provider", type: "TEXT NOT NULL DEFAULT 'replicate'" },
+  { table: "my_pet_settings",           column: "render_model", type: "TEXT NOT NULL DEFAULT 'sunburst'" },
+  { table: "my_pet_settings",           column: "style_render_routes", type: "JSONB NOT NULL DEFAULT '{}'::jsonb" },
   { table: "published_products",        column: "price_surcharge_cents",   type: "INTEGER" },
   // Merchant own-key entitlement (unused until merchant own-key mode ships).
   { table: "merchants",                 column: "can_use_own_api_keys",    type: "BOOLEAN NOT NULL DEFAULT FALSE" },
