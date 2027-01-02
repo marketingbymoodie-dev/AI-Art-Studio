@@ -1471,6 +1471,9 @@ export const designCandidates = pgTable("design_candidates", {
   myPetDesignNotes: text("my_pet_design_notes"),
   /** When true, My Pet renders the pet in the design's ink colours instead of the photo coat. */
   inkOnly: boolean("ink_only").notNull().default(false),
+  /** Per-design My Pet provider override. Null with model null = Use default. */
+  myPetRenderProvider: text("my_pet_render_provider"),
+  myPetRenderModel: text("my_pet_render_model"),
   /** Animal box in artwork space, plus the operator nudge. Null until detected. */
   petMask: jsonb("pet_mask").$type<{
     x: number;
@@ -1856,6 +1859,12 @@ export const myPetSettings = pgTable("my_pet_settings", {
     .default(
       sql`'{"quality":"medium","background":"transparent","size":"1024x1536","outputFormat":"png","outputCompression":90,"moderation":"low"}'::jsonb`,
     ),
+  /** Shop default My Pet provider. Platform default is replicate. */
+  renderProvider: text("render_provider").notNull().default("replicate"),
+  /** Shop default My Pet model. Platform default is sunburst. */
+  renderModel: text("render_model").notNull().default("sunburst"),
+  /** { [artStyleId]: { provider, model } }. Missing style = Use default. */
+  styleRenderRoutes: jsonb("style_render_routes").$type<Record<string, { provider: string; model: string }>>().notNull().default(sql`'{}'::jsonb`),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   /** My Pet save / Press email. Null means "use this shop's default, then RESEND_FROM". */

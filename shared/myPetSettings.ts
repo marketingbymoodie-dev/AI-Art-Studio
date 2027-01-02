@@ -11,6 +11,9 @@
  * from the client bundle without pulling in server-only (sharp/Replicate) code.
  */
 
+import type { MyPetRenderRoute, MyPetStyleRenderRoutes } from "./myPetRenderRoute";
+import { MY_PET_PLATFORM_RENDER_ROUTE } from "./myPetRenderRoute";
+
 export const MY_PET_ART_STYLES = [
   "woodcut",
   "folk-graphic",
@@ -50,6 +53,20 @@ export const MY_PET_LOCKED_IDENTITY_RULE =
 export const MY_PET_LOCKED_PRINT_RULES =
   "Transparent background. No outline or stroke around text. No added text or watermarks. " +
   "Artwork centred with nothing cropped.";
+
+/** Appended only for the Ideogram route. The Sunburst prompt stays unchanged. */
+export const MY_PET_IDEOGRAM_PROMPT_ADDITION =
+  "Keep image 1's transparent background. Gaps and negative space stay fully transparent so the shirt shows through. " +
+  "Never draw a checkerboard or a solid backdrop. Keep the lettering, layout, line technique and ink colours exactly. Change only the pet.";
+
+export function appendMyPetRoutePrompt(
+  prompt: string,
+  route: { provider: string; model: string },
+): string {
+  if (route.provider !== "replicate" || route.model !== "ideogram") return prompt;
+  if (prompt.includes(MY_PET_IDEOGRAM_PROMPT_ADDITION)) return prompt;
+  return `${prompt} ${MY_PET_IDEOGRAM_PROMPT_ADDITION}`;
+}
 
 /**
  * Inserted once when a source design has Ink only on. Replaces the four
@@ -147,6 +164,8 @@ export type MyPetSettings = {
   styleTweaks: MyPetStyleTweaks;
   caps: MyPetCaps;
   renderParams: MyPetRenderParams;
+  renderRoute: MyPetRenderRoute;
+  styleRenderRoutes: MyPetStyleRenderRoutes;
   /** Shop-currency minor units added to a newly minted My Pet shadow. */
   surchargeCents: number;
   /** Press / save-email From name. Null uses the shop default, then RESEND_FROM. */
@@ -164,6 +183,8 @@ export function defaultMyPetSettings(shopDomain: string): MyPetSettings {
     styleTweaks: {},
     caps: { ...MY_PET_DEFAULT_CAPS },
     renderParams: { ...MY_PET_DEFAULT_RENDER_PARAMS },
+    renderRoute: { ...MY_PET_PLATFORM_RENDER_ROUTE },
+    styleRenderRoutes: {},
     surchargeCents: 0,
     emailFromName: null,
     emailFromAddress: null,

@@ -35,6 +35,7 @@ import {
   MY_PET_DEFAULT_CAPS,
   MY_PET_DEFAULT_RENDER_PARAMS,
   MY_PET_SUNBURST_ESTIMATED_COST_USD,
+  appendMyPetRoutePrompt,
   buildMyPetPrompt,
   evaluateMyPetCap,
   sanitizeMyPetCaps,
@@ -44,6 +45,11 @@ import {
   type MyPetRenderParams,
   type MyPetSettings,
 } from "@shared/myPetSettings";
+import {
+  sanitizeMyPetShopRenderRoute,
+  sanitizeMyPetStyleRenderRoutes,
+  type MyPetResolvedRenderRoute,
+} from "@shared/myPetRenderRoute";
 import { MyPetPoseRejectedError, myPetQualityRetryAllowed, myPetShopperRejectionMessage, parsePetMask, type PetMask } from "@shared/myPetQuality";
 import {
   MyPetEmailSendError,
@@ -54,11 +60,17 @@ import {
 import { db } from "./db";
 import { chooseMyPetPanelId, myPetCompositeColours, resolveMyPetCompositeColor, resolveNamedMyPetColour, type MyPetColour, type MyPetColourPalette } from "./my-pet-panel";
 import { lookupMyPetPrintifySubmission, type MyPetPrintifyCard } from "./my-pet-printify-retry";
-import { CREDENTIALS, REPLICATE_ROUTE_MODELS, readPlatformReplicateToken } from "./generation-providers";
+import { CREDENTIALS, REPLICATE_ROUTE_MODELS } from "./generation-providers";
+import {
+  logMyPetRenderChoice,
+  myPetRouteCredential,
+  resolveAndCapMyPetRender,
+  runMyPetImageEdit as dispatchMyPetImageEdit,
+  MyPetRenderRouteError,
+} from "./my-pet-render";
 import { generationErrorCategory } from "./generation-events";
 import { readLibraryObject, renderCandidateOnPanel, signedLibraryUrl, softstyleType, writeLibraryObject } from "./mockup-library-store";
 import { decodeDataUrlOrBase64Image, getMyPetObject, listMyPetObjectNames, myPetObjectExists, putMyPetObject, removeMyPetObjects, signedMyPetThumbnail, signedMyPetUrl, signedMyPetUrls } from "./my-pet-storage";
-import { renderReplicateImageEdit } from "./replit_integrations/image/client";
 import { checkMyPetEdit, describeShopperPet } from "./my-pet-quality";
 import { storage } from "./storage";
 
@@ -71,25 +83,14 @@ import { storage } from "./storage";
 const MY_PET_REPLICATE_CREDENTIAL = CREDENTIALS["replicate:shared"];
 export const MY_PET_REPLICATE_MODEL = REPLICATE_ROUTE_MODELS["replicate-sunburst"];
 
-/** The storefront image edit: design first, pet photo second, Sunburst on the shared Replicate token. */
 export async function runMyPetImageEdit(args: {
   prompt: string;
   designUrl: string;
   petUrl: string;
   renderParams: MyPetRenderParams;
-}): Promise<Awaited<ReturnType<typeof renderReplicateImageEdit>>> {
-  return renderReplicateImageEdit({
-    token: readPlatformReplicateToken(),
-    modelSlug: MY_PET_REPLICATE_MODEL,
-    prompt: args.prompt,
-    references: [args.designUrl, args.petUrl],
-    size: args.renderParams.size,
-    quality: args.renderParams.quality,
-    background: args.renderParams.background,
-    outputFormat: args.renderParams.outputFormat,
-    outputCompression: args.renderParams.outputCompression,
-    moderation: args.renderParams.moderation,
-  });
+  route: MyPetResolvedRenderRoute;
+}): Promise<Awaited<ReturnType<typeof dispatchMyPetImageEdit>>> {
+  return dispatchMyPetImageEdit(args);
 }
 
 const PHOTO_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -136,6 +137,8 @@ function rowToSettings(row: MyPetSettingsRow): MyPetSettings {
     styleTweaks: (row.styleTweaks as Record<string, string>) || {},
     caps: { perListing: row.capPerListing, perDay: row.capPerDay, emailBonus: row.capEmailBonus },
     renderParams,
+    renderRoute: sanitizeMyPetShopRenderRoute({ provider: row.renderProvider, model: row.renderModel }),
+    styleRenderRoutes: sanitizeMyPetStyleRenderRoutes(row.styleRenderRoutes),
     surchargeCents: Math.max(0, Math.round(row.surchargeCents || 0)),
     emailFromName: row.myPetEmailFromName || null,
     emailFromAddress: row.myPetEmailFromAddress || null,
@@ -163,6 +166,9 @@ export async function getMyPetSettings(shopDomain: string): Promise<MyPetSetting
       styleTweaks: {},
       ...MY_PET_DEFAULT_CAPS_COLUMNS(),
       renderParams: { ...MY_PET_DEFAULT_RENDER_PARAMS },
+      renderProvider: "replicate",
+      renderModel: "sunburst",
+      styleRenderRoutes: {},
       ...emailColumnsForShop(shopDomain),
     })
     .onConflictDoNothing()
@@ -178,6 +184,8 @@ export async function getMyPetSettings(shopDomain: string): Promise<MyPetSetting
         styleTweaks: {},
         caps: { ...MY_PET_DEFAULT_CAPS },
         renderParams: { ...MY_PET_DEFAULT_RENDER_PARAMS },
+        renderRoute: { provider: "replicate", model: "sunburst" },
+        styleRenderRoutes: {},
         surchargeCents: 0,
         emailFromName: defaultMyPetEmailSender(shopDomain).fromName,
         emailFromAddress: defaultMyPetEmailSender(shopDomain).fromAddress,
@@ -200,6 +208,8 @@ export async function updateMyPetSettings(
     styleTweaks?: unknown;
     caps?: unknown;
     renderParams?: unknown;
+    renderRoute?: unknown;
+    styleRenderRoutes?: unknown;
     surchargeCents?: unknown;
     emailFromName?: unknown;
     emailFromAddress?: unknown;
@@ -212,6 +222,12 @@ export async function updateMyPetSettings(
   const caps = patch.caps !== undefined ? sanitizeMyPetCaps(patch.caps, current.caps) : current.caps;
   const renderParams =
     patch.renderParams !== undefined ? sanitizeMyPetRenderParams(patch.renderParams, current.renderParams) : current.renderParams;
+  const renderRoute = patch.renderRoute !== undefined
+    ? sanitizeMyPetShopRenderRoute(patch.renderRoute, current.renderRoute)
+    : current.renderRoute;
+  const styleRenderRoutes = patch.styleRenderRoutes !== undefined
+    ? sanitizeMyPetStyleRenderRoutes(patch.styleRenderRoutes)
+    : current.styleRenderRoutes;
   const surchargeRaw = patch.surchargeCents !== undefined ? Math.round(Number(patch.surchargeCents)) : current.surchargeCents;
   const surchargeCents = Number.isFinite(surchargeRaw) ? Math.min(100_000, Math.max(0, surchargeRaw)) : current.surchargeCents;
   const emailSender = readMyPetEmailSenderPatch(patch, {
@@ -229,6 +245,9 @@ export async function updateMyPetSettings(
       capPerDay: caps.perDay,
       capEmailBonus: caps.emailBonus,
       renderParams,
+      renderProvider: renderRoute.provider,
+      renderModel: renderRoute.model,
+      styleRenderRoutes,
       surchargeCents,
       myPetEmailFromName: emailSender.fromName,
       myPetEmailFromAddress: emailSender.fromAddress,
@@ -243,6 +262,9 @@ export async function updateMyPetSettings(
         capPerDay: caps.perDay,
         capEmailBonus: caps.emailBonus,
         renderParams,
+        renderProvider: renderRoute.provider,
+        renderModel: renderRoute.model,
+        styleRenderRoutes,
         surchargeCents,
         myPetEmailFromName: emailSender.fromName,
         myPetEmailFromAddress: emailSender.fromAddress,
@@ -256,6 +278,8 @@ export async function updateMyPetSettings(
     styleTweaks,
     caps,
     renderParams,
+    renderRoute,
+    styleRenderRoutes,
     surchargeCents,
     emailFromName: emailSender.fromName,
     emailFromAddress: emailSender.fromAddress,
@@ -278,6 +302,9 @@ export type MyPetEligibleCandidate = {
   keepElements: string;
   myPetDesignNotes: string;
   inkOnly: boolean;
+  productFamily: string;
+  myPetRenderProvider: string | null;
+  myPetRenderModel: string | null;
   petMask: PetMask | null;
   panelId: string;
   selectedColors: Array<{ name: string; hex: string }>;
@@ -338,6 +365,9 @@ export async function getEligibleCandidateForMyPet(shop: string, candidateId: st
     keepElements: row.keepElements || "",
     myPetDesignNotes: row.myPetDesignNotes || "",
     inkOnly: row.inkOnly === true,
+    productFamily: row.productFamily || "apparel",
+    myPetRenderProvider: row.myPetRenderProvider || null,
+    myPetRenderModel: row.myPetRenderModel || null,
     petMask: parsePetMask(row.petMask),
     panelId: row.panelId,
     selectedColors: colors,
@@ -582,6 +612,22 @@ export async function generateMyPetRender(args: {
     throw new Error("Pet photo not found — please upload again");
   }
   const settings = await getMyPetSettings(args.shop);
+  const resolvedRender = resolveAndCapMyPetRender({
+    shopDomain: args.shop,
+    listingProvider: args.candidate.myPetRenderProvider,
+    listingModel: args.candidate.myPetRenderModel,
+    artStyle: args.candidate.artStyle,
+    productFamily: args.candidate.productFamily,
+    shopRoute: settings.renderRoute,
+    styleRoutes: settings.styleRenderRoutes,
+    renderParams: settings.renderParams,
+  });
+  logMyPetRenderChoice({
+    shop: args.shop,
+    candidateId: args.candidate.id,
+    route: resolvedRender.route,
+    quality: resolvedRender.renderParams.quality,
+  });
   let petDescription = "";
   let visionCostUsd = 0;
   let visionMs = 0;
@@ -599,7 +645,7 @@ export async function generateMyPetRender(args: {
   } catch (err) {
     console.warn(`[my-pet] pet description skipped: ${(err as Error)?.message}`);
   }
-  const prompt = buildMyPetPrompt(settings, {
+  const prompt = appendMyPetRoutePrompt(buildMyPetPrompt(settings, {
     species: args.candidate.species,
     artStyle: args.candidate.artStyle,
     punchline: args.candidate.punchline,
@@ -609,7 +655,7 @@ export async function generateMyPetRender(args: {
     keepElements: args.candidate.keepElements,
     designNotes: args.candidate.myPetDesignNotes,
     inkOnly: args.candidate.inkOnly === true,
-  });
+  }), resolvedRender.route);
   // Issue 5 (post-staging-93) — prompt diagnostic. getMyPetSettings has no
   // in-memory cache (fresh DB SELECT every call via rowToSettings), so a
   // save from /admin/my-pet-settings is live on the very next generate.
@@ -654,13 +700,22 @@ export async function generateMyPetRender(args: {
     signedMyPetUrl(photo.storagePath),
   ]);
   const started = Date.now();
-  const renderParams: MyPetRenderParams = settings.renderParams;
+  const renderParams: MyPetRenderParams = resolvedRender.renderParams;
+  const renderRoute = resolvedRender.route;
 
   let result;
   try {
-    result = await runMyPetImageEdit({ prompt, designUrl, petUrl, renderParams });
+    result = await runMyPetImageEdit({ prompt, designUrl, petUrl, renderParams, route: renderRoute });
   } catch (err) {
-    await recordMyPetGenerationEvent({ shop: args.shop, success: false, durationMs: Date.now() - started, error: err });
+    await recordMyPetGenerationEvent({
+      shop: args.shop,
+      success: false,
+      durationMs: Date.now() - started,
+      error: err,
+      route: renderRoute,
+      quality: renderParams.quality,
+      productFamily: args.candidate.productFamily,
+    });
     throw err;
   }
 
@@ -701,6 +756,7 @@ export async function generateMyPetRender(args: {
         designUrl,
         petUrl,
         renderParams,
+        route: renderRoute,
       });
       sunburstCalls = 2;
       editMs += retry.durationMs;
@@ -723,9 +779,11 @@ export async function generateMyPetRender(args: {
           success: false,
           durationMs: editMs + visionMs,
           estimatedCostUsd: sunburstCalls * MY_PET_SUNBURST_ESTIMATED_COST_USD + visionCostUsd,
-          model: MY_PET_REPLICATE_MODEL,
+          model: renderRoute.modelSlug,
           quality: renderParams.quality,
           providerRequestId: result.providerRequestId,
+          route: renderRoute,
+          productFamily: args.candidate.productFamily,
           error: qa.reason,
         });
         throw new MyPetPoseRejectedError(myPetShopperRejectionMessage({
@@ -873,9 +931,11 @@ export async function generateMyPetRender(args: {
     success: true,
     durationMs: editMs + visionMs,
     estimatedCostUsd,
-    model: MY_PET_REPLICATE_MODEL,
+    model: renderRoute.modelSlug,
     quality: renderParams.quality,
     providerRequestId: result.providerRequestId,
+    route: renderRoute,
+    productFamily: args.candidate.productFamily,
   });
 
   const jobId = randomUUID();
@@ -975,17 +1035,24 @@ async function recordMyPetGenerationEvent(args: {
   quality?: string;
   providerRequestId?: string | null;
   error?: unknown;
+  route?: MyPetResolvedRenderRoute;
+  productFamily?: string | null;
 }): Promise<void> {
   try {
+    const cred = args.route ? myPetRouteCredential(args.route) : {
+      provider: "replicate",
+      scope: MY_PET_REPLICATE_CREDENTIAL.scope,
+      ref: MY_PET_REPLICATE_CREDENTIAL.id,
+    };
     await db.insert(generationEvents).values({
       kind: "image",
       route: "my-pet-generate",
       shopDomain: args.shop,
-      productFamily: "apparel",
-      provider: "replicate",
-      credentialScope: MY_PET_REPLICATE_CREDENTIAL.scope,
-      credentialRef: MY_PET_REPLICATE_CREDENTIAL.id,
-      model: args.model ?? MY_PET_REPLICATE_MODEL,
+      productFamily: args.productFamily || "apparel",
+      provider: cred.provider,
+      credentialScope: cred.scope,
+      credentialRef: cred.ref,
+      model: args.model ?? args.route?.modelSlug ?? MY_PET_REPLICATE_MODEL,
       quality: args.quality ?? MY_PET_DEFAULT_RENDER_PARAMS.quality,
       durationMs: Math.round(args.durationMs),
       // Replicate's API does not return per-prediction token usage.
@@ -1018,6 +1085,7 @@ function isMyPetRunId(value: string): boolean {
 function failureFromGenerateError(err: unknown): { code: string; message: string } {
   if (err instanceof MyPetPoseRejectedError) return { code: "pose_rejected", message: err.message };
   if (err instanceof MyPetCandidateIneligibleError) return { code: "candidate_ineligible", message: err.message };
+  if (err instanceof MyPetRenderRouteError) return { code: "render_route", message: err.message };
   const msg = String((err as Error)?.message || err);
   if (err instanceof MyPetBlankMissingError || /has no produced colourway|has no white master/i.test(msg)) {
     return {
