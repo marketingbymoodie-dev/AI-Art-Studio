@@ -247,7 +247,11 @@ export async function runMyPetImageEdit(args: {
   throw new MyPetRenderRouteError(message);
 }
 
-export function myPetRouteCredential(route: MyPetResolvedRenderRoute): { provider: string; scope: string; ref: string } {
+export function myPetRouteCredential(route: MyPetResolvedRenderRoute): {
+  provider: "openai" | "replicate";
+  scope: "shared" | "dedicated";
+  ref: string;
+} {
   if (route.provider === "openai") {
     const cred = myPetOpenAICredential();
     return { provider: "openai", scope: cred.scope, ref: cred.id };

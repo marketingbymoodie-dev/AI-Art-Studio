@@ -7,6 +7,8 @@ import {
   MY_PET_LOCKED_PRINT_RULES,
   MY_PET_SUNBURST_ESTIMATED_COST_USD,
   MY_PET_INK_ONLY_INSTRUCTION,
+  MY_PET_IDEOGRAM_PROMPT_ADDITION,
+  appendMyPetRoutePrompt,
   buildMyPetPrompt,
   collectMyPetSettingsShopDomains,
   defaultMyPetSettings,
@@ -39,6 +41,11 @@ describe("buildMyPetPrompt", () => {
     expect(prompt.indexOf(MY_PET_LOCKED_EXPRESSION_RULE)).toBeLessThan(prompt.indexOf(MY_PET_LOCKED_IDENTITY_RULE));
     expect(prompt.indexOf(MY_PET_LOCKED_IDENTITY_RULE)).toBeLessThan(prompt.lastIndexOf(MY_PET_LOCKED_PRINT_RULES));
     expect(prompt.endsWith(MY_PET_LOCKED_PRINT_RULES)).toBe(true);
+    expect(prompt).not.toContain(MY_PET_IDEOGRAM_PROMPT_ADDITION);
+    expect(appendMyPetRoutePrompt(prompt, { provider: "replicate", model: "sunburst" })).toBe(prompt);
+    expect(appendMyPetRoutePrompt(prompt, { provider: "replicate", model: "ideogram" })).toBe(
+      `${prompt} ${MY_PET_IDEOGRAM_PROMPT_ADDITION}`,
+    );
   });
 
   it("keeps the identity block and the wording line when the saved base prompt is replaced", () => {

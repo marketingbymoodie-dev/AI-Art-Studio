@@ -34,6 +34,16 @@ import {
   type MyPetSettings,
 } from "@shared/myPetSettings";
 import {
+  MY_PET_NB2_APPAREL_REASON,
+  MY_PET_PLATFORM_RENDER_ROUTE,
+  isMyPetApparelFamily,
+  modelsForMyPetProvider,
+  type MyPetRenderModel,
+  type MyPetRenderProvider,
+  type MyPetRenderRoute,
+  type MyPetStyleRenderRoutes,
+} from "@shared/myPetRenderRoute";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -51,9 +61,91 @@ type MyPetProductRow = {
   myPetDesignNotes?: string;
   inkOnly?: boolean;
   jobId?: string;
+  artStyle?: string;
+  productFamily?: string;
+  myPetRenderProvider?: string | null;
+  myPetRenderModel?: string | null;
 };
 
-function MyPetPerProduct() {
+const PROVIDER_LABELS: Record<MyPetRenderProvider, string> = {
+  openai: "OpenAI (direct)",
+  replicate: "Replicate",
+};
+
+const MODEL_LABELS: Record<MyPetRenderModel, string> = {
+  sunburst: "Sunburst",
+  "nano-banana-2": "Nano Banana 2",
+  ideogram: "Ideogram",
+};
+
+function RenderRouteFields(props: {
+  provider: string;
+  model: string;
+  allowDefault?: boolean;
+  apparel?: boolean;
+  disabled?: boolean;
+  testIdPrefix: string;
+  onChange: (next: { provider: string; model: string }) => void;
+}) {
+  const providerValue = props.provider || (props.allowDefault ? "default" : "replicate");
+  const models = providerValue === "openai" || providerValue === "replicate"
+    ? modelsForMyPetProvider(providerValue)
+    : [];
+  const nb2Blocked = props.apparel === true;
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="space-y-1.5">
+        <Label>Provider</Label>
+        <Select
+          value={providerValue}
+          disabled={props.disabled}
+          onValueChange={(provider) => {
+            if (provider === "default") {
+              props.onChange({ provider: "default", model: "default" });
+              return;
+            }
+            const nextModels = modelsForMyPetProvider(provider as MyPetRenderProvider);
+            const model = nextModels.includes(props.model as MyPetRenderModel) ? props.model : nextModels[0];
+            props.onChange({ provider, model });
+          }}
+        >
+          <SelectTrigger data-testid={`${props.testIdPrefix}-provider`}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {props.allowDefault ? <SelectItem value="default">Use default</SelectItem> : null}
+            <SelectItem value="openai">{PROVIDER_LABELS.openai}</SelectItem>
+            <SelectItem value="replicate">{PROVIDER_LABELS.replicate}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="space-y-1.5">
+        <Label>Model</Label>
+        <Select
+          value={providerValue === "default" ? "default" : (props.model || models[0] || "sunburst")}
+          disabled={props.disabled || providerValue === "default"}
+          onValueChange={(model) => props.onChange({ provider: providerValue, model })}
+        >
+          <SelectTrigger data-testid={`${props.testIdPrefix}-model`}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {providerValue === "default" ? <SelectItem value="default">Use default</SelectItem> : null}
+            {models.map((model) => {
+              const blocked = nb2Blocked && model === "nano-banana-2";
+              return (
+                <SelectItem key={model} value={model} disabled={blocked}>
+                  {MODEL_LABELS[model]}{blocked ? " — no transparent background" : ""}
+                </SelectItem>
+              );
+            })}
+          </SelectContent>
+        </Select>
+        {nb2Blocked ? (
+          <p className="text-xs text-muted-foreground">{MY_PET_NB2_APPAREL_REASON}</p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function MyPetPerProduct({ canSelectRenderRoute }: { canSelectRenderRoute: boolean }) {
   const { toast } = useToast();
   const search = useSearch();
   const [, setLocation] = useLocation();
@@ -137,6 +229,35 @@ function MyPetPerProduct() {
       if (previous) queryClient.setQueryData(key, previous);
       toast({
         title: "Could not update Ink only",
+        description: parseApiErrorMessage(err),
+        variant: "destructive",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function setRenderRoute(row: MyPetProductRow, provider: string, model: string) {
+    setBusyId(row.id);
+    try {
+      const renderRoute = provider === "default" ? null : { provider, model };
+      const res = await apiRequest("PATCH", `/api/admin/my-pet-settings/products/${row.id}`, { renderRoute });
+      const body = await res.json();
+      const previous = queryClient.getQueryData<{ products: MyPetProductRow[] }>(key);
+      queryClient.setQueryData(key, {
+        products: (previous?.products || rows).map((item) =>
+          item.id === row.id || (row.jobId && item.jobId === row.jobId)
+            ? {
+                ...item,
+                myPetRenderProvider: body?.product?.myPetRenderProvider ?? null,
+                myPetRenderModel: body?.product?.myPetRenderModel ?? null,
+              }
+            : item,
+        ),
+      });
+    } catch (err) {
+      toast({
+        title: "Could not update render route",
         description: parseApiErrorMessage(err),
         variant: "destructive",
       });
@@ -338,6 +459,20 @@ function MyPetPerProduct() {
                         If this design needs the pet rendered in the design's own ink colour(s), tick 'Ink only' above instead of writing it as an extra instruction — the extra instructions can't override the base colour rules.
                       </span>
                     </label>
+                    {canSelectRenderRoute ? (
+                      <div className="space-y-1">
+                        <p className="text-sm font-medium">Render route</p>
+                        <RenderRouteFields
+                          provider={row.myPetRenderProvider || "default"}
+                          model={row.myPetRenderModel || "default"}
+                          allowDefault
+                          apparel={isMyPetApparelFamily(row.productFamily)}
+                          disabled={busyId === row.id}
+                          testIdPrefix={`my-pet-listing-route-${row.id}`}
+                          onChange={({ provider, model }) => { void setRenderRoute(row, provider, model); }}
+                        />
+                      </div>
+                    ) : null}
                   </li>
                 ))}
               </ul>
@@ -360,7 +495,11 @@ const STYLE_LABELS: Record<MyPetArtStyle, string> = {
 
 export default function MyPetSettingsPage() {
   const { toast } = useToast();
-  const { data, isLoading, isError } = useQuery<{ settings: MyPetSettings }>({
+  const { data, isLoading, isError } = useQuery<{
+    settings: MyPetSettings;
+    artStyles?: string[];
+    canSelectRenderRoute?: boolean;
+  }>({
     queryKey: ["/api/admin/my-pet-settings"],
   });
 
@@ -374,6 +513,8 @@ export default function MyPetSettingsPage() {
   const [emailFromAddress, setEmailFromAddress] = useState("");
   const [emailReplyTo, setEmailReplyTo] = useState("");
   const [renderParams, setRenderParams] = useState<MyPetRenderParams>({ ...MY_PET_DEFAULT_RENDER_PARAMS });
+  const [renderRoute, setRenderRoute] = useState<MyPetRenderRoute>({ ...MY_PET_PLATFORM_RENDER_ROUTE });
+  const [styleRenderRoutes, setStyleRenderRoutes] = useState<MyPetStyleRenderRoutes>({});
 
   useEffect(() => {
     if (!data?.settings) return;
@@ -387,6 +528,8 @@ export default function MyPetSettingsPage() {
     setEmailFromAddress(data.settings.emailFromAddress || "");
     setEmailReplyTo(data.settings.emailReplyTo || "");
     if (data.settings.renderParams) setRenderParams({ ...data.settings.renderParams });
+    if (data.settings.renderRoute) setRenderRoute({ ...data.settings.renderRoute });
+    setStyleRenderRoutes({ ...(data.settings.styleRenderRoutes || {}) });
   }, [data]);
 
   const saveMutation = useMutation({
@@ -400,6 +543,7 @@ export default function MyPetSettingsPage() {
           emailBonus: Number(capEmailBonus) || 0,
         },
         renderParams,
+        ...(data?.canSelectRenderRoute === true ? { renderRoute, styleRenderRoutes } : {}),
         surchargeCents: Math.round(Number(surcharge) * 100) || 0,
         emailFromName,
         emailFromAddress,
@@ -440,7 +584,7 @@ export default function MyPetSettingsPage() {
           </p>
         </div>
 
-        <MyPetPerProduct />
+        <MyPetPerProduct canSelectRenderRoute={data?.canSelectRenderRoute === true} />
 
         {isLoading ? (
           <div className="space-y-4">
@@ -450,6 +594,154 @@ export default function MyPetSettingsPage() {
           </div>
         ) : (
           <>
+            <Card>
+              <CardHeader>
+                <CardTitle>Render settings</CardTitle>
+                <CardDescription>
+                  Default route is Replicate Sunburst. Listing overrides win over the style choice, then this shop default.
+                  Size, quality, background, format, compression and moderation stay the existing render parameters.
+                  Per-call parameters currently run roughly{" "}
+                  <strong>${MY_PET_SUNBURST_ESTIMATED_COST_USD.toFixed(2)}</strong> and 20–25s per generation. Changing
+                  size or quality changes both numbers — re-measure after tuning.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {data?.canSelectRenderRoute === true ? (
+                  <>
+                    <RenderRouteFields
+                      provider={renderRoute.provider}
+                      model={renderRoute.model}
+                      testIdPrefix="select-my-pet-shop-route"
+                      onChange={({ provider, model }) => setRenderRoute({
+                        provider: provider as MyPetRenderProvider,
+                        model: model as MyPetRenderModel,
+                      })}
+                    />
+                    {renderRoute.model === "nano-banana-2" ? (
+                      <p className="text-xs text-muted-foreground">{MY_PET_NB2_APPAREL_REASON} Apparel generations using this default will fail.</p>
+                    ) : null}
+                    <div className="space-y-3">
+                      <p className="text-sm font-medium">Per-style render route</p>
+                      {(data?.artStyles || MY_PET_ART_STYLES).map((style) => {
+                        const current = styleRenderRoutes[style];
+                        return (
+                          <div key={style} className="space-y-1">
+                            <Label>{STYLE_LABELS[style as MyPetArtStyle] || style}</Label>
+                            <RenderRouteFields
+                              provider={current?.provider || "default"}
+                              model={current?.model || "default"}
+                              allowDefault
+                              testIdPrefix={`select-my-pet-style-route-${style}`}
+                              onChange={({ provider, model }) => {
+                                setStyleRenderRoutes((prev) => {
+                                  const next = { ...prev };
+                                  if (provider === "default") delete next[style];
+                                  else next[style] = { provider: provider as MyPetRenderProvider, model: model as MyPetRenderModel };
+                                  return next;
+                                });
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : null}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <Label>Quality</Label>
+                    <Select
+                      value={renderParams.quality}
+                      onValueChange={(v) => setRenderParams((prev) => ({ ...prev, quality: v as MyPetRenderParams["quality"] }))}
+                    >
+                      <SelectTrigger data-testid="select-my-pet-render-quality"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="low">low</SelectItem>
+                        <SelectItem value="medium">medium (default)</SelectItem>
+                        <SelectItem value="high">high</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Background</Label>
+                    <Select
+                      value={renderParams.background}
+                      onValueChange={(v) => setRenderParams((prev) => ({ ...prev, background: v as MyPetRenderParams["background"] }))}
+                    >
+                      <SelectTrigger data-testid="select-my-pet-render-background"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="transparent">transparent (default)</SelectItem>
+                        <SelectItem value="opaque">opaque</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Size</Label>
+                    <Select
+                      value={renderParams.size}
+                      onValueChange={(v) => setRenderParams((prev) => ({ ...prev, size: v }))}
+                    >
+                      <SelectTrigger data-testid="select-my-pet-render-size"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="1024x1024">1024x1024 (square)</SelectItem>
+                        <SelectItem value="1024x1536">1024x1536 (portrait, default)</SelectItem>
+                        <SelectItem value="1536x1024">1536x1024 (landscape)</SelectItem>
+                        <SelectItem value="auto">auto</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Output format</Label>
+                    <Select
+                      value={renderParams.outputFormat}
+                      onValueChange={(v) => setRenderParams((prev) => ({ ...prev, outputFormat: v as MyPetRenderParams["outputFormat"] }))}
+                    >
+                      <SelectTrigger data-testid="select-my-pet-render-format"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="png">png (default — keeps alpha)</SelectItem>
+                        <SelectItem value="webp">webp</SelectItem>
+                        <SelectItem value="jpeg">jpeg (no alpha)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Output compression (0–100)</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={String(renderParams.outputCompression)}
+                      onChange={(e) =>
+                        setRenderParams((prev) => ({
+                          ...prev,
+                          outputCompression: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
+                        }))
+                      }
+                      data-testid="input-my-pet-render-compression"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Moderation</Label>
+                    <Select
+                      value={renderParams.moderation}
+                      onValueChange={(v) => setRenderParams((prev) => ({ ...prev, moderation: v as MyPetRenderParams["moderation"] }))}
+                    >
+                      <SelectTrigger data-testid="select-my-pet-render-moderation"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="low">low (default)</SelectItem>
+                        <SelectItem value="auto">auto</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending} data-testid="button-save-my-pet-settings">
+              {saveMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
+              Save
+            </Button>
+
             <Card>
               <CardHeader>
                 <CardTitle>Base prompt</CardTitle>
@@ -599,109 +891,6 @@ export default function MyPetSettingsPage() {
                 </div>
               </CardContent>
             </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Render parameters (Sunburst)</CardTitle>
-                <CardDescription>
-                  Per-call Replicate parameters for the pet-swap image edit. Measured defaults run roughly{" "}
-                  <strong>${MY_PET_SUNBURST_ESTIMATED_COST_USD.toFixed(2)}</strong> and 20–25s per generation. Changing
-                  size or quality changes both numbers — re-measure after tuning.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <Label>Quality</Label>
-                  <Select
-                    value={renderParams.quality}
-                    onValueChange={(v) => setRenderParams((prev) => ({ ...prev, quality: v as MyPetRenderParams["quality"] }))}
-                  >
-                    <SelectTrigger data-testid="select-my-pet-render-quality"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="low">low</SelectItem>
-                      <SelectItem value="medium">medium (default)</SelectItem>
-                      <SelectItem value="high">high</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Background</Label>
-                  <Select
-                    value={renderParams.background}
-                    onValueChange={(v) => setRenderParams((prev) => ({ ...prev, background: v as MyPetRenderParams["background"] }))}
-                  >
-                    <SelectTrigger data-testid="select-my-pet-render-background"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="transparent">transparent (default)</SelectItem>
-                      <SelectItem value="opaque">opaque</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Size</Label>
-                  <Select
-                    value={renderParams.size}
-                    onValueChange={(v) => setRenderParams((prev) => ({ ...prev, size: v }))}
-                  >
-                    <SelectTrigger data-testid="select-my-pet-render-size"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="1024x1024">1024x1024 (square)</SelectItem>
-                      <SelectItem value="1024x1536">1024x1536 (portrait, default)</SelectItem>
-                      <SelectItem value="1536x1024">1536x1024 (landscape)</SelectItem>
-                      <SelectItem value="auto">auto</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Output format</Label>
-                  <Select
-                    value={renderParams.outputFormat}
-                    onValueChange={(v) => setRenderParams((prev) => ({ ...prev, outputFormat: v as MyPetRenderParams["outputFormat"] }))}
-                  >
-                    <SelectTrigger data-testid="select-my-pet-render-format"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="png">png (default — keeps alpha)</SelectItem>
-                      <SelectItem value="webp">webp</SelectItem>
-                      <SelectItem value="jpeg">jpeg (no alpha)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Output compression (0–100)</Label>
-                  <Input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={String(renderParams.outputCompression)}
-                    onChange={(e) =>
-                      setRenderParams((prev) => ({
-                        ...prev,
-                        outputCompression: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                      }))
-                    }
-                    data-testid="input-my-pet-render-compression"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Moderation</Label>
-                  <Select
-                    value={renderParams.moderation}
-                    onValueChange={(v) => setRenderParams((prev) => ({ ...prev, moderation: v as MyPetRenderParams["moderation"] }))}
-                  >
-                    <SelectTrigger data-testid="select-my-pet-render-moderation"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="low">low (default)</SelectItem>
-                      <SelectItem value="auto">auto</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending} data-testid="button-save-my-pet-settings">
-              {saveMutation.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
-              Save
-            </Button>
 
             <OrderLookupCard />
           </>
