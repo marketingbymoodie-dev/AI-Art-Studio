@@ -2,13 +2,14 @@
  * My Pet render-route selection. Separate from style_presets Generation Model.
  *
  * Platform default is Replicate Sunburst, matching the previous hard-coded path.
- * Ideogram is omitted: ideogram-ai/ideogram-4-6 on Replicate has no transparency input.
+ * Ideogram is selectable, never a default. It has no transparency input, so it
+ * only runs when the design already has real alpha.
  */
 
 export const MY_PET_RENDER_PROVIDERS = ["openai", "replicate"] as const;
 export type MyPetRenderProvider = (typeof MY_PET_RENDER_PROVIDERS)[number];
 
-export const MY_PET_RENDER_MODELS = ["sunburst", "nano-banana-2"] as const;
+export const MY_PET_RENDER_MODELS = ["sunburst", "nano-banana-2", "ideogram"] as const;
 export type MyPetRenderModel = (typeof MY_PET_RENDER_MODELS)[number];
 
 export type MyPetRenderRoute = {
@@ -42,7 +43,7 @@ const SELECTOR_SHOPS = [
 
 const MODELS_BY_PROVIDER: Record<MyPetRenderProvider, readonly MyPetRenderModel[]> = {
   openai: ["sunburst"],
-  replicate: ["sunburst", "nano-banana-2"],
+  replicate: ["sunburst", "nano-banana-2", "ideogram"],
 };
 
 const MODEL_SLUGS: Record<MyPetRenderProvider, Partial<Record<MyPetRenderModel, string>>> = {
@@ -50,8 +51,16 @@ const MODEL_SLUGS: Record<MyPetRenderProvider, Partial<Record<MyPetRenderModel, 
   replicate: {
     sunburst: "openai/gpt-image-2.5-sunburst",
     "nano-banana-2": "google/nano-banana-2",
+    ideogram: "ideogram-ai/ideogram-4-6",
   },
 };
+
+export const MY_PET_IDEOGRAM_SIZE = "source";
+export const MY_PET_IDEOGRAM_QUALITY = "medium";
+export const MY_PET_IDEOGRAM_NO_ALPHA_REASON =
+  "Ideogram needs a design with a real transparent background. This artwork has no real alpha, so it was not sent.";
+export const MY_PET_IDEOGRAM_OPAQUE_REASON =
+  "Ideogram returned an opaque image. The result was rejected.";
 
 export function isMyPetRenderRouteShop(shopDomain: string | null | undefined): boolean {
   const shop = String(shopDomain || "").trim().toLowerCase();
@@ -78,6 +87,10 @@ export function myPetRenderModelSlug(route: MyPetRenderRoute): string {
 
 export function isMyPetTransparentRoute(route: MyPetRenderRoute): boolean {
   return !(route.provider === "replicate" && route.model === "nano-banana-2");
+}
+
+export function isMyPetIdeogramRoute(route: Pick<MyPetRenderRoute, "provider" | "model">): boolean {
+  return route.provider === "replicate" && route.model === "ideogram";
 }
 
 export function isMyPetApparelFamily(productFamily: string | null | undefined): boolean {

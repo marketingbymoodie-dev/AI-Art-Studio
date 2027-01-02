@@ -35,6 +35,7 @@ import {
   MY_PET_DEFAULT_CAPS,
   MY_PET_DEFAULT_RENDER_PARAMS,
   MY_PET_SUNBURST_ESTIMATED_COST_USD,
+  appendMyPetRoutePrompt,
   assembleMyPetPrompt,
   evaluateMyPetCap,
   sanitizeMyPetCaps,
@@ -60,6 +61,7 @@ import {
   myPetRouteCredential,
   resolveAndCapMyPetRender,
   runMyPetImageEdit as dispatchMyPetImageEdit,
+  MyPetRenderRouteError,
 } from "./my-pet-render";
 import {
   sanitizeMyPetShopRenderRoute,
@@ -686,7 +688,19 @@ export async function generateMyPetRender(args: {
     sourceDesignHandle: sourceDesign?.handle,
     inkOnly: args.candidate.inkOnly === true,
   });
-  const prompt = assembled.prompt;
+  const prompt = appendMyPetRoutePrompt(assembled.prompt, resolvedRender.route);
+  const promptParts = prompt === assembled.prompt
+    ? assembled.parts
+    : [
+        ...assembled.parts,
+        {
+          order: assembled.parts.length + 1,
+          key: "ideogram-transparency",
+          label: "Ideogram transparency",
+          source: "App wrapper · Ideogram route",
+          text: prompt.slice(assembled.prompt.length).trim(),
+        },
+      ];
   if (args.runId) {
     await persistMyPetRunPrompt({
       runId: args.runId,
@@ -694,7 +708,7 @@ export async function generateMyPetRender(args: {
       shopifyProductId: args.shopifyProductId,
       candidateId: args.candidate.id,
       prompt,
-      parts: assembled.parts,
+      parts: promptParts,
       model: resolvedRender.route.modelSlug,
       quality: resolvedRender.renderParams.quality,
     });
@@ -1150,6 +1164,7 @@ function isMyPetRunId(value: string): boolean {
 function failureFromGenerateError(err: unknown): { code: string; message: string } {
   if (err instanceof MyPetPoseRejectedError) return { code: "pose_rejected", message: err.message };
   if (err instanceof MyPetCandidateIneligibleError) return { code: "candidate_ineligible", message: err.message };
+  if (err instanceof MyPetRenderRouteError) return { code: "render_route", message: err.message };
   const msg = String((err as Error)?.message || err);
   if (err instanceof MyPetBlankMissingError || /has no produced colourway|has no white master/i.test(msg)) {
     return {

@@ -67,7 +67,27 @@ describe("My Pet render route", () => {
     expect(capMyPetQualityForShop("other-merchant.myshopify.com", "high")).toBe("medium");
     expect(capMyPetQualityForShop("petstage.myshopify.com", "high")).toBe("high");
     expect(modelsForMyPetProvider("openai")).toEqual(["sunburst"]);
+    expect(modelsForMyPetProvider("replicate")).toEqual(["sunburst", "nano-banana-2", "ideogram"]);
     expect(sanitizeMyPetStyleRenderRoutes({ woodcut: { provider: "openai", model: "sunburst" }, junk: { provider: "openai", model: "nano-banana-2" } }))
       .toEqual({ woodcut: { provider: "openai", model: "sunburst" } });
+  });
+
+  it("accepts Ideogram as a listing or shop choice and never as the platform default", () => {
+    expect(MY_PET_PLATFORM_RENDER_ROUTE).toEqual({ provider: "replicate", model: "sunburst" });
+    expect(resolveMyPetRenderRoute({
+      shopDomain: "petstage.myshopify.com",
+      listingProvider: "replicate",
+      listingModel: "ideogram",
+    })).toMatchObject({
+      provider: "replicate",
+      model: "ideogram",
+      modelSlug: "ideogram-ai/ideogram-4-6",
+      choiceLevel: "listing",
+      transparentCapable: true,
+    });
+    expect(() => assertMyPetRouteAllowed({ provider: "replicate", model: "ideogram" }, "apparel")).not.toThrow();
+    expect(sanitizeMyPetStyleRenderRoutes({
+      "vintage-engraving": { provider: "replicate", model: "ideogram" },
+    })).toEqual({ "vintage-engraving": { provider: "replicate", model: "ideogram" } });
   });
 });

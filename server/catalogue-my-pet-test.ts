@@ -8,7 +8,7 @@
 import { randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 import { PETPOSTEROUS_CATALOGUE_SHOP } from "@shared/operatorCatalogue";
-import { MY_PET_SUNBURST_ESTIMATED_COST_USD, buildMyPetPrompt } from "@shared/myPetSettings";
+import { MY_PET_SUNBURST_ESTIMATED_COST_USD, appendMyPetRoutePrompt, buildMyPetPrompt } from "@shared/myPetSettings";
 import { MyPetPoseRejectedError, myPetQualityRetryAllowed, myPetShopperRejectionMessage } from "@shared/myPetQuality";
 import { parseCatalogueConceptGeneration } from "@shared/catalogueConcept";
 import { designCandidates } from "@shared/schema";
@@ -147,7 +147,7 @@ async function runOne(args: {
   } catch (err) {
     console.warn(`[my-pet] studio pet description skipped: ${(err as Error)?.message}`);
   }
-  const prompt = buildMyPetPrompt(settings, {
+  const prompt = appendMyPetRoutePrompt(buildMyPetPrompt(settings, {
     species: row.species || "",
     artStyle: row.artStyle || "",
     punchline: row.punchline || "",
@@ -157,7 +157,7 @@ async function runOne(args: {
     keepElements: row.keepElements || "",
     designNotes: row.myPetDesignNotes || "",
     inkOnly: row.inkOnly === true,
-  });
+  }), resolvedRender.route);
   const started = Date.now();
   let edited = "";
   let startedModel = false;

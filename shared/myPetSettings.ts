@@ -54,6 +54,20 @@ export const MY_PET_LOCKED_PRINT_RULES =
   "Transparent background. No outline or stroke around text. No added text or watermarks. " +
   "Artwork centred with nothing cropped.";
 
+/** Appended only for the Ideogram route. The Sunburst prompt stays unchanged. */
+export const MY_PET_IDEOGRAM_PROMPT_ADDITION =
+  "Keep image 1's transparent background. Gaps and negative space stay fully transparent so the shirt shows through. " +
+  "Never draw a checkerboard or a solid backdrop. Keep the lettering, layout, line technique and ink colours exactly. Change only the pet.";
+
+export function appendMyPetRoutePrompt(
+  prompt: string,
+  route: { provider: string; model: string },
+): string {
+  if (route.provider !== "replicate" || route.model !== "ideogram") return prompt;
+  if (prompt.includes(MY_PET_IDEOGRAM_PROMPT_ADDITION)) return prompt;
+  return `${prompt} ${MY_PET_IDEOGRAM_PROMPT_ADDITION}`;
+}
+
 /**
  * Inserted once when a source design has Ink only on. Replaces the four
  * coat-colour preservation lines identified in the prompt diagnostic:

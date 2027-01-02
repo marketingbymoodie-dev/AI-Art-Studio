@@ -74,6 +74,7 @@ const PROVIDER_LABELS: Record<MyPetRenderProvider, string> = {
 const MODEL_LABELS: Record<MyPetRenderModel, string> = {
   sunburst: "Sunburst",
   "nano-banana-2": "Nano Banana 2",
+  ideogram: "Ideogram",
 };
 
 function RenderRouteFields(props: {
