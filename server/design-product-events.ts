@@ -26,6 +26,16 @@ export async function findDesignProductRowByVariant(
 }
 
 /**
+ * Must match design_product_events_sale_dedupe_idx exactly. Postgres only
+ * infers a partial unique index when the ON CONFLICT predicate implies the
+ * index predicate. Omitting the IS NOT NULL checks raises
+ * "there is no unique or exclusion constraint matching the ON CONFLICT specification".
+ * cart_token holds the Shopify line id, so one sale row per order line.
+ */
+export const SALE_CONFLICT_TARGET =
+  "(design_product_id, shopify_order_id, cart_token) WHERE event_type = 'sale' AND shopify_order_id IS NOT NULL AND cart_token IS NOT NULL";
+
+/**
  * Record a sale event for one order line. Idempotent per (designProductId, orderId, lineId)
  * via a partial unique index — safe to call on webhook replay.
  */
@@ -39,10 +49,14 @@ export async function recordDesignProductSale(args: {
   await pool.query(
     `INSERT INTO design_product_events (design_product_id, event_type, quantity, amount_cents, shopify_order_id, cart_token)
      VALUES ($1, 'sale', $2, $3, $4, $5)
-     ON CONFLICT (design_product_id, shopify_order_id, cart_token) WHERE event_type = 'sale' DO NOTHING`,
+     ON CONFLICT ${SALE_CONFLICT_TARGET} DO NOTHING`,
     [args.designProductId, args.quantity, args.amountCents, args.shopifyOrderId, args.lineId],
   );
 }
+
+/** Must match design_product_events_cart_token_idx exactly. Same inference rule as sales. */
+export const ATC_CONFLICT_TARGET =
+  "(design_product_id, cart_token) WHERE event_type = 'atc' AND cart_token IS NOT NULL";
 
 /**
  * Record an add-to-cart event, deduped by cart token (repeat carts/update webhooks for the
@@ -56,7 +70,7 @@ export async function recordDesignProductAtc(args: {
   await pool.query(
     `INSERT INTO design_product_events (design_product_id, event_type, quantity, cart_token)
      VALUES ($1, 'atc', $2, $3)
-     ON CONFLICT (design_product_id, cart_token) WHERE event_type = 'atc' DO NOTHING`,
+     ON CONFLICT ${ATC_CONFLICT_TARGET} DO NOTHING`,
     [args.designProductId, args.quantity, args.cartToken],
   );
 }

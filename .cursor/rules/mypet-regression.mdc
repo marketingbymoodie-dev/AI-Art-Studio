@@ -1,0 +1,14 @@
+---
+description: Run the Pet Stage My Pet regression suite before reporting My Pet, zoom, or product-page work
+alwaysApply: true
+---
+
+# My Pet regression suite
+
+Before reporting any job that changes My Pet (`appai-my-pet.js`, `my-pet.liquid`), zoom (`zoom-dialog.js`), or the product page (gallery, swatches, sticky add to cart, size guard):
+
+1. Run `npm run test:mypet` (Pet Stage). Headed: `npm run test:mypet -- --headed`.
+2. Paste the pass/fail summary in the report.
+3. If a test fails, fix it and re-run before reporting. A failure saves a screenshot under `test-results/`.
+
+Do not deploy that work to Petposterous or production unless the user has said so. Do not answer yes to “Ready to set this feature live for merchants?”.

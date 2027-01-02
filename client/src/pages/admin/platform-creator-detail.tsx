@@ -58,10 +58,17 @@ type AssignablePage = {
   baseProductTitle: string | null;
 };
 
+type OrderWindow = {
+  since: string;
+  until: string;
+  label: string;
+};
+
 type Props = {
   creatorId: string | null;
   platformShopDomain?: string | null;
   initialTab?: string;
+  orderWindow?: OrderWindow | null;
   onClose: () => void;
 };
 
@@ -69,10 +76,15 @@ function cents(n: number | null | undefined) {
   return `$${((n || 0) / 100).toFixed(2)}`;
 }
 
+function usd(n: number | null | undefined) {
+  return `US$${((n || 0) / 100).toFixed(2)}`;
+}
+
 export default function PlatformCreatorDetailDialog({
   creatorId,
   platformShopDomain,
   initialTab = "overview",
+  orderWindow = null,
   onClose,
 }: Props) {
   const { toast } = useToast();
@@ -92,7 +104,10 @@ export default function PlatformCreatorDetailDialog({
   const [profileImageUrl, setProfileImageUrl] = useState("");
   const [backgroundImageUrl, setBackgroundImageUrl] = useState("");
   const [shareBasis, setShareBasis] = useState("net_contribution");
+  const [payoutMode, setPayoutMode] = useState("revenue_share");
+  const [flatUsd, setFlatUsd] = useState("5.00");
   const [creatorPct, setCreatorPct] = useState("100");
+  const [adPct, setAdPct] = useState("100");
   const [aasPct, setAasPct] = useState("0");
   const [betaEnd, setBetaEnd] = useState("");
   const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
@@ -163,6 +178,7 @@ export default function PlatformCreatorDetailDialog({
     orders: Array<{
       id: string;
       shopifyOrderId: string;
+      shopifyOrderName: string | null;
       grossCents: number;
       productProfitCents: number;
       netContributionCents: number;
@@ -170,12 +186,20 @@ export default function PlatformCreatorDetailDialog({
       aasShareCents: number;
       refundCents: number;
       createdAt: string;
-      lines: Array<{ quantity: number; unitRevenueCents: number }>;
+      lines: Array<{
+        quantity: number;
+        unitRevenueCents: number;
+        designTitle: string | null;
+        mockupUrl: string | null;
+      }>;
     }>;
   }>({
-    queryKey: [`/api/platform/creators/${creatorId}/orders`],
+    queryKey: [`/api/platform/creators/${creatorId}/orders`, orderWindow?.since || "", orderWindow?.until || ""],
     queryFn: async () => {
-      const res = await apiRequest("GET", `/api/platform/creators/${creatorId}/orders?limit=20`);
+      const params = new URLSearchParams({ limit: "50" });
+      if (orderWindow?.since) params.set("since", orderWindow.since);
+      if (orderWindow?.until) params.set("until", orderWindow.until);
+      const res = await apiRequest("GET", `/api/platform/creators/${creatorId}/orders?${params}`);
       return res.json();
     },
     enabled: !!creatorId,
@@ -260,7 +284,10 @@ export default function PlatformCreatorDetailDialog({
     setCreatorStatus(c.status || "onboarding");
     setMerchantShop(c.shopDomain || "");
     setShareBasis(c.shareBasis || "net_contribution");
+    setPayoutMode(c.payoutMode || "revenue_share");
+    setFlatUsd((((c.flatPerItemCents ?? 500) as number) / 100).toFixed(2));
     setCreatorPct(String(c.revenueShareCreatorPct ?? 100));
+    setAdPct(String(c.revenueShareCreatorPctAd ?? c.revenueShareCreatorPct ?? 100));
     setAasPct(String(c.revenueShareAasPct ?? 0));
     setBetaEnd(c.betaEndAt ? String(c.betaEndAt).slice(0, 10) : "");
     const b = c.branding || {};
@@ -400,8 +427,11 @@ export default function PlatformCreatorDetailDialog({
         profileImageUrl: profileImageUrl || null,
         backgroundImageUrl: backgroundImageUrl || null,
         shareBasis,
+        payoutMode,
+        flatPerItemUsd: Number(flatUsd),
         revenueShareCreatorPct: Number(creatorPct),
         revenueShareAasPct: Number(aasPct),
+        revenueShareCreatorPctAd: Number(adPct),
         betaEndAt: betaEnd || null,
       });
       await apiRequest("PUT", `/api/platform/creators/${creatorId}/pages`, {
@@ -869,6 +899,27 @@ export default function PlatformCreatorDetailDialog({
             <TabsContent value="partner" className="space-y-4 text-sm">
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
+                  <Label>Payout mode</Label>
+                  <Select value={payoutMode} onValueChange={setPayoutMode}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="revenue_share">Revenue share (%)</SelectItem>
+                      <SelectItem value="flat_per_item">Flat per item (USD)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {payoutMode === "flat_per_item" ? (
+                  <div className="space-y-1">
+                    <Label>USD per shirt</Label>
+                    <Input value={flatUsd} onChange={(e) => setFlatUsd(e.target.value)} />
+                    <p className="text-xs text-muted-foreground">
+                      Fixed US dollars per garment. The generation fee, shipping, and tax are not counted.
+                    </p>
+                  </div>
+                ) : null}
+                <div className="space-y-1">
                   <Label>Share basis</Label>
                   <Select value={shareBasis} onValueChange={setShareBasis}>
                     <SelectTrigger>
@@ -898,6 +949,13 @@ export default function PlatformCreatorDetailDialog({
                 <div className="space-y-1">
                   <Label>Studio share %</Label>
                   <Input value={aasPct} onChange={(e) => setAasPct(e.target.value)} />
+                </div>
+                <div className="space-y-1">
+                  <Label>Ad share %</Label>
+                  <Input value={adPct} onChange={(e) => setAdPct(e.target.value)} />
+                  <p className="text-xs text-muted-foreground">
+                    Used when the referral link has ch=ad. Matches the creator share until you change it.
+                  </p>
                 </div>
               </div>
               <Button
@@ -953,50 +1011,94 @@ export default function PlatformCreatorDetailDialog({
                 <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
                   <div className="rounded border p-2">
                     <div className="text-muted-foreground">Earned share</div>
-                    <div className="font-semibold">{cents(summary.earnedShareCents)}</div>
+                    <div className="font-semibold">
+                      {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(summary.earnedShareCents)}
+                    </div>
                   </div>
                   <div className="rounded border p-2">
                     <div className="text-muted-foreground">Paid out</div>
-                    <div className="font-semibold">{cents(summary.paidOutCents)}</div>
+                    <div className="font-semibold">
+                      {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(summary.paidOutCents)}
+                    </div>
                   </div>
                   <div className="rounded border p-2">
                     <div className="text-muted-foreground">Pending</div>
-                    <div className="font-semibold">{cents(summary.pendingPayoutCents)}</div>
+                    <div className="font-semibold">
+                      {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(summary.pendingPayoutCents)}
+                    </div>
                   </div>
                   <div className="rounded border p-2">
                     <div className="text-muted-foreground">Outstanding</div>
-                    <div className="font-semibold">{cents(summary.outstandingCents)}</div>
+                    <div className="font-semibold">
+                      {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(summary.outstandingCents)}
+                    </div>
                   </div>
                 </div>
               ) : null}
+              <p className="text-xs text-muted-foreground">
+                {orderWindow?.label || "Recent orders"}. Each line is the design that sold.
+              </p>
               <div className="rounded-md border overflow-hidden">
                 <Table>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Order</TableHead>
+                      <TableHead>Design</TableHead>
                       <TableHead>Gross</TableHead>
-                      <TableHead>Product $</TableHead>
                       <TableHead>Net</TableHead>
-                      <TableHead>Creator</TableHead>
+                      <TableHead>
+                        {data?.creator?.payoutMode === "flat_per_item" ? "Earning (USD)" : "Creator"}
+                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {(ordersData?.orders || []).length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={5} className="text-muted-foreground">
-                          No ledger orders yet.
+                          No ledger orders in this period.
                         </TableCell>
                       </TableRow>
                     ) : (
                       ordersData!.orders.map((o) => (
                         <TableRow key={o.id}>
-                          <TableCell className="text-xs max-w-[120px] truncate">
-                            {o.shopifyOrderId}
+                          <TableCell className="text-xs align-top">
+                            <div className="font-medium">{o.shopifyOrderName || o.shopifyOrderId}</div>
+                            <div className="text-muted-foreground">
+                              {new Date(o.createdAt).toLocaleDateString()}
+                            </div>
                           </TableCell>
-                          <TableCell>{cents(o.grossCents)}</TableCell>
-                          <TableCell>{cents(o.productProfitCents)}</TableCell>
-                          <TableCell>{cents(o.netContributionCents)}</TableCell>
-                          <TableCell>{cents(o.creatorShareCents)}</TableCell>
+                          <TableCell className="align-top">
+                            {(o.lines || []).length === 0 ? (
+                              <span className="text-xs text-muted-foreground">No lines</span>
+                            ) : (
+                              <div className="space-y-2">
+                                {o.lines.map((line, index) => (
+                                  <div key={`${o.id}-${index}`} className="flex items-center gap-2">
+                                    {line.mockupUrl ? (
+                                      <img
+                                        src={line.mockupUrl}
+                                        alt={line.designTitle || "Design"}
+                                        className="h-10 w-10 rounded border object-cover bg-muted"
+                                      />
+                                    ) : (
+                                      <div className="h-10 w-10 rounded border bg-muted" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-medium">
+                                        {line.designTitle || "Design not recorded"}
+                                      </div>
+                                      <div className="text-xs text-muted-foreground">Qty {line.quantity}</div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="align-top">{cents(o.grossCents)}</TableCell>
+                          <TableCell className="align-top">{cents(o.netContributionCents)}</TableCell>
+                          <TableCell className="align-top">
+                            {(data?.creator?.payoutMode === "flat_per_item" ? usd : cents)(o.creatorShareCents)}
+                          </TableCell>
                         </TableRow>
                       ))
                     )}

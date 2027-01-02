@@ -101,6 +101,115 @@ export type CreatorType = (typeof CREATOR_TYPES)[number];
 export const CREATOR_SHARE_BASES = ["product_profit", "net_contribution"] as const;
 export type CreatorShareBasis = (typeof CREATOR_SHARE_BASES)[number];
 
+/** revenue_share = % of net contribution or product profit. flat_per_item = fixed USD per garment. */
+export const CREATOR_PAYOUT_MODES = ["revenue_share", "flat_per_item"] as const;
+export type CreatorPayoutMode = (typeof CREATOR_PAYOUT_MODES)[number];
+
+/** Landing-page promise: US$5.00 per shirt. Stored in USD cents, not shop currency. */
+export const DEFAULT_FLAT_PER_ITEM_CENTS = 500;
+
+export function parseCreatorPayoutMode(raw: unknown): CreatorPayoutMode {
+  const v = String(raw || "").trim();
+  return (CREATOR_PAYOUT_MODES as readonly string[]).includes(v)
+    ? (v as CreatorPayoutMode)
+    : "revenue_share";
+}
+
+/**
+ * New Petposterous referral applications (apply track "creator", no own store).
+ * The paid mini-storefront track keeps the revenue-share defaults.
+ * Returns null when this insert should inherit the existing column defaults.
+ */
+export function referralFlatPayoutDefaults(params: {
+  applyTrack?: string | null;
+  hasShopifyStore?: boolean | null;
+}): { payoutMode: "flat_per_item"; flatPerItemCents: number } | null {
+  if (params.hasShopifyStore || String(params.applyTrack || "") === "shopify") return null;
+  return { payoutMode: "flat_per_item", flatPerItemCents: DEFAULT_FLAT_PER_ITEM_CENTS };
+}
+
+export type PayoutLineSignal = {
+  quantity?: number;
+  sku?: string | null;
+  title?: string | null;
+  name?: string | null;
+  properties?: Record<string, string | undefined> | Array<{ name?: string; value?: string }> | null;
+};
+
+/** Shopify line properties arrive as a map or as `{name, value}` pairs. */
+export function payoutLineProperties(
+  raw: PayoutLineSignal["properties"],
+): Record<string, string> {
+  if (Array.isArray(raw)) {
+    const out: Record<string, string> = {};
+    for (const entry of raw) {
+      const name = String(entry?.name || "").trim();
+      if (name) out[name] = String(entry?.value ?? "");
+    }
+    return out;
+  }
+  if (raw && typeof raw === "object") {
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(raw)) out[key] = String(value ?? "");
+    return out;
+  }
+  return {};
+}
+
+/**
+ * The My Pet generation fee is its own cart line, not a shirt.
+ * The storefront marks it with `_appai_my_pet_fee=1`. The product title and
+ * SKU are the same line if the property is missing. Shipping and tax are not
+ * line items, so they are never passed here and never count.
+ */
+export function isMyPetGenerationFeeLine(line: PayoutLineSignal): boolean {
+  const props = payoutLineProperties(line.properties);
+  if (props._appai_my_pet_fee === "1") return true;
+  const sku = String(line.sku || "").trim().toLowerCase();
+  if (sku === "appai-my-pet-design-fee" || sku.startsWith("appai-my-pet-fee")) return true;
+  const title = String(line.title || line.name || "").trim().toLowerCase();
+  return title === "my pet design fee";
+}
+
+/** Shirt/garment quantity. Fee lines are excluded. */
+export function eligiblePayoutQty(lines: PayoutLineSignal[]): number {
+  let qty = 0;
+  for (const line of lines) {
+    if (isMyPetGenerationFeeLine(line)) continue;
+    const n = Math.round(Number(line.quantity) || 0);
+    if (n > 0) qty += n;
+  }
+  return qty;
+}
+
+export function refundedEligibleQty(
+  refundLineItems: Array<{ quantity?: number; line_item?: PayoutLineSignal | null }> | null | undefined,
+): number {
+  if (!Array.isArray(refundLineItems)) return 0;
+  let qty = 0;
+  for (const item of refundLineItems) {
+    const line = item?.line_item || {};
+    if (isMyPetGenerationFeeLine(line)) continue;
+    const n = Math.round(Number(item?.quantity) || 0);
+    if (n > 0) qty += n;
+  }
+  return qty;
+}
+
+/** Fixed USD cents × remaining eligible quantity. */
+export function flatPerItemCreditCents(params: {
+  flatPerItemCents: number;
+  eligibleQty: number;
+  refundedEligibleQty?: number;
+}): number {
+  const rate = Math.max(0, Math.round(params.flatPerItemCents || 0));
+  const remaining = Math.max(
+    0,
+    Math.round(params.eligibleQty || 0) - Math.round(params.refundedEligibleQty || 0),
+  );
+  return rate * remaining;
+}
+
 /** Statuses allowed to sign into Creator Portal (Phase 6). */
 export const CREATOR_PORTAL_LOGIN_STATUSES = [
   "onboarding",
@@ -316,6 +425,11 @@ export type CreatorOrderPnlInput = {
   shareBasis: CreatorShareBasis;
   revenueShareCreatorPct: number;
   revenueShareAasPct: number;
+  /** Omitted or revenue_share keeps the percent-of-basis share. */
+  payoutMode?: CreatorPayoutMode;
+  flatPerItemCents?: number;
+  eligibleItemQty?: number;
+  refundedItemQty?: number;
 };
 
 export type CreatorOrderPnlResult = {
@@ -369,6 +483,18 @@ export function computeCreatorOrderPnl(input: CreatorOrderPnlInput): CreatorOrde
   );
   const basis =
     input.shareBasis === "product_profit" ? productProfitCents : netContributionCents;
+  if (parseCreatorPayoutMode(input.payoutMode) === "flat_per_item") {
+    return {
+      productProfitCents,
+      netContributionCents,
+      creatorShareCents: flatPerItemCreditCents({
+        flatPerItemCents: input.flatPerItemCents ?? DEFAULT_FLAT_PER_ITEM_CENTS,
+        eligibleQty: input.eligibleItemQty ?? 0,
+        refundedEligibleQty: input.refundedItemQty ?? 0,
+      }),
+      aasShareCents: 0,
+    };
+  }
   const creatorShareCents = Math.round((basis * creatorPct) / 100);
   const aasShareCents =
     aasPct > 0 && creatorPct + aasPct === 100

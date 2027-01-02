@@ -79,6 +79,11 @@ type OrdersPayload = {
     creatorShareCents: number;
     refundCents: number;
     createdAt: string;
+    lines: Array<{
+      quantity: number;
+      designTitle: string | null;
+      mockupUrl: string | null;
+    }>;
   }>;
 };
 
@@ -455,6 +460,7 @@ export default function CreatorPortalDashboardPage() {
                     <thead className="border-b border-stone-100 text-xs uppercase text-stone-500">
                       <tr>
                         <th className="px-3 py-2 font-medium">Order</th>
+                        <th className="px-3 py-2 font-medium">Design</th>
                         <th className="px-3 py-2 font-medium">Status</th>
                         <th className="px-3 py-2 font-medium">Gross</th>
                         <th className="px-3 py-2 font-medium">Net profit</th>
@@ -464,6 +470,29 @@ export default function CreatorPortalDashboardPage() {
                       {ordersQuery.data!.orders.map((o) => (
                         <tr key={o.id} className="border-b border-stone-50 last:border-0">
                           <td className="px-3 py-2">{o.shopifyOrderName || o.id.slice(0, 8)}</td>
+                          <td className="px-3 py-2">
+                            {(o.lines || []).length === 0 ? (
+                              <span className="text-stone-400">—</span>
+                            ) : (
+                              <div className="space-y-1">
+                                {o.lines.map((line, index) => (
+                                  <div key={`${o.id}-${index}`} className="flex items-center gap-2">
+                                    {line.mockupUrl ? (
+                                      <img
+                                        src={line.mockupUrl}
+                                        alt={line.designTitle || "Design"}
+                                        className="h-9 w-9 rounded border border-stone-200 object-cover"
+                                      />
+                                    ) : null}
+                                    <span>
+                                      {line.designTitle || "Design not recorded"}
+                                      {line.quantity > 1 ? ` × ${line.quantity}` : ""}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </td>
                           <td className="px-3 py-2 capitalize text-stone-600">{o.status.replace(/_/g, " ")}</td>
                           <td className="px-3 py-2 tabular-nums">{formatCents(o.grossCents)}</td>
                           <td className="px-3 py-2 tabular-nums">{formatCents(o.netContributionCents)}</td>

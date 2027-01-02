@@ -35,6 +35,7 @@ import {
   type CreatorAuthedRequest,
 } from "../creator-auth";
 import { rollupCreatorDailyStats, utcDayKey } from "../creator-analytics";
+import { designsForOrderLines } from "../creator-order-design-load";
 import { getCreatorOwnRanks, runCreatorRankSnapshots } from "../creator-rankings";
 import { checkCreatorRateLimit, clientIpFromReq } from "../creator-rate-limit";
 
@@ -368,12 +369,25 @@ export function registerCreatorPortalRoutes(app: Express): void {
               .select()
               .from(creatorOrderLines)
               .where(inArray(creatorOrderLines.creatorOrderId, orderIds));
-      const byOrder = new Map<string, typeof lines>();
-      for (const line of lines) {
+      const designs = await designsForOrderLines(lines).catch((err) => {
+        console.warn("[creator portal] order designs:", (err as Error)?.message);
+        return lines.map((line) => ({
+          designTitle: line.designTitle || null,
+          mockupUrl: line.mockupUrl || null,
+          myPetRenderId: line.myPetRenderId || null,
+        }));
+      });
+      const byOrder = new Map<string, Array<{ quantity: number; designTitle: string | null; mockupUrl: string | null }>>();
+      lines.forEach((line, index) => {
+        const design = designs[index];
         const list = byOrder.get(line.creatorOrderId) || [];
-        list.push(line);
+        list.push({
+          quantity: line.quantity,
+          designTitle: design?.designTitle || line.designTitle || null,
+          mockupUrl: design?.mockupUrl || null,
+        });
         byOrder.set(line.creatorOrderId, list);
-      }
+      });
       res.json({
         orders: orders.map((o) => ({
           id: o.id,
@@ -389,12 +403,7 @@ export function registerCreatorPortalRoutes(app: Express): void {
           creatorShareCents: o.creatorShareCents,
           refundCents: o.refundCents,
           createdAt: o.createdAt,
-          lines: (byOrder.get(o.id) || []).map((l) => ({
-            quantity: l.quantity,
-            unitRevenueCents: l.unitRevenueCents,
-            unitCogsCents: l.unitCogsCents,
-            productTypeId: l.productTypeId,
-          })),
+          lines: byOrder.get(o.id) || [],
         })),
       });
     } catch (e: any) {

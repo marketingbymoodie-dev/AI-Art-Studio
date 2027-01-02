@@ -6,6 +6,11 @@ import {
   clampMonthlyGenerationAllowance,
   computeCreatorOrderPnl,
   computeCreatorRanks,
+  eligiblePayoutQty,
+  flatPerItemCreditCents,
+  isMyPetGenerationFeeLine,
+  referralFlatPayoutDefaults,
+  refundedEligibleQty,
   computeTransactionFeeCents,
   creatorPublicName,
   extractSubdomainFromHost,
@@ -353,5 +358,69 @@ describe("Phase 5 P&L math", () => {
     expect(pnl.netContributionCents).toBe(3000);
     expect(pnl.creatorShareCents).toBe(2560);
     expect(pnl.aasShareCents).toBe(640);
+  });
+});
+
+describe("flat per-item creator payout", () => {
+  const shirt = { quantity: 1, title: "Custom tee", properties: { _design_id: "job-1" } };
+  const fee = {
+    quantity: 1,
+    title: "My Pet design fee",
+    sku: "appai-my-pet-design-fee",
+    properties: { _appai_my_pet_fee: "1" },
+  };
+
+  it("credits US$5 for one shirt", () => {
+    expect(eligiblePayoutQty([shirt])).toBe(1);
+    expect(flatPerItemCreditCents({ flatPerItemCents: 500, eligibleQty: 1 })).toBe(500);
+    const pnl = computeCreatorOrderPnl({
+      grossCents: 4500,
+      discountCents: 0,
+      fulfilmentCostCents: 2000,
+      transactionFeeCents: 100,
+      aiGenCostCents: 0,
+      shareBasis: "net_contribution",
+      revenueShareCreatorPct: 100,
+      revenueShareAasPct: 0,
+      payoutMode: "flat_per_item",
+      flatPerItemCents: 500,
+      eligibleItemQty: 1,
+    });
+    expect(pnl.creatorShareCents).toBe(500);
+  });
+
+  it("credits US$10 for two shirts", () => {
+    expect(eligiblePayoutQty([{ ...shirt, quantity: 2 }])).toBe(2);
+    expect(flatPerItemCreditCents({ flatPerItemCents: 500, eligibleQty: 2 })).toBe(1000);
+  });
+
+  it("excludes the generation-fee line from the item count", () => {
+    expect(isMyPetGenerationFeeLine(fee)).toBe(true);
+    expect(isMyPetGenerationFeeLine(shirt)).toBe(false);
+    expect(eligiblePayoutQty([shirt, fee])).toBe(1);
+    expect(eligiblePayoutQty([{ ...shirt, quantity: 2 }, fee])).toBe(2);
+  });
+
+  it("reverses US$5 for each refunded shirt", () => {
+    const refunded = refundedEligibleQty([
+      { quantity: 1, line_item: shirt },
+      { quantity: 1, line_item: fee },
+    ]);
+    expect(refunded).toBe(1);
+    expect(
+      flatPerItemCreditCents({
+        flatPerItemCents: 500,
+        eligibleQty: 2,
+        refundedEligibleQty: refunded,
+      }),
+    ).toBe(500);
+  });
+
+  it("defaults new referral creators to flat US$5 and leaves the shopify track on revenue share", () => {
+    expect(referralFlatPayoutDefaults({ applyTrack: "creator", hasShopifyStore: false })).toEqual({
+      payoutMode: "flat_per_item",
+      flatPerItemCents: 500,
+    });
+    expect(referralFlatPayoutDefaults({ applyTrack: "shopify", hasShopifyStore: true })).toBeNull();
   });
 });

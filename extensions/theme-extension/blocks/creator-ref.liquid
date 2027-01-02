@@ -1,0 +1,16 @@
+{% comment %}
+  App embed name in the theme editor: "Creator referral".
+  Asset: appai-creator-ref.js. This is not appai-last-creator.js
+  (that file belongs to the "AI Art Studio" embed).
+  Always print the script tag when this embed is enabled. A shop-domain
+  if left the embed switched on while Pet Stage received no script.
+{% endcomment %}
+<script src="{{ 'appai-creator-ref.js' | asset_url }}" defer></script>
+
+{% schema %}
+{
+  "name": "Creator referral",
+  "target": "body",
+  "settings": []
+}
+{% endschema %}
