@@ -76,6 +76,26 @@ async function shopAccessToken(shop: string): Promise<string> {
   return tokenReady.ok ? tokenReady.accessToken : installation.accessToken;
 }
 
+export type MetaCapiPostResult = {
+  ok: boolean;
+  status: number;
+  error?: string;
+  errorCode?: number | string;
+  eventsReceived?: number;
+  messages?: unknown;
+  fbtraceId?: string;
+  eventTime: number;
+};
+
+export function normalizeMetaTestEventCode(value: unknown): string {
+  const code = String(value || "").trim();
+  if (!code) return "";
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(code)) {
+    throw new Error("Test event code must be the code from Meta's Test events tab");
+  }
+  return code;
+}
+
 export async function postMyPetGeneratedCapiEvent(args: {
   pixelId: string;
   accessToken: string;
@@ -83,37 +103,60 @@ export async function postMyPetGeneratedCapiEvent(args: {
   eventSourceUrl?: string;
   userData: Record<string, unknown>;
   customData: MyPetGeneratedCustomData | Record<string, unknown>;
-}): Promise<{ ok: boolean; status: number; error?: string; eventsReceived?: number }> {
+  testEventCode?: string;
+}): Promise<MetaCapiPostResult> {
+  const eventTime = Math.floor(Date.now() / 1000);
+  const testEventCode = String(args.testEventCode || "").trim();
   try {
+    const payload: Record<string, unknown> = {
+      data: [{
+        event_name: MY_PET_GENERATED_EVENT,
+        event_time: eventTime,
+        event_id: args.eventId,
+        action_source: "website",
+        event_source_url: String(args.eventSourceUrl || "").slice(0, 1024) || undefined,
+        user_data: args.userData,
+        custom_data: args.customData,
+      }],
+    };
+    if (testEventCode) payload.test_event_code = testEventCode;
     const res = await fetch(
       `https://graph.facebook.com/v21.0/${args.pixelId}/events?access_token=${encodeURIComponent(args.accessToken)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          data: [{
-            event_name: MY_PET_GENERATED_EVENT,
-            event_time: Math.floor(Date.now() / 1000),
-            event_id: args.eventId,
-            action_source: "website",
-            event_source_url: String(args.eventSourceUrl || "").slice(0, 1024) || undefined,
-            user_data: args.userData,
-            custom_data: args.customData,
-          }],
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(8000),
       },
     );
     const body = (await res.json().catch(() => ({}))) as {
       events_received?: number;
-      error?: { message?: string; error_user_msg?: string };
+      messages?: unknown;
+      fbtrace_id?: string;
+      error?: { message?: string; error_user_msg?: string; code?: number | string; fbtrace_id?: string };
     };
+    const fbtraceId = String(body.fbtrace_id || body.error?.fbtrace_id || "").trim() || undefined;
     if (!res.ok) {
-      return { ok: false, status: res.status, error: metaCapiErrorMessage(body.error) || `Meta returned HTTP ${res.status}` };
+      return {
+        ok: false,
+        status: res.status,
+        error: metaCapiErrorMessage(body.error) || `Meta returned HTTP ${res.status}`,
+        errorCode: body.error?.code,
+        messages: body.messages,
+        fbtraceId,
+        eventTime,
+      };
     }
-    return { ok: true, status: res.status, eventsReceived: body.events_received };
+    return {
+      ok: true,
+      status: res.status,
+      eventsReceived: body.events_received,
+      messages: body.messages,
+      fbtraceId,
+      eventTime,
+    };
   } catch (err) {
-    return { ok: false, status: 0, error: (err as Error)?.message || "Could not reach Meta" };
+    return { ok: false, status: 0, error: (err as Error)?.message || "Could not reach Meta", eventTime };
   }
 }
 
@@ -230,14 +273,39 @@ export async function sendMyPetGeneratedTestEvent(shop: string, reqInfo?: {
   eventSourceUrl?: string;
   clientIp?: string;
   clientUserAgent?: string;
-}): Promise<{ ok: boolean; error?: string; eventsReceived?: number }> {
+  testEventCode?: string;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  errorCode?: number | string;
+  eventsReceived?: number;
+  messages?: unknown;
+  fbtraceId?: string;
+  eventName: string;
+  eventId?: string;
+  eventTime?: number;
+  sentAt?: string;
+  pixelId?: string;
+  testEventCodeSent: boolean;
+}> {
   const { decideShopCapiSkip, loadShopMetaPixelCapi } = await import("./my-pet-meta-pixel");
   const shopCapi = await loadShopMetaPixelCapi(shop);
   const skip = decideShopCapiSkip(shopCapi);
-  if (skip) return { ok: false, error: skip };
+  const testEventCode = normalizeMetaTestEventCode(reqInfo?.testEventCode);
+  if (skip) {
+    return { ok: false, error: skip, eventName: MY_PET_GENERATED_EVENT, testEventCodeSent: false };
+  }
   const eventId = randomUUID();
   const eventSourceUrl = String(reqInfo?.eventSourceUrl || shopStorefrontEventUrl(shop)).slice(0, 1024);
-  if (!eventSourceUrl) return { ok: false, error: "Shop storefront URL is required for a website test event" };
+  if (!eventSourceUrl) {
+    return {
+      ok: false,
+      error: "Shop storefront URL is required for a website test event",
+      eventName: MY_PET_GENERATED_EVENT,
+      pixelId: shopCapi.pixelId,
+      testEventCodeSent: false,
+    };
+  }
   const userData: Record<string, unknown> = {
     client_user_agent: String(reqInfo?.clientUserAgent || "AppAI-MyPet-Admin-Test").slice(0, 512),
   };
@@ -256,11 +324,36 @@ export async function sendMyPetGeneratedTestEvent(shop: string, reqInfo?: {
       value: 1,
       currency: "USD",
     },
+    testEventCode: testEventCode || undefined,
   });
+  const sentAt = new Date(posted.eventTime * 1000).toISOString();
   if (!posted.ok) {
     console.warn(`[my-pet] MyPetGenerated test CAPI failed shop=${shop}: ${posted.error || posted.status}`);
-    return { ok: false, error: posted.error || "Test event failed" };
+    return {
+      ok: false,
+      error: posted.error || "Test event failed",
+      errorCode: posted.errorCode,
+      messages: posted.messages,
+      fbtraceId: posted.fbtraceId,
+      eventName: MY_PET_GENERATED_EVENT,
+      eventId,
+      eventTime: posted.eventTime,
+      sentAt,
+      pixelId: shopCapi.pixelId,
+      testEventCodeSent: !!testEventCode,
+    };
   }
   console.log(`[my-pet] MyPetGenerated test CAPI sent shop=${shop} pixel=${shopCapi.pixelId} event_id=${eventId}`);
-  return { ok: true, eventsReceived: posted.eventsReceived };
+  return {
+    ok: true,
+    eventsReceived: posted.eventsReceived,
+    messages: posted.messages,
+    fbtraceId: posted.fbtraceId,
+    eventName: MY_PET_GENERATED_EVENT,
+    eventId,
+    eventTime: posted.eventTime,
+    sentAt,
+    pixelId: shopCapi.pixelId,
+    testEventCodeSent: !!testEventCode,
+  };
 }

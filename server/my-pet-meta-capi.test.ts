@@ -10,6 +10,7 @@ import {
   myPetGeneratedValueUsd,
   metaCapiErrorMessage,
   normalizeFacebookPixelId,
+  normalizeMetaTestEventCode,
   shopStorefrontEventUrl,
 } from "./my-pet-meta-capi";
 import { decideShopCapiSkip } from "./my-pet-meta-pixel";
@@ -102,7 +103,66 @@ describe("MyPetGenerated CAPI helpers", () => {
     const payload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}"));
     expect(payload.data[0].action_source).toBe("website");
     expect(payload.data[0].event_source_url).toBe("https://petstage.myshopify.com/");
+    expect(payload.data[0].event_name).toBe("MyPetGenerated");
+    expect(payload.data[0].event_id).toBe("9ada1bcf-0657-4a3f-9443-86a4988f0c1e");
+    expect(payload).not.toHaveProperty("test_event_code");
     expect(decideShopCapiSkip({ enabled: true, pixelId, accessToken: token, configured: true })).toBeNull();
+  });
+
+  it("adds test_event_code only when a test send provides one", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      events_received: 1,
+      messages: [],
+      fbtrace_id: "trace-test",
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { postMyPetGeneratedCapiEvent } = await import("./my-pet-meta-capi");
+    const posted = await postMyPetGeneratedCapiEvent({
+      pixelId: "1234567890",
+      accessToken: "shop-token-value",
+      eventId: "9ada1bcf-0657-4a3f-9443-86a4988f0c1e",
+      eventSourceUrl: "https://petstage.myshopify.com/",
+      userData: { client_user_agent: "test" },
+      customData: { content_name: "MyPetGenerated test", content_ids: ["1"], content_type: "product", value: 1, currency: "USD" },
+      testEventCode: "TEST12345",
+    });
+    expect(posted.ok).toBe(true);
+    expect(posted.eventsReceived).toBe(1);
+    expect(posted.messages).toEqual([]);
+    expect(posted.fbtraceId).toBe("trace-test");
+    const payload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}"));
+    expect(payload.test_event_code).toBe("TEST12345");
+    expect(payload.data[0].event_name).toBe("MyPetGenerated");
+  });
+
+  it("returns Meta's error message, code, and fbtrace_id", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      error: {
+        message: "Invalid OAuth access token",
+        code: 190,
+        fbtrace_id: "trace-error",
+      },
+    }), { status: 400 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { postMyPetGeneratedCapiEvent } = await import("./my-pet-meta-capi");
+    const posted = await postMyPetGeneratedCapiEvent({
+      pixelId: "1234567890",
+      accessToken: "shop-token-value",
+      eventId: "9ada1bcf-0657-4a3f-9443-86a4988f0c1e",
+      eventSourceUrl: "https://petstage.myshopify.com/",
+      userData: { client_user_agent: "test" },
+      customData: { content_name: "MyPetGenerated test", content_ids: ["1"], content_type: "product", value: 1, currency: "USD" },
+    });
+    expect(posted.ok).toBe(false);
+    expect(posted.error).toBe("Invalid OAuth access token");
+    expect(posted.errorCode).toBe(190);
+    expect(posted.fbtraceId).toBe("trace-error");
+  });
+
+  it("accepts a Meta test event code and rejects other strings", () => {
+    expect(normalizeMetaTestEventCode("  TEST12345  ")).toBe("TEST12345");
+    expect(normalizeMetaTestEventCode("")).toBe("");
+    expect(() => normalizeMetaTestEventCode("TEST 12345")).toThrow(/Test events tab/);
   });
 
   it("builds a shop storefront URL and surfaces Meta's Invalid parameter detail", () => {
@@ -115,10 +175,17 @@ describe("MyPetGenerated CAPI helpers", () => {
 
   it("sends the admin test event as a website event with a storefront URL", () => {
     const src = readFileSync(path.join(process.cwd(), "server/my-pet-meta-capi.ts"), "utf8");
+    const realFn = src.slice(
+      src.indexOf("export async function sendMyPetGeneratedCapi"),
+      src.indexOf("export function metaCapiErrorMessage"),
+    );
     const testFn = src.slice(src.indexOf("export async function sendMyPetGeneratedTestEvent"));
+    expect(realFn).not.toContain("testEventCode");
+    expect(realFn).not.toContain("test_event_code");
     expect(testFn).toContain("eventSourceUrl");
     expect(testFn).toContain("shopStorefrontEventUrl");
     expect(testFn).toContain("client_user_agent");
+    expect(testFn).toContain("testEventCode");
   });
 
   it("does not read the retired global Facebook env vars", () => {

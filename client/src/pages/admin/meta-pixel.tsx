@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiRequest, parseApiErrorMessage, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -19,11 +19,50 @@ type MetaPixelSettings = {
   encryptionConfigured: boolean;
 };
 
+type MetaPixelTestResult = {
+  ok: boolean;
+  error?: string;
+  errorCode?: number | string;
+  eventsReceived?: number;
+  messages?: unknown;
+  fbtraceId?: string;
+  eventName?: string;
+  eventId?: string;
+  eventTime?: number;
+  sentAt?: string;
+  pixelId?: string;
+  testEventCodeSent?: boolean;
+};
+
 function tokenStatus(data: MetaPixelSettings | undefined): string {
   if (!data?.tokenConfigured) return "No token saved yet.";
   const when = data.configuredAt ? new Date(data.configuredAt).toLocaleString() : "";
   const tail = data.tokenLastFour ? `••••${data.tokenLastFour}` : "Token configured";
   return when ? `${tail} · saved ${when}` : tail;
+}
+
+function formatMetaMessages(messages: unknown): string {
+  if (messages == null) return "none";
+  if (Array.isArray(messages) && messages.length === 0) return "none";
+  if (typeof messages === "string") return messages || "none";
+  try {
+    return JSON.stringify(messages);
+  } catch {
+    return String(messages);
+  }
+}
+
+function formatSentAt(result: MetaPixelTestResult): string {
+  if (result.sentAt) {
+    const date = new Date(result.sentAt);
+    if (!Number.isNaN(date.getTime())) {
+      return `${date.toLocaleString()} (event_time ${result.eventTime ?? "—"})`;
+    }
+  }
+  if (typeof result.eventTime === "number") {
+    return `${new Date(result.eventTime * 1000).toLocaleString()} (event_time ${result.eventTime})`;
+  }
+  return "—";
 }
 
 export default function MetaPixelSettingsPage() {
@@ -34,7 +73,9 @@ export default function MetaPixelSettingsPage() {
   const [enabled, setEnabled] = useState(false);
   const [pixelId, setPixelId] = useState("");
   const [accessToken, setAccessToken] = useState("");
-  const [testResult, setTestResult] = useState<string>("");
+  const [testEventCode, setTestEventCode] = useState("");
+  const [testResult, setTestResult] = useState<MetaPixelTestResult | null>(null);
+  const [testError, setTestError] = useState("");
 
   useEffect(() => {
     if (!data) return;
@@ -54,7 +95,8 @@ export default function MetaPixelSettingsPage() {
     },
     onSuccess: () => {
       setAccessToken("");
-      setTestResult("");
+      setTestResult(null);
+      setTestError("");
       toast({ title: "Saved", description: "Meta Pixel settings updated for this shop." });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/meta-pixel"] });
     },
@@ -65,16 +107,18 @@ export default function MetaPixelSettingsPage() {
 
   const testMutation = useMutation({
     mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/admin/meta-pixel/test-event", {});
-      return res.json() as Promise<{ ok: boolean; error?: string; eventsReceived?: number }>;
+      const res = await apiRequest("POST", "/api/admin/meta-pixel/test-event", {
+        testEventCode: testEventCode.trim() || undefined,
+      });
+      return res.json() as Promise<MetaPixelTestResult>;
     },
     onSuccess: (result) => {
-      setTestResult(result.ok
-        ? `Test event sent${typeof result.eventsReceived === "number" ? ` (${result.eventsReceived} received)` : ""}.`
-        : (result.error || "Test event failed."));
+      setTestError("");
+      setTestResult(result);
     },
     onError: (err: Error) => {
-      setTestResult(err.message || "Test event failed.");
+      setTestResult(null);
+      setTestError(parseApiErrorMessage(err) || "Test event failed.");
     },
   });
 
@@ -158,6 +202,20 @@ export default function MetaPixelSettingsPage() {
                   </p>
                   <p className="text-sm" data-testid="text-meta-pixel-token-status">{tokenStatus(data)}</p>
                 </div>
+                <div className="space-y-2">
+                  <Label htmlFor="meta-pixel-test-event-code">Test event code</Label>
+                  <Input
+                    id="meta-pixel-test-event-code"
+                    value={testEventCode}
+                    onChange={(e) => setTestEventCode(e.target.value)}
+                    autoComplete="off"
+                    placeholder="TEST12345"
+                    data-testid="input-meta-pixel-test-event-code"
+                  />
+                  <p className="text-sm text-muted-foreground">
+                    Optional. Copy the code from Meta Events Manager → Test events. It is sent only with this test event.
+                  </p>
+                </div>
                 <div className="flex flex-wrap gap-3">
                   <Button
                     onClick={() => saveMutation.mutate()}
@@ -176,8 +234,28 @@ export default function MetaPixelSettingsPage() {
                     Send test event
                   </Button>
                 </div>
+                {testError && (
+                  <p className="text-sm text-destructive" data-testid="text-meta-pixel-test-result">{testError}</p>
+                )}
                 {testResult && (
-                  <p className="text-sm" data-testid="text-meta-pixel-test-result">{testResult}</p>
+                  <div className="rounded-md border p-3 text-sm space-y-1" data-testid="text-meta-pixel-test-result">
+                    <p className={testResult.ok ? "" : "text-destructive"}>
+                      {testResult.ok
+                        ? `Test event sent${typeof testResult.eventsReceived === "number" ? ` (${testResult.eventsReceived} received)` : ""}.`
+                        : (testResult.error || "Test event failed.")}
+                    </p>
+                    {!testResult.ok && testResult.errorCode != null && (
+                      <p>Meta error code: {String(testResult.errorCode)}</p>
+                    )}
+                    <p>Event name: {testResult.eventName || "—"}</p>
+                    <p>Event ID: {testResult.eventId || "—"}</p>
+                    <p>Time sent: {formatSentAt(testResult)}</p>
+                    <p>Pixel ID: {testResult.pixelId || "—"}</p>
+                    <p>Test event code sent: {testResult.testEventCodeSent ? "yes" : "no"}</p>
+                    <p>events_received: {typeof testResult.eventsReceived === "number" ? testResult.eventsReceived : "—"}</p>
+                    <p>messages: {formatMetaMessages(testResult.messages)}</p>
+                    <p>fbtrace_id: {testResult.fbtraceId || "—"}</p>
+                  </div>
                 )}
               </>
             )}
